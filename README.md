@@ -4,10 +4,12 @@ A family's own place for chores, a shared calendar, lists, recipes, the home
 and what is in it, and health records. You run the server yourself; the
 family's data stays on it.
 
-**State:** the skeleton. A phone finds a server, a person signs in through
-their identity provider, and the app shows who is signed in. The modules
-follow; the [milestones](https://github.com/GeneralPawz/lafamilia/issues) say
-in which order.
+**State:** early. A phone finds a server and a person signs in through
+their identity provider. Households, invitations and offline-first sync
+work; the app has its shell (the bar of three and the radial menu) and a
+first shared screen, the family's pin board. The modules follow; the
+[milestones](https://github.com/GeneralPawz/lafamilia/issues) say in which
+order.
 
 ## How it is built
 
@@ -16,6 +18,7 @@ in which order.
 | `crates/core` | The client engine in Rust. Android and iPhone both run it; they only draw, send requests and keep secrets. |
 | `crates/ffi` | The core as a native library, with Kotlin and Swift bindings written by UniFFI. |
 | `crates/server` | The server: one binary, one SQLite database. Signs people in with OpenID Connect (Keycloak, Authentik, Dex and the like). |
+| `crates/sync` | How edits from different devices become one state: clock, operations, merge. |
 | `crates/api` | The types that server and core exchange. |
 | `crates/i18n`, `i18n/` | Every text, in English and German, from one source. |
 | `android/` | The Android app (Kotlin, Jetpack Compose). |

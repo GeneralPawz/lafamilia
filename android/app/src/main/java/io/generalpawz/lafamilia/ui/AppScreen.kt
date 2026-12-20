@@ -47,7 +47,11 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import io.generalpawz.lafamilia.AppModel
@@ -71,6 +75,22 @@ fun AppScreen(model: AppModel) {
     val scanPrompt = stringResource(R.string.app_scan_prompt)
     val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
         result.contents?.let(model::connect)
+    }
+
+    val signedIn = state.status as? Status.SignedIn
+    if (signedIn != null) {
+        // While the app is in front, it exchanges with the server now and then.
+        val lifecycle = LocalLifecycleOwner.current
+        LaunchedEffect(lifecycle, signedIn.account.personId) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                while (true) {
+                    model.sync()
+                    delay(20_000)
+                }
+            }
+        }
+        Shell(model, state, signedIn.server, signedIn.account)
+        return
     }
 
     Scaffold { insets ->
@@ -110,12 +130,7 @@ fun AppScreen(model: AppModel) {
                         onSignIn = model::signIn,
                         onOtherServer = model::forgetServer,
                     )
-                    is Status.SignedIn -> SignedIn(
-                        server = status.server,
-                        account = status.account,
-                        state = state,
-                        onSignOut = model::signOut,
-                    )
+                    is Status.SignedIn -> Unit
                 }
             }
         }
@@ -185,35 +200,6 @@ private fun SignIn(server: ServerInfo, state: UiState, onSignIn: (String?) -> Un
 }
 
 @Composable
-private fun SignedIn(server: ServerInfo, account: Account, state: UiState, onSignOut: () -> Unit) {
-    Text(
-        stringResource(R.string.app_signed_in_as, account.name),
-        style = MaterialTheme.typography.headlineMedium,
-    )
-    account.email?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-    if (account.instanceAdmin) {
-        Text(
-            stringResource(R.string.app_administrator),
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.tertiary,
-        )
-    }
-    Spacer(Modifier.height(8.dp))
-    Text(
-        stringResource(R.string.app_server),
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-    )
-    Text(server.name, style = MaterialTheme.typography.titleMedium)
-    Text(server.url, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    Problem(problem(state))
-    Spacer(Modifier.height(8.dp))
-    OutlinedButton(onClick = onSignOut, enabled = state.busy == null, modifier = Modifier.fillMaxWidth()) {
-        Text(stringResource(R.string.app_sign_out))
-    }
-}
-
-@Composable
 private fun ServerHeading(server: ServerInfo) {
     Text(server.name, style = MaterialTheme.typography.headlineMedium)
     Text(server.url, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -261,6 +247,7 @@ private fun problem(state: UiState): String? {
         is CoreException.SignInFailed, is CoreException.SignInRequired -> stringResource(R.string.app_error_sign_in)
         is CoreException.NoServer -> null
         is CoreException.Server -> stringResource(R.string.app_error_generic, "${error.status} ${error.code}")
+        is CoreException.Invalid -> stringResource(R.string.app_error_generic, error.reason)
         is CoreException.Storage -> stringResource(R.string.app_error_generic, error.reason)
     }
 }

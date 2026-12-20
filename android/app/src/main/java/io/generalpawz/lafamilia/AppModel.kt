@@ -5,7 +5,12 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreException
+import io.generalpawz.lafamilia.core.HouseholdInfo
+import io.generalpawz.lafamilia.core.InvitationInfo
+import io.generalpawz.lafamilia.core.MemberRole
+import io.generalpawz.lafamilia.core.NavModule
 import io.generalpawz.lafamilia.core.Status
+import io.generalpawz.lafamilia.core.navigation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -15,7 +20,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 /** What keeps the person waiting. */
 enum class Busy { Connecting, SigningIn, Working }
@@ -23,12 +30,24 @@ enum class Busy { Connecting, SigningIn, Working }
 /** Something the screen has to tell that the core has no word for. */
 enum class Notice { NoBrowser }
 
+/** A note on the household's board. */
+data class Note(val id: String, val text: String, val author: String, val created: Long)
+
 data class UiState(
     /** Where the app stands; `null` until the phone's own database is read. */
     val status: Status? = null,
     val busy: Busy? = null,
     val error: CoreException? = null,
     val notice: Notice? = null,
+    val menu: List<NavModule> = emptyList(),
+    /** The household on screen: the person's first. `null` while they have none. */
+    val household: HouseholdInfo? = null,
+    val notes: List<Note> = emptyList(),
+    /** Edits that the server has not taken yet. */
+    val waiting: Int = 0,
+    /** Whether the last exchange with the server worked; `null` before the first. */
+    val online: Boolean? = null,
+    val invitation: InvitationInfo? = null,
 )
 
 /**
@@ -44,19 +63,21 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Addresses to open in the browser, each exactly once. */
     val browser: Flow<String> = _browser.receiveAsFlow()
 
+    private val syncing = Mutex()
+
     init {
         viewModelScope.launch {
-            val status = onCore { it.status() }
-            _state.update { it.copy(status = status) }
-            if (status is Status.SignedIn) {
+            val menu = withContext(Dispatchers.Default) { navigation() }
+            _state.update { it.copy(menu = menu) }
+            show()
+            if (_state.value.status is Status.SignedIn) {
                 // The phone's memory decides the first screen; the server
                 // has the last word, when it can be reached.
                 try {
                     onCore { it.refreshAccount() }
                 } catch (_: CoreException) {
                 }
-                val now = onCore { it.status() }
-                _state.update { it.copy(status = now) }
+                show()
             }
         }
     }
@@ -66,13 +87,105 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun signIn(providerId: String?) = run(Busy.Working) { _browser.send(it.beginSignIn(providerId)) }
 
     /** The browser has handed the sign-in back. This is never dropped. */
-    fun finishSignIn(callback: String) = run(Busy.SigningIn, always = true) { it.finishSignIn(callback) }
+    fun finishSignIn(callback: String) = run(Busy.SigningIn, always = true) {
+        it.finishSignIn(callback)
+        exchange(it)
+    }
 
     fun signOut() = run(Busy.Working) { it.signOut() }
 
     fun forgetServer() = run(Busy.Working) { it.forgetServer() }
 
     fun browserMissing() = _state.update { it.copy(notice = Notice.NoBrowser) }
+
+    fun foundHousehold(name: String) = run(Busy.Working) { it.createHousehold(name) }
+
+    fun join(codeOrLink: String) = run(Busy.Working) { it.acceptInvitation(codeOrLink) }
+
+    fun invite(role: MemberRole) = run(Busy.Working) { core ->
+        val household = _state.value.household ?: return@run
+        val invitation = core.invite(household.id, role)
+        _state.update { it.copy(invitation = invitation) }
+    }
+
+    fun closeInvitation() = _state.update { it.copy(invitation = null) }
+
+    fun clearError() = _state.update { it.copy(error = null) }
+
+    /** Pins a note. It shows at once and reaches the others with the next exchange. */
+    fun pin(text: String) = edit { core, space, me ->
+        val id = core.newRecordId()
+        core.setField(space, id, "kind", JSONObject.quote("note"))
+        core.setField(space, id, "text", JSONObject.quote(text.trim()))
+        core.setField(space, id, "author", JSONObject.quote(me))
+        core.setField(space, id, "created", System.currentTimeMillis().toString())
+    }
+
+    fun unpin(id: String) = edit { core, space, _ -> core.deleteRecord(space, id) }
+
+    /** Sends what waits and fetches what others did. Quiet: the screen keeps working meanwhile. */
+    fun sync() {
+        if (_state.value.status !is Status.SignedIn) return
+        viewModelScope.launch {
+            try {
+                onCore { exchange(it) }
+            } catch (_: CoreException) {
+            }
+            show()
+        }
+    }
+
+    private fun edit(block: (Core, String, String) -> Unit) {
+        val state = _state.value
+        val space = state.household?.sharedSpace ?: return
+        val me = (state.status as? Status.SignedIn)?.account?.name ?: return
+        viewModelScope.launch {
+            try {
+                onCore { block(it, space, me) }
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e) }
+            }
+            show()
+            sync()
+        }
+    }
+
+    /** One exchange with the server at a time; who comes second waits for the first. */
+    private suspend fun exchange(core: Core) {
+        syncing.lock()
+        try {
+            core.sync()
+            _state.update { it.copy(online = true) }
+        } catch (e: CoreException.Offline) {
+            _state.update { it.copy(online = false) }
+        } finally {
+            syncing.unlock()
+        }
+    }
+
+    /** Reads from the core what the screen shows. */
+    private suspend fun show() {
+        try {
+            val (status, household, notes, waiting) = onCore { core ->
+                val status = core.status()
+                val household = if (status is Status.SignedIn) core.households().firstOrNull() else null
+                val notes = household?.let { notesIn(core, it.sharedSpace) }.orEmpty()
+                Shown(status, household, notes, core.waitingEdits().toInt())
+            }
+            _state.update { it.copy(status = status, household = household, notes = notes, waiting = waiting) }
+        } catch (e: CoreException) {
+            _state.update { it.copy(error = e) }
+        }
+    }
+
+    private data class Shown(val status: Status, val household: HouseholdInfo?, val notes: List<Note>, val waiting: Int)
+
+    private fun notesIn(core: Core, space: String): List<Note> =
+        core.records(space).mapNotNull { record ->
+            val fields = JSONObject(record.fieldsJson)
+            if (fields.optString("kind") != "note" || !fields.has("text")) return@mapNotNull null
+            Note(record.id, fields.optString("text"), fields.optString("author"), fields.optLong("created"))
+        }.sortedByDescending { it.created }
 
     private fun run(busy: Busy, always: Boolean = false, block: suspend (Core) -> Unit) {
         // A second tap while the first is still at work does nothing.
@@ -85,12 +198,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             } catch (e: CoreException) {
                 e
             }
-            val status = try {
-                onCore { it.status() }
-            } catch (e: CoreException) {
-                null
-            }
-            _state.update { it.copy(status = status ?: it.status, busy = null, error = error) }
+            show()
+            _state.update { it.copy(busy = null, error = error ?: it.error) }
         }
     }
 
