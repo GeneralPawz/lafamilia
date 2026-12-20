@@ -17,9 +17,11 @@
 uniffi::setup_scaffolding!();
 
 mod family;
+mod home;
 mod local;
 mod nav;
 mod platform;
+mod upkeep;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -38,10 +40,18 @@ use url::Url;
 pub use crate::family::{
     HouseholdInfo, InvitationInfo, MemberInfo, MemberRole, RecordView, SyncSummary,
 };
+pub use crate::home::{
+    DraggedOutline, FurnitureInfo, HomePlan, OpeningInfo, OpeningSpot, OpeningType, PlanHit,
+    PlanPoint, RoomInfo, SizePreset, furniture_shapes, plan_drag_corner, plan_drag_room,
+    plan_drag_wall, plan_hit, plan_opening_spot, room_presets,
+};
 use crate::local::Local;
 pub use crate::nav::{NavModule, navigation};
 pub use crate::platform::{
     HttpHeader, HttpRequest, HttpResponse, SecureStore, StoreError, Transport, TransportError,
+};
+pub use crate::upkeep::{
+    MaintenanceInfo, MaintenanceState, ManualInfo, MeterInfo, ReadingInfo, manual_topics,
 };
 
 const KEY_SERVER: &str = "server";
