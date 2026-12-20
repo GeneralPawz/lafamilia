@@ -1520,6 +1520,7 @@ dependencies = [
  "getrandom 0.4.4",
  "lafamilia-api",
  "lafamilia-server",
+ "lafamilia-sync",
  "reqwest",
  "rusqlite",
  "serde",

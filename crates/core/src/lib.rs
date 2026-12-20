@@ -16,6 +16,7 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+mod family;
 mod local;
 mod platform;
 
@@ -33,6 +34,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+pub use crate::family::{
+    HouseholdInfo, InvitationInfo, MemberInfo, MemberRole, RecordView, SyncSummary,
+};
 use crate::local::Local;
 pub use crate::platform::{
     HttpHeader, HttpRequest, HttpResponse, SecureStore, StoreError, Transport, TransportError,
@@ -150,6 +154,9 @@ pub enum CoreError {
         code: String,
         reason: String,
     },
+    /// What the app handed in cannot be used.
+    #[error("invalid: {reason}")]
+    Invalid { reason: String },
     /// The phone's own storage failed.
     #[error("storage failed: {reason}")]
     Storage { reason: String },
@@ -172,8 +179,8 @@ impl From<TransportError> for CoreError {
 /// The server as the local database keeps it: what is shown, and where its
 /// sign-in endpoints are.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredServer {
-    url: String,
+pub(crate) struct StoredServer {
+    pub(crate) url: String,
     name: String,
     providers: Vec<SignInProvider>,
     authorization_endpoint: String,
@@ -216,6 +223,8 @@ pub struct Core {
     /// Held while a refresh runs, so that however many callers need a token,
     /// one request is made.
     tokens: async_lock::Mutex<Tokens>,
+    /// Held while a sync runs: one at a time.
+    syncing: async_lock::Mutex<()>,
 }
 
 fn random_token() -> Result<String, CoreError> {
@@ -255,12 +264,12 @@ fn normalise(address: &str, allow_http: bool) -> Result<String, CoreError> {
     Ok(url.origin().ascii_serialization())
 }
 
-fn parse<T: DeserializeOwned>(response: &HttpResponse) -> Option<T> {
+pub(crate) fn parse<T: DeserializeOwned>(response: &HttpResponse) -> Option<T> {
     serde_json::from_slice(&response.body).ok()
 }
 
 /// The error a failed request of the JSON API stands for.
-fn refusal(response: &HttpResponse) -> CoreError {
+pub(crate) fn refusal(response: &HttpResponse) -> CoreError {
     match parse::<ErrorBody>(response) {
         Some(body) => CoreError::Server {
             status: response.status,
@@ -291,6 +300,7 @@ impl Core {
             transport,
             secrets,
             tokens: async_lock::Mutex::new(Tokens::default()),
+            syncing: async_lock::Mutex::new(()),
         }))
     }
 
@@ -388,6 +398,10 @@ impl Core {
             self.clear_session(&mut tokens)?;
         }
         self.local.set(KEY_SERVER, &server)?;
+        // A scanned invitation waits until somebody is signed in.
+        if let Some(code) = family::invitation_in(&address) {
+            self.local.set(family::KEY_PENDING_INVITATION, &code)?;
+        }
         Ok(server.info())
     }
 
@@ -495,14 +509,16 @@ impl Core {
         self.keep(&mut tokens, answer)?;
         drop(tokens);
 
-        self.refresh_account().await
+        let account = self.refresh_account().await?;
+        self.use_pending_invitation().await;
+        Ok(account)
     }
 
     /// Asks the server who is signed in and remembers the answer.
     pub async fn refresh_account(&self) -> Result<Account, CoreError> {
         let server = self.server()?;
         let response = self
-            .authorized("GET", &format!("{}{}", server.url, paths::ME))
+            .authorized("GET", &format!("{}{}", server.url, paths::ME), None)
             .await?;
         if response.status != 200 {
             return Err(refusal(&response));
@@ -537,7 +553,7 @@ impl Core {
 }
 
 impl Core {
-    fn server(&self) -> Result<StoredServer, CoreError> {
+    pub(crate) fn server(&self) -> Result<StoredServer, CoreError> {
         self.local
             .get::<StoredServer>(KEY_SERVER)?
             .ok_or(CoreError::NoServer)
@@ -545,6 +561,9 @@ impl Core {
 
     fn clear_session(&self, tokens: &mut Tokens) -> Result<(), CoreError> {
         *tokens = Tokens::default();
+        self.local.clear_family()?;
+        self.local.remove(family::KEY_HOUSEHOLDS)?;
+        self.local.remove(family::KEY_PENDING_INVITATION)?;
         self.local.remove(KEY_ACCOUNT)?;
         self.local.remove(KEY_PENDING)?;
         self.secrets.remove(SECRET_VERIFIER.to_owned())?;
@@ -614,6 +633,42 @@ impl Core {
         Ok(self.transport.send(request).await?)
     }
 
+    async fn send_json(
+        &self,
+        method: &str,
+        url: &str,
+        token: &str,
+        json: Option<&[u8]>,
+    ) -> Result<HttpResponse, CoreError> {
+        let mut headers = vec![
+            HttpHeader {
+                name: "Accept".to_owned(),
+                value: "application/json".to_owned(),
+            },
+            HttpHeader {
+                name: "User-Agent".to_owned(),
+                value: format!("{}/{}", self.config.client_id, self.config.app_version),
+            },
+            HttpHeader {
+                name: "Authorization".to_owned(),
+                value: format!("Bearer {token}"),
+            },
+        ];
+        if json.is_some() {
+            headers.push(HttpHeader {
+                name: "Content-Type".to_owned(),
+                value: "application/json".to_owned(),
+            });
+        }
+        let request = HttpRequest {
+            method: method.to_owned(),
+            url: url.to_owned(),
+            headers,
+            body: json.map(<[u8]>::to_vec),
+        };
+        Ok(self.transport.send(request).await?)
+    }
+
     /// An access token that is good for a while yet, refreshed if need be.
     /// `rejected` is a token the server has just refused: it is replaced,
     /// unless another request has replaced it already.
@@ -666,14 +721,19 @@ impl Core {
 
     /// A request as the signed-in person. A token the server no longer
     /// accepts is renewed once; if that does not help, the sign-in is over.
-    async fn authorized(&self, method: &str, url: &str) -> Result<HttpResponse, CoreError> {
+    pub(crate) async fn authorized(
+        &self,
+        method: &str,
+        url: &str,
+        json: Option<&[u8]>,
+    ) -> Result<HttpResponse, CoreError> {
         let token = self.access_token(None).await?;
-        let response = self.send(method, url, Some(&token), None).await?;
+        let response = self.send_json(method, url, &token, json).await?;
         if response.status != 401 {
             return Ok(response);
         }
         let token = self.access_token(Some(&token)).await?;
-        let response = self.send(method, url, Some(&token), None).await?;
+        let response = self.send_json(method, url, &token, json).await?;
         if response.status == 401 {
             let mut tokens = self.tokens.lock().await;
             self.clear_session(&mut tokens)?;

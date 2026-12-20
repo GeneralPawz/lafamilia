@@ -1,115 +1,13 @@
 //! The core against a real server: connecting, signing in through a browser,
 //! staying signed in across restarts, and noticing when the sign-in is over.
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+mod common;
 
-use lafamilia_core::{
-    Core, CoreConfig, CoreError, HttpHeader, HttpRequest, HttpResponse, SecureStore, Status,
-    StoreError, Transport, TransportError,
-};
+use std::sync::atomic::Ordering;
+
+use common::Phone;
+use lafamilia_core::{Core, CoreError, Status};
 use lafamilia_server::testing::{Browser, TestProvider, TestServer, TestUser};
-
-const REDIRECT: &str = "io.generalpawz.lafamilia.dev:/oauth";
-
-/// The platform's HTTP client, played by reqwest. It counts what it sends.
-#[derive(Default)]
-struct Http {
-    client: reqwest::Client,
-    sent: AtomicUsize,
-}
-
-#[async_trait::async_trait]
-impl Transport for Http {
-    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
-        self.sent.fetch_add(1, Ordering::Relaxed);
-        let failed = |e: reqwest::Error| TransportError::Failed {
-            reason: e.to_string(),
-        };
-        let method = reqwest::Method::from_bytes(request.method.as_bytes()).expect("a method");
-        let mut builder = self.client.request(method, &request.url);
-        for header in &request.headers {
-            builder = builder.header(&header.name, &header.value);
-        }
-        if let Some(body) = request.body {
-            builder = builder.body(body);
-        }
-        let response = builder.send().await.map_err(failed)?;
-        let status = response.status().as_u16();
-        let headers = response
-            .headers()
-            .iter()
-            .map(|(name, value)| HttpHeader {
-                name: name.to_string(),
-                value: value.to_str().unwrap_or_default().to_owned(),
-            })
-            .collect();
-        let body = response.bytes().await.map_err(failed)?.to_vec();
-        Ok(HttpResponse {
-            status,
-            headers,
-            body,
-        })
-    }
-}
-
-/// The platform's secure store, played by a map that can be made to fail.
-#[derive(Default)]
-struct Secrets {
-    values: Mutex<HashMap<String, String>>,
-    refuse_writes: AtomicBool,
-}
-
-impl SecureStore for Secrets {
-    fn get(&self, key: String) -> Result<Option<String>, StoreError> {
-        Ok(self.values.lock().unwrap().get(&key).cloned())
-    }
-
-    fn set(&self, key: String, value: String) -> Result<(), StoreError> {
-        if self.refuse_writes.load(Ordering::Relaxed) {
-            return Err(StoreError::Failed {
-                reason: "the keystore is locked".to_owned(),
-            });
-        }
-        self.values.lock().unwrap().insert(key, value);
-        Ok(())
-    }
-
-    fn remove(&self, key: String) -> Result<(), StoreError> {
-        self.values.lock().unwrap().remove(&key);
-        Ok(())
-    }
-}
-
-/// A phone: its files and its secure store outlive the app's process.
-struct Phone {
-    dir: tempfile::TempDir,
-    http: Arc<Http>,
-    secrets: Arc<Secrets>,
-}
-
-impl Phone {
-    fn new() -> Self {
-        Self {
-            dir: tempfile::tempdir().unwrap(),
-            http: Arc::default(),
-            secrets: Arc::default(),
-        }
-    }
-
-    /// Starts the app.
-    fn start(&self) -> Arc<Core> {
-        let config = CoreConfig {
-            db_path: self.dir.path().join("app.db").to_str().unwrap().to_owned(),
-            client_id: "lafamilia-android".to_owned(),
-            redirect_uri: REDIRECT.to_owned(),
-            app_version: "test".to_owned(),
-            allow_http: true,
-        };
-        Core::open(config, self.http.clone(), self.secrets.clone()).unwrap()
-    }
-}
 
 async fn family() -> (TestProvider, TestServer) {
     let provider = TestProvider::start().await;
