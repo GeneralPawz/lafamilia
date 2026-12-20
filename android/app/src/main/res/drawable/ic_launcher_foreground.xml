@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A house with its door open. Drawn inside the middle 66 of 108 units,
+     which is what every launcher shape leaves visible. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,30 L80,52 L73,52 L73,77 L60,77 L60,61 L48,61 L48,77 L35,77 L35,52 L28,52 Z" />
+</vector>

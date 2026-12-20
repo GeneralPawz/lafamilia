@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A development build sits beside the real app and says so. -->
+    <string name="launcher_name" translatable="false">La Familia dev</string>
+    <color name="launcher_background">#4A5A2B</color>
+</resources>

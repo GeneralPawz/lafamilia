@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="launcher_name" translatable="false">La Familia</string>
+    <color name="launcher_background">#9A4521</color>
+</resources>

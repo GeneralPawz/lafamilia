@@ -1,0 +1,30 @@
+package io.generalpawz.lafamilia
+
+import android.app.Application
+import io.generalpawz.lafamilia.core.Core
+import io.generalpawz.lafamilia.core.CoreConfig
+import io.generalpawz.lafamilia.platform.KeystoreSecureStore
+import io.generalpawz.lafamilia.platform.OkHttpTransport
+import java.io.File
+
+class LaFamiliaApp : Application() {
+    /**
+     * The engine that Android and iPhone share. Opening it reads the local
+     * database and may create the Keystore key, so the first access belongs
+     * on a background thread.
+     */
+    val core: Core by lazy {
+        Core.open(
+            CoreConfig(
+                dbPath = File(filesDir, "lafamilia.db").path,
+                clientId = "lafamilia-android",
+                // The manifest claims this scheme for MainActivity.
+                redirectUri = "${BuildConfig.APPLICATION_ID}:/oauth",
+                appVersion = BuildConfig.VERSION_NAME,
+                allowHttp = false,
+            ),
+            OkHttpTransport(),
+            KeystoreSecureStore(this),
+        )
+    }
+}

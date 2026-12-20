@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What shows before Compose has drawn its first frame. -->
+    <style name="Theme.LaFamilia" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#FFF8F6</item>
+    </style>
+</resources>
