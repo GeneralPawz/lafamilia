@@ -1,0 +1,6 @@
+[bindings.kotlin]
+package_name = "io.generalpawz.lafamilia.core"
+cdylib_name = "lafamilia_ffi"
+
+[bindings.swift]
+module_name = "LaFamiliaCore"

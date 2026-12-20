@@ -1,0 +1,38 @@
+[package]
+name = "lafamilia-core"
+description = "The La Familia client engine: one implementation for Android, iPhone and tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Generates the Kotlin and Swift bindings. Only `lafamilia-ffi` turns it on.
+uniffi = ["dep:uniffi"]
+
+[dependencies]
+lafamilia-api.workspace = true
+async-lock.workspace = true
+async-trait.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uniffi = { workspace = true, optional = true }
+url.workspace = true
+
+[dev-dependencies]
+lafamilia-server = { path = "../server", features = ["test-support"] }
+reqwest.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+
+# Not the workspace's table: the generated bindings need `unsafe`, so the
+# crate forbids it itself whenever the bindings are off (see `lib.rs`).
+[lints.clippy]
+all = { level = "warn", priority = -1 }
