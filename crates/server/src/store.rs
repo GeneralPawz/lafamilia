@@ -1031,7 +1031,7 @@ mod tests {
         let mut conn = crate::db::test_connection();
         let person = person_for_identity(&mut conn, &ada(), 1_000).unwrap();
         let code = code_for(&person);
-        insert_code(&mut conn, b"code", &code, 1_000).unwrap();
+        insert_code(&conn, b"code", &code, 1_000).unwrap();
         assert!(matches!(
             spend_code(&mut conn, b"code").unwrap(),
             CodeOutcome::Fresh(_)
