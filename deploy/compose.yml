@@ -1,0 +1,27 @@
+# La Familia for a family: one container, one volume.
+#
+# The server speaks plain http on 127.0.0.1:8787. Put your reverse proxy
+# (Caddy, nginx, Traefik, `tailscale serve`) in front of it for https, and
+# give the address people will use as LAFAMILIA_PUBLIC_URL:
+#
+#   LAFAMILIA_PUBLIC_URL=https://family.example.org docker compose up --detach
+#
+# The first start writes a setup link to the log (`docker compose logs
+# server`). Open it to enter your identity provider (Keycloak, Authentik and
+# the like) and to become the administrator.
+services:
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      LAFAMILIA_NAME: ${LAFAMILIA_NAME:-Our family}
+      LAFAMILIA_PUBLIC_URL: ${LAFAMILIA_PUBLIC_URL:?set LAFAMILIA_PUBLIC_URL to the https address of the server}
+    ports:
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - data:/data
+
+volumes:
+  data:

@@ -1,0 +1,80 @@
+# A server for development and a test identity provider (Dex) with two
+# made-up people, ada@example.org and grace@example.org, password "password".
+# `make dev` starts it. Never use it for a real family.
+#
+# The phone must reach both under https addresses that end at this machine:
+#
+#   LAFAMILIA_PUBLIC_URL  ->  127.0.0.1:8787   (the server)
+#   DEX_ISSUER            ->  127.0.0.1:5556   (Dex; the address ends in /dex)
+#
+# With Tailscale, for example:
+#
+#   tailscale serve --bg --https=8443 http://127.0.0.1:8787
+#   tailscale serve --bg --https=8444 http://127.0.0.1:5556
+#
+# Both services use the host's network (which works on Linux only), so that
+# the server reaches Dex under the same address as the phone does.
+services:
+  dex:
+    image: ghcr.io/dexidp/dex:v2.46.1
+    network_mode: host
+    command: ["dex", "serve", "/etc/dex/dev.yaml"]
+    configs:
+      - source: dex
+        target: /etc/dex/dev.yaml
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    network_mode: host
+    environment:
+      LAFAMILIA_CONFIG: /etc/lafamilia/lafamilia.toml
+      LAFAMILIA_LISTEN: 127.0.0.1:8787
+      DEX_CLIENT_SECRET: dev-only-secret
+    configs:
+      - source: server
+        target: /etc/lafamilia/lafamilia.toml
+    volumes:
+      - data:/data
+
+configs:
+  server:
+    content: |
+      name = "Dev family"
+      public_url = "${LAFAMILIA_PUBLIC_URL:?set LAFAMILIA_PUBLIC_URL in local.env}"
+
+      [[oidc]]
+      id = "dex"
+      name = "Dex (test)"
+      issuer = "${DEX_ISSUER:?set DEX_ISSUER in local.env}"
+      client_id = "lafamilia"
+      client_secret_env = "DEX_CLIENT_SECRET"
+  dex:
+    content: |
+      issuer: ${DEX_ISSUER}
+      storage:
+        type: memory
+      web:
+        http: 127.0.0.1:5556
+      oauth2:
+        skipApprovalScreen: true
+      staticClients:
+        - id: lafamilia
+          name: La Familia (dev)
+          secret: dev-only-secret
+          redirectURIs:
+            - ${LAFAMILIA_PUBLIC_URL}/v1/auth/callback/dex
+      enablePasswordDB: true
+      staticPasswords:
+        - email: ada@example.org
+          username: Ada Lovelace
+          userID: 6f1d7c3e-0d0b-4a53-9c6f-1f0f3a1c2b01
+          hash: "$$2b$$10$$zFYoYgcWtngw/PF.Cf/f/ucV883soncbbTuYIf3pVQLek4I6oUsau"
+        - email: grace@example.org
+          username: Grace Hopper
+          userID: 6f1d7c3e-0d0b-4a53-9c6f-1f0f3a1c2b02
+          hash: "$$2b$$10$$zFYoYgcWtngw/PF.Cf/f/ucV883soncbbTuYIf3pVQLek4I6oUsau"
+
+volumes:
+  data:
