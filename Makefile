@@ -16,7 +16,7 @@ JNI_LIBS := android/bridge/src/main/jniLibs
 APK := android/app/build/outputs/apk/debug/app-debug.apk
 
 .DEFAULT_GOAL := help
-.PHONY: help test bindings android-libs android android-test install dev dev-logs dev-down smoke
+.PHONY: help test bindings android-libs android android-test install dev dev-logs dev-down smoke seed
 
 help: ## List the commands
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{ printf "  %-14s %s\n", $$1, $$2 }'
@@ -58,3 +58,6 @@ dev-down: ## Stop the development server; its data stays
 
 smoke: ## Sign in through Dex against the running development server
 	scripts/smoke.sh
+
+seed: ## Fill the development server with a family and a pin board to look at
+	scripts/seed.sh

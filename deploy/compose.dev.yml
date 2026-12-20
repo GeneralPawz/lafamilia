@@ -75,6 +75,18 @@ configs:
           username: Grace Hopper
           userID: 6f1d7c3e-0d0b-4a53-9c6f-1f0f3a1c2b02
           hash: "$$2b$$10$$zFYoYgcWtngw/PF.Cf/f/ucV883soncbbTuYIf3pVQLek4I6oUsau"
+        - email: alan@example.org
+          username: Alan Turing
+          userID: 6f1d7c3e-0d0b-4a53-9c6f-1f0f3a1c2b03
+          hash: "$$2b$$10$$zFYoYgcWtngw/PF.Cf/f/ucV883soncbbTuYIf3pVQLek4I6oUsau"
+        - email: katherine@example.org
+          username: Katherine Johnson
+          userID: 6f1d7c3e-0d0b-4a53-9c6f-1f0f3a1c2b04
+          hash: "$$2b$$10$$zFYoYgcWtngw/PF.Cf/f/ucV883soncbbTuYIf3pVQLek4I6oUsau"
+        - email: emmy@example.org
+          username: Emmy Noether
+          userID: 6f1d7c3e-0d0b-4a53-9c6f-1f0f3a1c2b05
+          hash: "$$2b$$10$$zFYoYgcWtngw/PF.Cf/f/ucV883soncbbTuYIf3pVQLek4I6oUsau"
 
 volumes:
   data:
