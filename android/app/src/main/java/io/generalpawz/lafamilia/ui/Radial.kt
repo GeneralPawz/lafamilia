@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -51,16 +50,18 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -69,7 +70,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.NavModule
@@ -328,6 +329,90 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                 }
             }
 
+            if (labels) {
+                // The names of the outermost wheel's items. Each sits to the
+                // left of its own icon and moves with it. Where the icons
+                // crowd, at the top of the quarter, names move up into the
+                // free space, and a short line ties each to its icon's rim.
+                val onOuter = level == 2
+                val radius = if (onOuter) radiusSections else radiusModules
+                val step = if (onOuter) STEP_SECTIONS else STEP_MODULES
+                val reach = (HALF_ARC / step).toInt()
+                val at by remember(onOuter) {
+                    derivedStateOf { (if (onOuter) sectionsAt.value else modulesAt.value).roundToInt() }
+                }
+                val count = if (onOuter) sections.size else modules.size
+                // From the top of the quarter down to its left end.
+                val shown = (reach downTo -reach).map { (at + it).mod(count) }
+                fun iconOf(index: Int) =
+                    place(radius, step, distance(index, if (onOuter) sectionsAt.value else modulesAt.value, count))
+                fun moduleOf(index: Int) = if (onOuter) sections[index].module else index
+                val beside = with(density) { 14.dp.toPx() }
+                val edge = with(density) { 12.dp.toPx() }
+                val apart = with(density) { 6.dp.toPx() }
+                val narrowest = with(density) { 72.dp.roundToPx() }
+                // Where each name ended up, for the lines: x and y of the middle of its right side.
+                val ends = remember { FloatArray(32) }
+                Layout(
+                    content = {
+                        for (index in shown) {
+                            val id = if (onOuter) sections[index].id else modules[index].id
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(8.dp),
+                                shadowElevation = 2.dp,
+                                modifier = Modifier.border(1.5.dp, moduleColor(modules[moduleOf(index)]), RoundedCornerShape(8.dp)),
+                            ) {
+                                Text(
+                                    navLabel(context, id),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 2,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize().drawBehind {
+                        shown.forEachIndexed { slot, index ->
+                            val icon = iconOf(index)
+                            val from = Offset(ends[2 * slot], ends[2 * slot + 1])
+                            val way = icon - from
+                            val length = way.getDistance()
+                            val rim = item / 2 + 3.dp.toPx()
+                            if (length > rim) {
+                                drawLine(
+                                    color = moduleColor(modules[moduleOf(index)]),
+                                    start = from,
+                                    end = from + way * ((length - rim) / length),
+                                    strokeWidth = 2.dp.toPx(),
+                                    cap = StrokeCap.Round,
+                                )
+                            }
+                        }
+                    },
+                ) { measurables, constraints ->
+                    val icons = shown.map(::iconOf)
+                    // A name may be as wide as the room to the left of its icon, and wraps if that is not enough.
+                    val placeables = measurables.mapIndexed { slot, measurable ->
+                        val room = (icons[slot].x - item / 2 - beside - edge).roundToInt()
+                        measurable.measure(Constraints(maxWidth = room.coerceAtLeast(narrowest)))
+                    }
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        // From the bottom up: each name at its icon's height, or above the name below it.
+                        var ceiling = Float.MAX_VALUE
+                        for (slot in placeables.indices.reversed()) {
+                            val placeable = placeables[slot]
+                            val right = (icons[slot].x - item / 2 - beside).coerceAtLeast(edge + placeable.width)
+                            val middle = minOf(icons[slot].y, ceiling - apart - placeable.height / 2f)
+                            ends[2 * slot] = right
+                            ends[2 * slot + 1] = middle
+                            placeable.place((right - placeable.width).roundToInt(), (middle - placeable.height / 2f).roundToInt())
+                            ceiling = middle - placeable.height / 2f
+                        }
+                    }
+                }
+            }
+
             modules.forEachIndexed { index, module ->
                 val owner by remember(index) {
                     derivedStateOf { level == 2 && sections[sectionsAt.value.roundToInt().mod(sections.size)].module == index }
@@ -354,58 +439,6 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                 }
             }
 
-            if (labels) {
-                // The names of the outermost wheel's items, stacked to the left
-                // of it, each tied to its icon by a line in the module's colour.
-                val onOuter = level == 2
-                val radius = if (onOuter) radiusSections else radiusModules
-                val step = if (onOuter) STEP_SECTIONS else STEP_MODULES
-                val reach = (HALF_ARC / step).toInt()
-                val at by remember(onOuter) {
-                    derivedStateOf { (if (onOuter) sectionsAt.value else modulesAt.value).roundToInt() }
-                }
-                val count = if (onOuter) sections.size else modules.size
-                // From the top of the quarter down to its left end.
-                val shown = (reach downTo -reach).map { (at + it).mod(count) }
-                val right = center.x - radius - item
-                val top = center.y - radius
-                val gap = radius / (shown.size - 1)
-                Canvas(Modifier.fillMaxSize()) {
-                    shown.forEachIndexed { slot, index ->
-                        val position = if (onOuter) sectionsAt.value else modulesAt.value
-                        val module = if (onOuter) sections[index].module else index
-                        drawLine(
-                            color = moduleColor(modules[module]),
-                            start = Offset(right + 6.dp.toPx(), top + slot * gap),
-                            end = place(radius, step, distance(index, position, count)),
-                            strokeWidth = 2.dp.toPx(),
-                        )
-                    }
-                }
-                shown.forEachIndexed { slot, index ->
-                    val id = if (onOuter) sections[index].id else modules[index].id
-                    val module = if (onOuter) sections[index].module else index
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface,
-                        shape = RoundedCornerShape(8.dp),
-                        shadowElevation = 2.dp,
-                        modifier = Modifier
-                            .offset { IntOffset(right.roundToInt(), (top + slot * gap).roundToInt()) }
-                            // Hangs from its right edge, so that names of any length end at the wheel.
-                            .layout { measurable, constraints ->
-                                val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
-                                layout(0, 0) { placeable.place(-placeable.width, -placeable.height / 2) }
-                            }
-                            .border(1.5.dp, moduleColor(modules[module]), RoundedCornerShape(8.dp)),
-                    ) {
-                        Text(
-                            navLabel(context, id),
-                            style = MaterialTheme.typography.labelLarge,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                        )
-                    }
-                }
-            }
         }
 
         Orb(
