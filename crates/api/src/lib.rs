@@ -1,0 +1,144 @@
+//! Wire types of the La Familia HTTP API.
+//!
+//! The server answers with these and the client core reads them, so a change
+//! here is a change of the protocol. Fields are only ever added; a client
+//! ignores fields it does not know.
+
+use serde::{Deserialize, Serialize};
+
+/// Version of the HTTP API. A client refuses a server whose version it does
+/// not know rather than guess.
+pub const API_VERSION: u32 = 1;
+
+/// Where things are. Paths are relative to the server's public URL.
+pub mod paths {
+    pub const HEALTHZ: &str = "/healthz";
+    pub const READYZ: &str = "/readyz";
+    pub const AUTH_SERVER_METADATA: &str = "/.well-known/oauth-authorization-server";
+    pub const META: &str = "/v1/meta";
+    pub const PROVIDERS: &str = "/v1/auth/providers";
+    pub const AUTHORIZE: &str = "/v1/auth/app/authorize";
+    pub const TOKEN: &str = "/v1/auth/app/token";
+    pub const REVOKE: &str = "/v1/auth/app/revoke";
+    pub const CALLBACK_PREFIX: &str = "/v1/auth/callback/";
+    pub const ME: &str = "/v1/me";
+}
+
+/// Prefixes that tell the kinds of token apart at a glance and in logs. The
+/// part after the prefix is 32 random bytes, base64url without padding.
+pub mod tokens {
+    pub const ACCESS: &str = "lfa_";
+    pub const REFRESH: &str = "lfr_";
+    pub const CODE: &str = "lfc_";
+}
+
+/// `GET /v1/meta`: what a client learns before anybody signs in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerMeta {
+    /// The name the administrator gave this server, for the sign-in screen.
+    pub name: String,
+    /// The server's own version, for bug reports.
+    pub version: String,
+    pub api: u32,
+}
+
+/// `GET /.well-known/oauth-authorization-server` (RFC 8414), the part an app
+/// needs to sign in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthServerMetadata {
+    /// The server's public URL without a trailing slash. A client requires
+    /// it to equal the URL it was given.
+    pub issuer: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    pub revocation_endpoint: String,
+    pub response_types_supported: Vec<String>,
+    pub grant_types_supported: Vec<String>,
+    pub code_challenge_methods_supported: Vec<String>,
+    pub token_endpoint_auth_methods_supported: Vec<String>,
+    pub authorization_response_iss_parameter_supported: bool,
+}
+
+/// An identity provider people can sign in with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Provider {
+    /// Short name used in URLs, such as `keycloak`.
+    pub id: String,
+    /// What the sign-in button says.
+    pub name: String,
+}
+
+/// `GET /v1/auth/providers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Providers {
+    pub providers: Vec<Provider>,
+}
+
+/// The answer of the token endpoint (RFC 6749 section 5.1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenResponse {
+    pub access_token: String,
+    /// Always `Bearer`.
+    pub token_type: String,
+    /// Seconds until the access token ends.
+    pub expires_in: u64,
+    /// Replaces the refresh token that was presented. Store it before using
+    /// the access token.
+    pub refresh_token: String,
+}
+
+/// An error of the token and revocation endpoints (RFC 6749 section 5.2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OAuthError {
+    pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_description: Option<String>,
+}
+
+/// An error of every other route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ErrorBody {
+    /// A stable word for programs, such as `unauthenticated`.
+    pub code: String,
+    /// A sentence for people. Never holds a secret.
+    pub reason: String,
+}
+
+/// `GET /v1/me`: the person a token belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Me {
+    /// The server's id of the person. Stable across sign-ins and providers.
+    pub person_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub email: Option<String>,
+    /// Whether the person administers this server.
+    pub instance_admin: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_ignores_fields_it_does_not_know() {
+        let me: Me = serde_json::from_str(
+            r#"{"person_id":"p1","name":"Ada","instance_admin":false,"later":"field"}"#,
+        )
+        .unwrap();
+        assert_eq!(me.name, "Ada");
+        assert_eq!(me.email, None);
+    }
+
+    #[test]
+    fn an_absent_optional_field_is_left_out() {
+        let error = OAuthError {
+            error: "invalid_grant".into(),
+            error_description: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&error).unwrap(),
+            r#"{"error":"invalid_grant"}"#
+        );
+    }
+}
