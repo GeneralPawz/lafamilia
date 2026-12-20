@@ -1,0 +1,7 @@
+.git
+target
+android
+local
+local.env
+*.local.toml
+.claude

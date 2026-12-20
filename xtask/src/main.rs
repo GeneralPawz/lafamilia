@@ -1,0 +1,152 @@
+//! `cargo xtask <step>`: build steps of this repository that are more than a
+//! shell line.
+//!
+//! - `i18n`: writes the texts of `i18n/*.toml` as Android string resources.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    let step = std::env::args().nth(1);
+    let result = match step.as_deref() {
+        Some("i18n") => i18n(),
+        _ => Err("usage: cargo xtask i18n".to_owned()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("xtask lies in the repository")
+        .to_owned()
+}
+
+/// The sections of the text files that the Android app shows.
+const ANDROID_SECTIONS: &[&str] = &["app"];
+
+fn i18n() -> Result<(), String> {
+    let root = root();
+    for (language, folder) in [("en", "values"), ("de", "values-de")] {
+        let source = root.join("i18n").join(format!("{language}.toml"));
+        let text =
+            std::fs::read_to_string(&source).map_err(|e| format!("{}: {e}", source.display()))?;
+        let table: toml::Table = text
+            .parse()
+            .map_err(|e| format!("{}: {e}", source.display()))?;
+        let mut strings = BTreeMap::new();
+        for section in ANDROID_SECTIONS {
+            let entries = table
+                .get(*section)
+                .and_then(toml::Value::as_table)
+                .ok_or_else(|| format!("{}: no [{section}] section", source.display()))?;
+            for (key, value) in entries {
+                let value = value
+                    .as_str()
+                    .ok_or_else(|| format!("{section}.{key} is not a text"))?;
+                strings.insert(format!("{section}_{key}"), android_string(value));
+            }
+        }
+        let mut xml = String::from(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Written by `cargo xtask i18n` from i18n/*.toml. Do not edit. -->\n<resources>\n",
+        );
+        for (name, value) in &strings {
+            writeln!(xml, "    <string name=\"{name}\">{value}</string>")
+                .map_err(|e| e.to_string())?;
+        }
+        xml.push_str("</resources>\n");
+        let target = root.join("android/app/src/main/res").join(folder);
+        std::fs::create_dir_all(&target).map_err(|e| format!("{}: {e}", target.display()))?;
+        let file = target.join("strings.xml");
+        std::fs::write(&file, xml).map_err(|e| format!("{}: {e}", file.display()))?;
+        println!(
+            "wrote {} ({} texts)",
+            file.strip_prefix(&root).unwrap_or(&file).display(),
+            strings.len()
+        );
+    }
+    Ok(())
+}
+
+/// A text as Android wants it in `strings.xml`: placeholders in braces
+/// become numbered arguments in their order of appearance, and the
+/// characters that mean something to XML or to Android are escaped.
+fn android_string(text: &str) -> String {
+    let mut out = String::new();
+    let mut names: Vec<&str> = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        out.push_str(&escape(&rest[..open]));
+        let name = &rest[open + 1..open + close];
+        let number = match names.iter().position(|known| *known == name) {
+            Some(index) => index + 1,
+            None => {
+                names.push(name);
+                names.len()
+            }
+        };
+        write!(out, "%{number}$s").expect("writing to a string");
+        rest = &rest[open + close + 1..];
+    }
+    out.push_str(&escape(rest));
+    if out.starts_with('@') || out.starts_with('?') {
+        out.insert(0, '\\');
+    }
+    out
+}
+
+fn escape(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\'' => out.push_str("\\'"),
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '%' => out.push_str("%%"),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placeholders_become_numbered_arguments() {
+        assert_eq!(android_string("Signed in as {name}"), "Signed in as %1$s");
+        assert_eq!(
+            android_string("{a} and {b}, again {a}"),
+            "%1$s and %2$s, again %1$s"
+        );
+    }
+
+    #[test]
+    fn special_characters_are_escaped() {
+        assert_eq!(
+            android_string("your family's server"),
+            "your family\\'s server"
+        );
+        assert_eq!(
+            android_string("A & B <c> 100%"),
+            "A &amp; B &lt;c&gt; 100%%"
+        );
+        assert_eq!(android_string("?what"), "\\?what");
+    }
+}

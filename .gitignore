@@ -1,0 +1,26 @@
+/target/
+/.claude/worktrees/
+
+# Local settings: device serials, tailnet names, dev server addresses.
+/local.env
+/local/
+*.local.toml
+
+# Android
+/android/.gradle/
+/android/.kotlin/
+/android/local.properties
+/android/build/
+/android/*/build/
+/android/bridge/src/main/jniLibs/
+/android/bridge/src/generated/
+/android/app/src/main/res/values/strings.xml
+/android/app/src/main/res/values-de/strings.xml
+*.keystore
+*.jks
+
+# Editors
+.idea/
+*.iml
+.vscode/
+.DS_Store

@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+license = "AGPL-3.0-only"
+repository = "https://github.com/GeneralPawz/lafamilia"
+
+[workspace.dependencies]
+lafamilia-api = { path = "crates/api" }
+lafamilia-core = { path = "crates/core" }
+lafamilia-i18n = { path = "crates/i18n" }
+
+async-lock = "3"
+async-trait = "0.1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "query", "form"] }
+base64 = "0.23"
+chacha20poly1305 = "0.10"
+clap = { version = "4.6", features = ["derive", "env"] }
+getrandom = "0.4"
+maud = "0.28"
+openidconnect = { version = "4.1", default-features = false, features = ["reqwest", "rustls-tls"] }
+qrcode = { version = "0.15", default-features = false, features = ["svg"] }
+# The version openidconnect uses, so that there is one HTTP client in the tree.
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.11"
+subtle = "2.6"
+tempfile = "3"
+thiserror = "2.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
+toml = "1.2"
+tower = { version = "0.5", features = ["util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "env-filter", "std", "ansi"] }
+uniffi = "0.33"
+url = "2.5"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+strip = "debuginfo"
