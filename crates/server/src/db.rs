@@ -1,0 +1,250 @@
+//! The server's SQLite database: opening it, its schema, and a handle that
+//! runs queries off the async threads.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rusqlite::Connection;
+
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    #[error("database: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("database: {0}")]
+    Other(String),
+}
+
+/// Each entry moves the schema one version on. An entry is never edited once
+/// it has shipped; a change is a new entry.
+const MIGRATIONS: &[&str] = &[
+    // 1: sign-in.
+    "
+    CREATE TABLE meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    ) STRICT;
+
+    -- Identity providers added while the server runs. Those of the
+    -- configuration file are not stored here.
+    CREATE TABLE providers (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        client_id TEXT NOT NULL,
+        client_secret BLOB,
+        scopes TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE people (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT,
+        instance_admin INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+    ) STRICT;
+
+    -- Who a person is at a provider. A person is never looked up by email.
+    CREATE TABLE identities (
+        issuer TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        last_sign_in INTEGER NOT NULL,
+        PRIMARY KEY (issuer, subject)
+    ) STRICT;
+
+    -- A sign-in that is at the provider right now.
+    CREATE TABLE pending_logins (
+        state_digest BLOB PRIMARY KEY,
+        provider TEXT NOT NULL,
+        nonce TEXT NOT NULL,
+        pkce_verifier TEXT NOT NULL,
+        browser_digest BLOB NOT NULL,
+        purpose TEXT NOT NULL,
+        client_id TEXT,
+        redirect_uri TEXT,
+        code_challenge TEXT,
+        app_state TEXT,
+        setup_digest BLOB,
+        expires_at INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE auth_codes (
+        digest BLOB PRIMARY KEY,
+        client_id TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        code_challenge TEXT NOT NULL,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        spent INTEGER NOT NULL DEFAULT 0,
+        grant_id TEXT
+    ) STRICT;
+
+    -- One per app that a person signed in. Only digests of its tokens.
+    CREATE TABLE grants (
+        id TEXT PRIMARY KEY,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        client_id TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        last_used INTEGER NOT NULL,
+        refresh_digest BLOB NOT NULL UNIQUE,
+        previous_digest BLOB,
+        rotated_at INTEGER NOT NULL,
+        access_digest BLOB NOT NULL UNIQUE,
+        access_expires INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX grants_person ON grants(person_id);
+
+    -- Refresh tokens that were replaced. Presenting one ends its grant.
+    CREATE TABLE retired_refresh (
+        digest BLOB PRIMARY KEY,
+        grant_id TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE
+    ) STRICT;
+    ",
+];
+
+/// A handle on the one connection. Queries are short, so they take turns.
+#[derive(Clone)]
+pub struct Db(Arc<Mutex<Connection>>);
+
+impl Db {
+    /// Opens the database file, or makes it, and brings its schema up to date.
+    pub fn open(path: &Path) -> Result<Self, DbError> {
+        let conn = Connection::open(path)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        Self::prepare(conn)
+    }
+
+    pub fn in_memory() -> Result<Self, DbError> {
+        Self::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(mut conn: Connection) -> Result<Self, DbError> {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        migrate(&mut conn)?;
+        Ok(Self(Arc::new(Mutex::new(conn))))
+    }
+
+    /// Runs `f` with the connection on a thread that may block.
+    pub async fn call<T, F>(&self, f: F) -> Result<T, DbError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, rusqlite::Error> + Send + 'static,
+    {
+        let db = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            // A panic inside a query leaves no half-written state behind (a
+            // transaction rolls back when dropped), so the lock is taken on.
+            let mut conn = db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            f(&mut conn)
+        })
+        .await
+        .map_err(|e| DbError::Other(format!("the query did not finish: {e}")))?
+        .map_err(DbError::from)
+    }
+}
+
+/// A connection to an empty database with the whole schema, for tests of
+/// the queries.
+#[cfg(test)]
+pub(crate) fn test_connection() -> Connection {
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    migrate(&mut conn).unwrap();
+    conn
+}
+
+fn migrate(conn: &mut Connection) -> Result<(), DbError> {
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    let known = MIGRATIONS.len() as i64;
+    if version > known {
+        return Err(DbError::Other(format!(
+            "the database has schema version {version}, this server knows {known}: \
+             it was written by a newer server"
+        )));
+    }
+    for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
+        let tx = conn.transaction()?;
+        tx.execute_batch(sql)?;
+        tx.pragma_update(None, "user_version", index as i64 + 1)?;
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+/// The time, in seconds since 1970. Tests move it forward.
+#[derive(Debug, Default)]
+pub struct Clock {
+    ahead: AtomicI64,
+}
+
+impl Clock {
+    pub fn now(&self) -> i64 {
+        let system = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64);
+        system + self.ahead.load(Ordering::Relaxed)
+    }
+
+    pub fn advance(&self, seconds: i64) {
+        self.ahead.fetch_add(seconds, Ordering::Relaxed);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_database_gets_the_whole_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lafamilia.db");
+        let db = Db::open(&path).unwrap();
+        let conn = db.0.lock().unwrap();
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, MIGRATIONS.len() as i64);
+        let tables: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM sqlite_master WHERE type = 'table'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(tables >= 8);
+    }
+
+    #[test]
+    fn opening_again_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lafamilia.db");
+        drop(Db::open(&path).unwrap());
+        assert!(Db::open(&path).is_ok());
+    }
+
+    #[test]
+    fn a_database_from_a_newer_server_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lafamilia.db");
+        drop(Db::open(&path).unwrap());
+        Connection::open(&path)
+            .unwrap()
+            .pragma_update(None, "user_version", 999)
+            .unwrap();
+        assert!(Db::open(&path).is_err());
+    }
+
+    #[test]
+    fn the_clock_can_be_moved_forward() {
+        let clock = Clock::default();
+        let before = clock.now();
+        clock.advance(3600);
+        assert!(clock.now() >= before + 3600);
+    }
+}

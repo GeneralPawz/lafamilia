@@ -1,0 +1,189 @@
+//! The La Familia server.
+//!
+//! Sign-in comes first: the server is an OpenID Connect relying party
+//! towards the family's identity provider and an OAuth 2.0 authorization
+//! server towards the apps. Everything a route needs is in [`AppState`].
+
+pub mod auth;
+pub mod config;
+pub mod db;
+mod error;
+pub mod oidc;
+mod pages;
+pub mod secrets;
+pub mod setup;
+pub mod store;
+#[cfg(feature = "test-support")]
+pub mod testing;
+
+use std::ops::Deref;
+use std::sync::Arc;
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use lafamilia_api::{API_VERSION, ServerMeta, paths};
+
+use crate::config::{Config, ProviderConfig};
+use crate::db::{Clock, Db, DbError};
+pub use crate::error::ApiError;
+use crate::oidc::Oidc;
+use crate::secrets::ServerKey;
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error("cannot use the data folder {path}: {reason}")]
+    DataDir { path: String, reason: String },
+    #[error(transparent)]
+    Db(#[from] DbError),
+    #[error(transparent)]
+    Key(#[from] secrets::KeyError),
+    #[error(transparent)]
+    Oidc(#[from] oidc::OidcError),
+}
+
+pub struct Inner {
+    pub config: Config,
+    pub db: Db,
+    pub key: ServerKey,
+    pub oidc: Oidc,
+    pub clock: Clock,
+}
+
+/// What every route works with. Cheap to clone.
+#[derive(Clone)]
+pub struct AppState(Arc<Inner>);
+
+impl Deref for AppState {
+    type Target = Inner;
+
+    fn deref(&self) -> &Inner {
+        &self.0
+    }
+}
+
+/// What a provider's sealed secret is bound to.
+pub(crate) fn provider_context(id: &str) -> String {
+    format!("provider:{id}")
+}
+
+impl AppState {
+    /// Opens the data folder: the database, the server's key, and the HTTP
+    /// client for the providers.
+    pub fn open(config: Config) -> Result<Self, StartError> {
+        let fail = |reason: String| StartError::DataDir {
+            path: config.data_dir.display().to_string(),
+            reason,
+        };
+        std::fs::create_dir_all(&config.data_dir).map_err(|e| fail(e.to_string()))?;
+        let db = Db::open(&config.data_dir.join("lafamilia.db"))?;
+        let key = ServerKey::load_or_create(&config.data_dir)?;
+        let extra_ca = match &config.extra_ca_file {
+            Some(path) => Some(std::fs::read(path).map_err(|e| StartError::DataDir {
+                path: path.display().to_string(),
+                reason: e.to_string(),
+            })?),
+            None => None,
+        };
+        let oidc = Oidc::new(extra_ca.as_deref())?;
+        Ok(Self(Arc::new(Inner {
+            config,
+            db,
+            key,
+            oidc,
+            clock: Clock::default(),
+        })))
+    }
+
+    /// The providers people can sign in with: those of the configuration
+    /// file, then those added while the server ran.
+    pub async fn providers(&self) -> Result<Vec<ProviderConfig>, DbError> {
+        let stored = self.db.call(|conn| store::stored_providers(conn)).await?;
+        let mut providers = self.config.providers.clone();
+        for p in stored {
+            if providers.iter().any(|known| known.id == p.id) {
+                continue;
+            }
+            let client_secret = match &p.sealed_secret {
+                Some(sealed) => match self.key.open(&provider_context(&p.id), sealed) {
+                    Ok(secret) => Some(secret),
+                    Err(error) => {
+                        // Without its secret the provider would only fail
+                        // later, at the provider, with a worse message.
+                        tracing::error!(provider = %p.id, %error, "a provider's secret cannot be opened; the provider is left out");
+                        continue;
+                    }
+                },
+                None => None,
+            };
+            providers.push(ProviderConfig {
+                id: p.id,
+                name: p.name,
+                issuer: p.issuer,
+                client_id: p.client_id,
+                client_secret,
+                scopes: p.scopes,
+            });
+        }
+        Ok(providers)
+    }
+
+    pub async fn provider(&self, id: &str) -> Result<Option<ProviderConfig>, DbError> {
+        Ok(self.providers().await?.into_iter().find(|p| p.id == id))
+    }
+
+    /// Where a provider sends the browser back to. This address is what the
+    /// administrator registers at the provider.
+    pub fn callback_uri(&self, provider_id: &str) -> String {
+        format!(
+            "{}{}{provider_id}",
+            self.config.public_url,
+            paths::CALLBACK_PREFIX
+        )
+    }
+}
+
+async fn healthz() -> &'static str {
+    "ok"
+}
+
+async fn readyz(State(state): State<AppState>) -> Result<&'static str, StatusCode> {
+    state
+        .db
+        .call(|conn| conn.query_row("SELECT 1", [], |row| row.get::<_, i64>(0)))
+        .await
+        .map(|_| "ok")
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+async fn meta(State(state): State<AppState>) -> Json<ServerMeta> {
+    Json(ServerMeta {
+        name: state.config.name.clone(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        api: API_VERSION,
+    })
+}
+
+/// Every route of the server.
+pub fn router(state: AppState) -> Router {
+    Router::new()
+        .route(paths::HEALTHZ, get(healthz))
+        .route(paths::READYZ, get(readyz))
+        .route(paths::META, get(meta))
+        .route(paths::AUTH_SERVER_METADATA, get(auth::metadata))
+        .route(paths::PROVIDERS, get(auth::providers))
+        .route(paths::AUTHORIZE, get(auth::authorize))
+        .route(
+            &format!("{}{{provider}}", paths::CALLBACK_PREFIX),
+            get(auth::callback),
+        )
+        .route(paths::TOKEN, post(auth::token))
+        .route(paths::REVOKE, post(auth::revoke))
+        .route(paths::ME, get(auth::me))
+        .route("/setup", get(setup::show))
+        .route("/setup/provider", post(setup::add_provider))
+        .route("/setup/claim", get(setup::claim))
+        .route("/connect", get(setup::connect))
+        .with_state(state)
+}

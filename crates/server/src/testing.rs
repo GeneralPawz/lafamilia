@@ -1,0 +1,410 @@
+//! What tests need to sign somebody in for real: an identity provider that
+//! says yes to everybody, a server on a free port, and a stand-in for the
+//! browser that carries a person from one to the other.
+//!
+//! Only built with the `test-support` feature.
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use axum::extract::{Query, State};
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Form, Json, Router};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use openidconnect::core::{
+    CoreEdDsaPrivateSigningKey, CoreIdToken, CoreIdTokenClaims, CoreJsonWebKeySet,
+    CoreJwsSigningAlgorithm,
+};
+use openidconnect::{
+    Audience, EmptyAdditionalClaims, EndUserEmail, EndUserName, IssuerUrl, JsonWebKeyId, Nonce,
+    PrivateSigningKey, StandardClaims, SubjectIdentifier, reqwest,
+};
+use serde_json::json;
+
+use crate::config::{Config, RawConfig, RawProvider};
+use crate::{AppState, router, secrets};
+
+/// Who the test provider says is signing in.
+#[derive(Debug, Clone)]
+pub struct TestUser {
+    pub subject: String,
+    pub name: String,
+    pub email: Option<String>,
+}
+
+impl TestUser {
+    pub fn new(subject: &str, name: &str) -> Self {
+        Self {
+            subject: subject.to_owned(),
+            name: name.to_owned(),
+            email: Some(format!("{subject}@example.org")),
+        }
+    }
+}
+
+struct Issued {
+    nonce: Option<String>,
+    client_id: String,
+    redirect_uri: String,
+    challenge: Option<String>,
+    user: TestUser,
+}
+
+struct ProviderInner {
+    issuer: String,
+    key: CoreEdDsaPrivateSigningKey,
+    user: Mutex<TestUser>,
+    codes: Mutex<HashMap<String, Issued>>,
+    /// When set, the provider refuses every sign-in, as when a person
+    /// presses "cancel".
+    refuse: Mutex<bool>,
+}
+
+/// An OpenID Connect provider for tests. It asks nobody anything: whoever
+/// arrives is signed in as the current [`TestUser`].
+#[derive(Clone)]
+pub struct TestProvider(Arc<ProviderInner>);
+
+impl TestProvider {
+    pub async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free port");
+        let issuer = format!("http://{}", listener.local_addr().expect("an address"));
+        // An Ed25519 key in PKCS#8: a fixed header and 32 key bytes.
+        let mut der = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        der.extend_from_slice(&secrets::random::<32>());
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            STANDARD.encode(der)
+        );
+        let key = CoreEdDsaPrivateSigningKey::from_ed25519_pem(
+            &pem,
+            Some(JsonWebKeyId::new("test".to_owned())),
+        )
+        .expect("a signing key");
+        let provider = Self(Arc::new(ProviderInner {
+            issuer,
+            key,
+            user: Mutex::new(TestUser::new("ada", "Ada Lovelace")),
+            codes: Mutex::new(HashMap::new()),
+            refuse: Mutex::new(false),
+        }));
+        let app = Router::new()
+            .route("/.well-known/openid-configuration", get(discovery))
+            .route("/jwks", get(jwks))
+            .route("/auth", get(authorize))
+            .route("/token", post(token))
+            .with_state(provider.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        provider
+    }
+
+    pub fn issuer(&self) -> &str {
+        &self.0.issuer
+    }
+
+    /// From now on this is who signs in.
+    pub fn set_user(&self, user: TestUser) {
+        *self.0.user.lock().unwrap() = user;
+    }
+
+    /// From now on sign-ins are refused, or accepted again.
+    pub fn refuse(&self, refuse: bool) {
+        *self.0.refuse.lock().unwrap() = refuse;
+    }
+
+    /// This provider as an entry of the server's configuration.
+    pub fn as_config(&self, id: &str) -> RawProvider {
+        RawProvider {
+            id: id.to_owned(),
+            name: format!("Test provider {id}"),
+            issuer: self.0.issuer.clone(),
+            client_id: "lafamilia".to_owned(),
+            client_secret_env: None,
+            client_secret_file: None,
+            scopes: None,
+        }
+    }
+}
+
+async fn discovery(State(provider): State<TestProvider>) -> Json<serde_json::Value> {
+    let issuer = &provider.0.issuer;
+    Json(json!({
+        "issuer": issuer,
+        "authorization_endpoint": format!("{issuer}/auth"),
+        "token_endpoint": format!("{issuer}/token"),
+        "jwks_uri": format!("{issuer}/jwks"),
+        "response_types_supported": ["code"],
+        "subject_types_supported": ["public"],
+        "id_token_signing_alg_values_supported": ["EdDSA"],
+    }))
+}
+
+async fn jwks(State(provider): State<TestProvider>) -> Json<CoreJsonWebKeySet> {
+    Json(CoreJsonWebKeySet::new(vec![
+        provider.0.key.as_verification_key(),
+    ]))
+}
+
+async fn authorize(
+    State(provider): State<TestProvider>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Response {
+    let (Some(redirect_uri), Some(state), Some(client_id)) = (
+        query.get("redirect_uri"),
+        query.get("state"),
+        query.get("client_id"),
+    ) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let mut back = url::Url::parse(redirect_uri).expect("a redirect address");
+    if *provider.0.refuse.lock().unwrap() {
+        back.query_pairs_mut()
+            .append_pair("error", "access_denied")
+            .append_pair("state", state);
+    } else {
+        let code = secrets::new_token("code_");
+        provider.0.codes.lock().unwrap().insert(
+            code.clone(),
+            Issued {
+                nonce: query.get("nonce").cloned(),
+                client_id: client_id.clone(),
+                redirect_uri: redirect_uri.clone(),
+                challenge: query.get("code_challenge").cloned(),
+                user: provider.0.user.lock().unwrap().clone(),
+            },
+        );
+        back.query_pairs_mut()
+            .append_pair("code", &code)
+            .append_pair("state", state);
+    }
+    (StatusCode::FOUND, [(header::LOCATION, back.to_string())]).into_response()
+}
+
+async fn token(
+    State(provider): State<TestProvider>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Response {
+    let refused = |why: &str| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "invalid_grant", "error_description": why })),
+        )
+            .into_response()
+    };
+    let Some(issued) = form
+        .get("code")
+        .and_then(|code| provider.0.codes.lock().unwrap().remove(code))
+    else {
+        return refused("unknown code");
+    };
+    if form.get("redirect_uri") != Some(&issued.redirect_uri) {
+        return refused("another redirect address");
+    }
+    if let Some(challenge) = &issued.challenge {
+        let fits = form
+            .get("code_verifier")
+            .is_some_and(|v| secrets::pkce_challenge(v) == *challenge);
+        if !fits {
+            return refused("the verifier does not fit");
+        }
+    }
+    let now = chrono::Utc::now();
+    let mut standard = StandardClaims::new(SubjectIdentifier::new(issued.user.subject.clone()))
+        .set_name(Some(EndUserName::new(issued.user.name.clone()).into()));
+    if let Some(email) = &issued.user.email {
+        standard = standard.set_email(Some(EndUserEmail::new(email.clone())));
+    }
+    let claims = CoreIdTokenClaims::new(
+        IssuerUrl::new(provider.0.issuer.clone()).expect("an issuer"),
+        vec![Audience::new(issued.client_id)],
+        now + chrono::Duration::minutes(5),
+        now,
+        standard,
+        EmptyAdditionalClaims {},
+    )
+    .set_nonce(issued.nonce.map(Nonce::new));
+    let id_token = CoreIdToken::new(
+        claims,
+        &provider.0.key,
+        CoreJwsSigningAlgorithm::EdDsa,
+        None,
+        None,
+    )
+    .expect("a signed token");
+    Json(json!({
+        "access_token": secrets::new_token("at_"),
+        "token_type": "Bearer",
+        "expires_in": 300,
+        "id_token": id_token.to_string(),
+    }))
+    .into_response()
+}
+
+/// A La Familia server on a free port of this machine, with its data in a
+/// folder that goes away with it.
+pub struct TestServer {
+    pub url: String,
+    pub state: AppState,
+    /// The setup link, while the server has no administrator.
+    pub setup_link: Option<String>,
+    _data: tempfile::TempDir,
+}
+
+impl TestServer {
+    /// Starts a server that knows the given providers, each under its id.
+    pub async fn start(providers: &[(&str, &TestProvider)]) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free port");
+        let addr: SocketAddr = listener.local_addr().expect("an address");
+        let data = tempfile::tempdir().expect("a folder");
+        let raw = RawConfig {
+            name: Some("Test family".to_owned()),
+            public_url: Some(format!("http://{addr}")),
+            listen: Some(addr.to_string()),
+            data_dir: Some(data.path().to_owned()),
+            allow_http: true,
+            oidc: providers
+                .iter()
+                .map(|(id, provider)| provider.as_config(id))
+                .collect(),
+            ..RawConfig::default()
+        };
+        let config = Config::from_raw(raw, &|_| None).expect("a configuration");
+        let url = config.public_url.clone();
+        let state = AppState::open(config).expect("a server");
+        let setup_link = crate::setup::prepare(&state).await.expect("a setup link");
+        let app = router(state.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self {
+            url,
+            state,
+            setup_link,
+            _data: data,
+        }
+    }
+}
+
+/// A stand-in for the system browser: it follows redirects by hand, keeps
+/// cookies per host, and stops where a real browser would hand over to an
+/// app or show a page.
+pub struct Browser {
+    http: reqwest::Client,
+    cookies: HashMap<String, HashMap<String, String>>,
+}
+
+/// Where a browser's journey ended.
+#[derive(Debug)]
+pub enum Landed {
+    /// An address the browser cannot open itself, such as an app's own
+    /// scheme: this is what the app receives.
+    App(String),
+    /// A page, with its status and text.
+    Page(u16, String),
+}
+
+impl Landed {
+    /// The address handed to the app. Panics on a page: the test expected a
+    /// sign-in to reach the app.
+    pub fn app(self) -> String {
+        match self {
+            Landed::App(url) => url,
+            Landed::Page(status, text) => panic!("the browser stayed on a page ({status}): {text}"),
+        }
+    }
+
+    pub fn page(self) -> (u16, String) {
+        match self {
+            Landed::Page(status, text) => (status, text),
+            Landed::App(url) => panic!("the browser was sent to the app: {url}"),
+        }
+    }
+}
+
+impl Default for Browser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Browser {
+    pub fn new() -> Self {
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("an HTTP client");
+        Self {
+            http,
+            cookies: HashMap::new(),
+        }
+    }
+
+    /// Forgets every cookie, as a different browser would not have them.
+    pub fn clear_cookies(&mut self) {
+        self.cookies.clear();
+    }
+
+    /// Opens an address and follows it to where it ends.
+    pub async fn open(&mut self, url: &str) -> Landed {
+        let mut url = url.to_owned();
+        for _ in 0..10 {
+            if !url.starts_with("http://") && !url.starts_with("https://") {
+                return Landed::App(url);
+            }
+            let parsed = url::Url::parse(&url).expect("an address");
+            let host = format!(
+                "{}:{}",
+                parsed.host_str().unwrap_or_default(),
+                parsed.port().unwrap_or(0)
+            );
+            let mut request = self.http.get(&url).header("accept-language", "en");
+            if let Some(jar) = self.cookies.get(&host).filter(|jar| !jar.is_empty()) {
+                let header: Vec<String> = jar
+                    .iter()
+                    .map(|(name, value)| format!("{name}={value}"))
+                    .collect();
+                request = request.header("cookie", header.join("; "));
+            }
+            let response = request.send().await.expect("an answer");
+            for value in response.headers().get_all("set-cookie") {
+                let text = value.to_str().unwrap_or_default();
+                let pair = text.split(';').next().unwrap_or_default();
+                if let Some((name, value)) = pair.split_once('=') {
+                    let jar = self.cookies.entry(host.clone()).or_default();
+                    if value.is_empty() || text.contains("Max-Age=0") {
+                        jar.remove(name);
+                    } else {
+                        jar.insert(name.to_owned(), value.to_owned());
+                    }
+                }
+            }
+            let status = response.status();
+            if status.is_redirection() {
+                let location = response
+                    .headers()
+                    .get("location")
+                    .and_then(|v| v.to_str().ok())
+                    .expect("a location");
+                url = parsed
+                    .join(location)
+                    .map_or_else(|_| location.to_owned(), |joined| joined.to_string());
+                continue;
+            }
+            return Landed::Page(status.as_u16(), response.text().await.unwrap_or_default());
+        }
+        panic!("the browser was sent in circles");
+    }
+}

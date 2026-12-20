@@ -1,0 +1,516 @@
+//! The server's configuration: a TOML file, a few environment variables over
+//! it, and the checks that refuse a configuration that is not safe to run.
+//!
+//! Secrets never sit in the file. A provider's client secret is named by an
+//! environment variable or a mounted file.
+
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+use url::Url;
+
+/// The app clients that ship with La Familia. A public client has no secret,
+/// so its redirect addresses are what identifies it.
+const BUILT_IN_CLIENTS: &[(&str, &str, &[&str])] = &[(
+    "lafamilia-android",
+    "La Familia for Android",
+    &[
+        "io.generalpawz.lafamilia:/oauth",
+        "io.generalpawz.lafamilia.dev:/oauth",
+    ],
+)];
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("cannot read {path}: {reason}")]
+    Read { path: PathBuf, reason: String },
+    #[error("{path} is not valid: {reason}")]
+    Parse { path: PathBuf, reason: String },
+    #[error("configuration refused: {0}")]
+    Invalid(String),
+}
+
+fn invalid<T>(reason: impl Into<String>) -> Result<T, ConfigError> {
+    Err(ConfigError::Invalid(reason.into()))
+}
+
+/// The configuration as it is written.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawConfig {
+    pub name: Option<String>,
+    pub public_url: Option<String>,
+    pub listen: Option<String>,
+    pub data_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub allow_http: bool,
+    pub extra_ca_file: Option<PathBuf>,
+    #[serde(default)]
+    pub sessions: RawSessions,
+    #[serde(default)]
+    pub oidc: Vec<RawProvider>,
+    #[serde(default)]
+    pub oauth_clients: Vec<RawClient>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawSessions {
+    pub access_minutes: Option<u64>,
+    pub idle_days: Option<u64>,
+    pub max_days: Option<u64>,
+    pub refresh_leeway_seconds: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawProvider {
+    pub id: String,
+    pub name: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret_env: Option<String>,
+    pub client_secret_file: Option<PathBuf>,
+    pub scopes: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RawClient {
+    pub client_id: String,
+    pub name: String,
+    pub redirect_uris: Vec<String>,
+}
+
+/// The configuration after its checks.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub name: String,
+    /// Without a trailing slash.
+    pub public_url: String,
+    pub listen: SocketAddr,
+    pub data_dir: PathBuf,
+    pub allow_http: bool,
+    pub extra_ca_file: Option<PathBuf>,
+    pub sessions: Sessions,
+    pub providers: Vec<ProviderConfig>,
+    pub clients: Vec<ClientConfig>,
+}
+
+/// How long a sign-in lasts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sessions {
+    pub access_seconds: i64,
+    pub idle_seconds: i64,
+    pub max_seconds: i64,
+    /// For this long the refresh token replaced last is accepted once more,
+    /// so that an answer lost on a bad connection does not sign a phone out.
+    pub refresh_leeway_seconds: i64,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self {
+            access_seconds: 15 * 60,
+            idle_seconds: 90 * 86_400,
+            max_seconds: 365 * 86_400,
+            refresh_leeway_seconds: 60,
+        }
+    }
+}
+
+/// An identity provider, from the file or from the database.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProviderConfig {
+    pub id: String,
+    pub name: String,
+    pub issuer: String,
+    pub client_id: String,
+    pub client_secret: Option<String>,
+    pub scopes: Vec<String>,
+}
+
+impl std::fmt::Debug for ProviderConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderConfig")
+            .field("id", &self.id)
+            .field("issuer", &self.issuer)
+            .field("client_id", &self.client_id)
+            .field("client_secret", &self.client_secret.as_ref().map(|_| "…"))
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientConfig {
+    pub client_id: String,
+    pub name: String,
+    pub redirect_uris: Vec<String>,
+}
+
+pub const DEFAULT_SCOPES: &[&str] = &["profile", "email"];
+
+impl Config {
+    /// Reads the file (if one is given), lets the environment override the
+    /// plain settings, and checks the result.
+    pub fn load(path: Option<&Path>) -> Result<Self, ConfigError> {
+        let mut raw = match path {
+            Some(path) => {
+                let text = std::fs::read_to_string(path).map_err(|e| ConfigError::Read {
+                    path: path.to_owned(),
+                    reason: e.to_string(),
+                })?;
+                toml::from_str::<RawConfig>(&text).map_err(|e| ConfigError::Parse {
+                    path: path.to_owned(),
+                    reason: e.to_string(),
+                })?
+            }
+            None => RawConfig::default(),
+        };
+        let env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
+        if let Some(v) = env("LAFAMILIA_NAME") {
+            raw.name = Some(v);
+        }
+        if let Some(v) = env("LAFAMILIA_PUBLIC_URL") {
+            raw.public_url = Some(v);
+        }
+        if let Some(v) = env("LAFAMILIA_LISTEN") {
+            raw.listen = Some(v);
+        }
+        if let Some(v) = env("LAFAMILIA_DATA_DIR") {
+            raw.data_dir = Some(v.into());
+        }
+        if let Some(v) = env("LAFAMILIA_ALLOW_HTTP") {
+            raw.allow_http = matches!(v.as_str(), "1" | "true" | "yes");
+        }
+        Self::from_raw(raw, &|name| std::env::var(name).ok())
+    }
+
+    /// The checks. `env` looks up a provider's secret; tests pass their own.
+    pub fn from_raw(
+        raw: RawConfig,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, ConfigError> {
+        let Some(public_url) = raw.public_url else {
+            return invalid("public_url is missing: the address people reach this server at");
+        };
+        let public_url = checked_base_url(&public_url, raw.allow_http, "public_url")?;
+        let listen = raw.listen.as_deref().unwrap_or("127.0.0.1:8787");
+        let listen: SocketAddr = listen
+            .parse()
+            .map_err(|_| ConfigError::Invalid(format!("listen is not an address: {listen}")))?;
+        let Some(data_dir) = raw.data_dir else {
+            return invalid("data_dir is missing: the folder for the database, files and keys");
+        };
+
+        let defaults = Sessions::default();
+        let sessions = Sessions {
+            access_seconds: within(
+                "sessions.access_minutes",
+                raw.sessions.access_minutes,
+                1,
+                60,
+            )?
+            .map_or(defaults.access_seconds, |m| m * 60),
+            idle_seconds: within("sessions.idle_days", raw.sessions.idle_days, 1, 365)?
+                .map_or(defaults.idle_seconds, |d| d * 86_400),
+            max_seconds: within("sessions.max_days", raw.sessions.max_days, 1, 730)?
+                .map_or(defaults.max_seconds, |d| d * 86_400),
+            refresh_leeway_seconds: within(
+                "sessions.refresh_leeway_seconds",
+                raw.sessions.refresh_leeway_seconds,
+                0,
+                300,
+            )?
+            .unwrap_or(defaults.refresh_leeway_seconds),
+        };
+
+        let mut ids = BTreeSet::new();
+        let mut providers = Vec::new();
+        for p in raw.oidc {
+            check_provider_id(&p.id)?;
+            if !ids.insert(p.id.clone()) {
+                return invalid(format!("oidc provider {} is listed twice", p.id));
+            }
+            let client_secret = match (&p.client_secret_env, &p.client_secret_file) {
+                (Some(_), Some(_)) => {
+                    return invalid(format!(
+                        "oidc provider {}: give client_secret_env or client_secret_file, not both",
+                        p.id
+                    ));
+                }
+                (Some(name), None) => match env(name) {
+                    Some(secret) if !secret.is_empty() => Some(secret),
+                    _ => {
+                        return invalid(format!(
+                            "oidc provider {}: the environment variable {name} is not set",
+                            p.id
+                        ));
+                    }
+                },
+                (None, Some(path)) => {
+                    let secret = std::fs::read_to_string(path).map_err(|e| {
+                        ConfigError::Invalid(format!(
+                            "oidc provider {}: cannot read {}: {e}",
+                            p.id,
+                            path.display()
+                        ))
+                    })?;
+                    Some(secret.trim().to_owned())
+                }
+                (None, None) => None,
+            };
+            providers.push(ProviderConfig {
+                issuer: checked_issuer(&p.issuer, raw.allow_http)?,
+                name: checked_name(&p.name, "oidc provider name")?,
+                client_id: checked_name(&p.client_id, "oidc client_id")?,
+                client_secret,
+                scopes: checked_scopes(p.scopes)?,
+                id: p.id,
+            });
+        }
+
+        let mut clients: Vec<ClientConfig> = BUILT_IN_CLIENTS
+            .iter()
+            .map(|(id, name, uris)| ClientConfig {
+                client_id: (*id).to_owned(),
+                name: (*name).to_owned(),
+                redirect_uris: uris.iter().map(|u| (*u).to_owned()).collect(),
+            })
+            .collect();
+        for c in raw.oauth_clients {
+            if clients.iter().any(|known| known.client_id == c.client_id) {
+                return invalid(format!("oauth client {} is listed twice", c.client_id));
+            }
+            if c.redirect_uris.is_empty() || c.redirect_uris.len() > 10 {
+                return invalid(format!(
+                    "oauth client {}: one to ten redirect_uris are needed",
+                    c.client_id
+                ));
+            }
+            for uri in &c.redirect_uris {
+                check_redirect_uri(uri).map_err(|e| {
+                    ConfigError::Invalid(format!("oauth client {}: {e}", c.client_id))
+                })?;
+            }
+            clients.push(ClientConfig {
+                client_id: checked_name(&c.client_id, "oauth client_id")?,
+                name: checked_name(&c.name, "oauth client name")?,
+                redirect_uris: c.redirect_uris,
+            });
+        }
+
+        Ok(Self {
+            name: raw.name.unwrap_or_else(|| "La Familia".to_owned()),
+            public_url,
+            listen,
+            data_dir,
+            allow_http: raw.allow_http,
+            extra_ca_file: raw.extra_ca_file,
+            sessions,
+            providers,
+            clients,
+        })
+    }
+
+    pub fn is_https(&self) -> bool {
+        self.public_url.starts_with("https://")
+    }
+
+    pub fn client(&self, client_id: &str) -> Option<&ClientConfig> {
+        self.clients.iter().find(|c| c.client_id == client_id)
+    }
+}
+
+fn within(name: &str, value: Option<u64>, min: u64, max: u64) -> Result<Option<i64>, ConfigError> {
+    match value {
+        None => Ok(None),
+        Some(v) if (min..=max).contains(&v) => Ok(Some(v as i64)),
+        Some(v) => invalid(format!("{name} is {v}; it must be between {min} and {max}")),
+    }
+}
+
+/// A URL that is only an origin: `https://host[:port]`, returned without the
+/// trailing slash.
+fn checked_base_url(text: &str, allow_http: bool, what: &str) -> Result<String, ConfigError> {
+    let url = Url::parse(text)
+        .map_err(|e| ConfigError::Invalid(format!("{what} is not a URL ({e}): {text}")))?;
+    check_scheme(&url, allow_http, what)?;
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return invalid(format!("{what} must be an address without a path: {text}"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return invalid(format!("{what} must not hold a user name: {text}"));
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
+fn check_scheme(url: &Url, allow_http: bool, what: &str) -> Result<(), ConfigError> {
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" if allow_http => Ok(()),
+        "http" => invalid(format!(
+            "{what} is plain http. Use https, or set allow_http = true for testing on one machine"
+        )),
+        other => invalid(format!("{what} has the scheme {other}; https is needed")),
+    }
+}
+
+/// An issuer is compared byte for byte with what the provider says about
+/// itself, so it is kept as written apart from the checks.
+pub fn checked_issuer(text: &str, allow_http: bool) -> Result<String, ConfigError> {
+    let url = Url::parse(text)
+        .map_err(|e| ConfigError::Invalid(format!("issuer is not a URL ({e}): {text}")))?;
+    check_scheme(&url, allow_http, "issuer")?;
+    if url.query().is_some() || url.fragment().is_some() {
+        return invalid(format!("issuer must not have a query or fragment: {text}"));
+    }
+    Ok(text.to_owned())
+}
+
+pub fn check_provider_id(id: &str) -> Result<(), ConfigError> {
+    let ok = (1..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        && !id.starts_with('-');
+    if ok {
+        Ok(())
+    } else {
+        invalid(format!(
+            "provider id {id:?}: use 1 to 32 lower-case letters, digits or hyphens"
+        ))
+    }
+}
+
+pub fn checked_name(text: &str, what: &str) -> Result<String, ConfigError> {
+    let text = text.trim();
+    if text.is_empty() || text.len() > 200 || text.chars().any(char::is_control) {
+        return invalid(format!("{what} must be 1 to 200 characters"));
+    }
+    Ok(text.to_owned())
+}
+
+pub fn checked_scopes(scopes: Option<Vec<String>>) -> Result<Vec<String>, ConfigError> {
+    let scopes = scopes.unwrap_or_else(|| DEFAULT_SCOPES.iter().map(|s| (*s).to_owned()).collect());
+    for scope in &scopes {
+        let ok = !scope.is_empty()
+            && scope.len() <= 64
+            && scope
+                .bytes()
+                .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\');
+        if !ok {
+            return invalid(format!("scope {scope:?} is not a valid scope name"));
+        }
+    }
+    Ok(scopes.into_iter().filter(|s| s != "openid").collect())
+}
+
+/// What an app may be sent back to after sign-in (RFC 8252): an https
+/// address, a loopback http address, or a scheme of the app's own that holds
+/// a dot, as a reversed domain name does.
+pub fn check_redirect_uri(uri: &str) -> Result<(), String> {
+    let url = Url::parse(uri).map_err(|e| format!("redirect_uri {uri:?} is not a URL: {e}"))?;
+    if url.fragment().is_some() {
+        return Err(format!("redirect_uri {uri:?} must not have a fragment"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(format!("redirect_uri {uri:?} must not hold a user name"));
+    }
+    match url.scheme() {
+        "https" => Ok(()),
+        "http" => match url.host_str() {
+            Some("127.0.0.1" | "[::1]") => Ok(()),
+            _ => Err(format!(
+                "redirect_uri {uri:?}: plain http is allowed for 127.0.0.1 and [::1] only"
+            )),
+        },
+        scheme if scheme.contains('.') => Ok(()),
+        scheme => Err(format!(
+            "redirect_uri {uri:?}: the scheme {scheme:?} needs a dot, like a reversed domain name"
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(toml: &str) -> RawConfig {
+        toml::from_str(toml).unwrap()
+    }
+
+    fn no_env(_: &str) -> Option<String> {
+        None
+    }
+
+    const BASE: &str = "public_url = \"https://family.example.org/\"\ndata_dir = \"/tmp/lf\"\n";
+
+    #[test]
+    fn the_smallest_configuration_is_accepted() {
+        let config = Config::from_raw(raw(BASE), &no_env).unwrap();
+        assert_eq!(config.public_url, "https://family.example.org");
+        assert_eq!(config.listen.port(), 8787);
+        assert_eq!(config.sessions, Sessions::default());
+        assert!(config.client("lafamilia-android").is_some());
+    }
+
+    #[test]
+    fn plain_http_is_refused_unless_allowed() {
+        let text = "public_url = \"http://10.0.0.5:8787\"\ndata_dir = \"/tmp/lf\"\n";
+        let error = Config::from_raw(raw(text), &no_env).unwrap_err();
+        assert!(error.to_string().contains("plain http"), "{error}");
+        let allowed = format!("{text}allow_http = true\n");
+        assert!(Config::from_raw(raw(&allowed), &no_env).is_ok());
+    }
+
+    #[test]
+    fn a_public_url_with_a_path_is_refused() {
+        let text = "public_url = \"https://example.org/family\"\ndata_dir = \"/tmp/lf\"\n";
+        assert!(Config::from_raw(raw(text), &no_env).is_err());
+    }
+
+    #[test]
+    fn a_provider_takes_its_secret_from_the_environment() {
+        let text = format!(
+            "{BASE}[[oidc]]\nid = \"kc\"\nname = \"Keycloak\"\nissuer = \"https://id.example.org/realms/f\"\nclient_id = \"lafamilia\"\nclient_secret_env = \"KC_SECRET\"\n"
+        );
+        let env = |name: &str| (name == "KC_SECRET").then(|| "s3cret".to_owned());
+        let config = Config::from_raw(raw(&text), &env).unwrap();
+        assert_eq!(config.providers[0].client_secret.as_deref(), Some("s3cret"));
+        assert_eq!(config.providers[0].scopes, ["profile", "email"]);
+        assert!(!format!("{:?}", config.providers[0]).contains("s3cret"));
+
+        let error = Config::from_raw(raw(&text), &no_env).unwrap_err();
+        assert!(error.to_string().contains("KC_SECRET"), "{error}");
+    }
+
+    #[test]
+    fn unknown_settings_are_refused() {
+        assert!(
+            toml::from_str::<RawConfig>("public_url = \"https://a.example\"\ntypo = 1\n").is_err()
+        );
+    }
+
+    #[test]
+    fn redirect_addresses_follow_the_rules_for_native_apps() {
+        assert!(check_redirect_uri("io.generalpawz.lafamilia:/oauth").is_ok());
+        assert!(check_redirect_uri("https://app.example.org/cb").is_ok());
+        assert!(check_redirect_uri("http://127.0.0.1/cb").is_ok());
+        assert!(check_redirect_uri("myapp:/oauth").is_err());
+        assert!(check_redirect_uri("http://localhost/cb").is_err());
+        assert!(check_redirect_uri("http://example.org/cb").is_err());
+        assert!(check_redirect_uri("io.example.app:/oauth#x").is_err());
+    }
+
+    #[test]
+    fn provider_ids_are_short_and_plain() {
+        assert!(check_provider_id("keycloak-2").is_ok());
+        assert!(check_provider_id("").is_err());
+        assert!(check_provider_id("Key").is_err());
+        assert!(check_provider_id("a/b").is_err());
+        assert!(check_provider_id("-a").is_err());
+    }
+}
