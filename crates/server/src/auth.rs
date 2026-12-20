@@ -513,7 +513,9 @@ pub async fn token(
                 })
                 .await
             {
-                Ok(expires_in) => token_answer(access, refresh, expires_in),
+                Ok(Some(expires_in)) => token_answer(access, refresh, expires_in),
+                // The code was presented a second time in the meantime.
+                Ok(None) => invalid_grant(),
                 Err(error) => ApiError::from(error).into_response(),
             }
         }

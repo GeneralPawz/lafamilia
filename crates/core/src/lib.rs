@@ -437,11 +437,7 @@ impl Core {
         };
         let server = self.server()?;
         let pending = self.local.get::<Pending>(KEY_PENDING)?;
-        let verifier = self.secrets.get(SECRET_VERIFIER.to_owned())?;
-        // Whatever happens next, this sign-in is over.
-        self.local.remove(KEY_PENDING)?;
-        self.secrets.remove(SECRET_VERIFIER.to_owned())?;
-        let (Some(pending), Some(verifier)) = (pending, verifier) else {
+        let Some(pending) = pending else {
             return Err(failed("no sign-in is waiting"));
         };
 
@@ -458,10 +454,18 @@ impl Core {
                 .find(|(key, _)| key == name)
                 .map(|(_, v)| v.into_owned())
         };
-        // An answer to another sign-in, or from another server, is not ours.
+        // An answer to another sign-in is not ours, and it does not end
+        // ours: any page can send the app a link with a made-up state.
         if value("state").as_deref() != Some(pending.state.as_str()) {
             return Err(failed("the answer belongs to another sign-in"));
         }
+        // This is the answer. Whatever it says, the sign-in is over.
+        let verifier = self.secrets.get(SECRET_VERIFIER.to_owned())?;
+        self.local.remove(KEY_PENDING)?;
+        self.secrets.remove(SECRET_VERIFIER.to_owned())?;
+        let Some(verifier) = verifier else {
+            return Err(failed("no sign-in is waiting"));
+        };
         if value("iss").as_deref() != Some(server.url.as_str()) {
             return Err(failed("the answer comes from another server"));
         }
@@ -611,11 +615,13 @@ impl Core {
     }
 
     /// An access token that is good for a while yet, refreshed if need be.
-    async fn access_token(&self, force: bool) -> Result<String, CoreError> {
+    /// `rejected` is a token the server has just refused: it is replaced,
+    /// unless another request has replaced it already.
+    async fn access_token(&self, rejected: Option<&str>) -> Result<String, CoreError> {
         let mut tokens = self.tokens.lock().await;
-        if !force
-            && let Some((token, until)) = &tokens.access
+        if let Some((token, until)) = &tokens.access
             && Instant::now() + REFRESH_AHEAD < *until
+            && rejected != Some(token.as_str())
         {
             return Ok(token.clone());
         }
@@ -661,12 +667,12 @@ impl Core {
     /// A request as the signed-in person. A token the server no longer
     /// accepts is renewed once; if that does not help, the sign-in is over.
     async fn authorized(&self, method: &str, url: &str) -> Result<HttpResponse, CoreError> {
-        let token = self.access_token(false).await?;
+        let token = self.access_token(None).await?;
         let response = self.send(method, url, Some(&token), None).await?;
         if response.status != 401 {
             return Ok(response);
         }
-        let token = self.access_token(true).await?;
+        let token = self.access_token(Some(&token)).await?;
         let response = self.send(method, url, Some(&token), None).await?;
         if response.status == 401 {
             let mut tokens = self.tokens.lock().await;

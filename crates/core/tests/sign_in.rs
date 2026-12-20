@@ -218,6 +218,31 @@ async fn many_requests_at_once_renew_the_token_once() {
 }
 
 #[tokio::test]
+async fn requests_that_are_refused_together_renew_the_token_once() {
+    let (_provider, server) = family().await;
+    let phone = Phone::new();
+    let core = phone.start();
+    let account = sign_in(&core, &server).await;
+
+    // The phone slept: its token looks good to it and is dead at the server.
+    server.state.clock.advance(16 * 60);
+    let before = phone.http.sent.load(Ordering::Relaxed);
+    let results = tokio::join!(
+        core.refresh_account(),
+        core.refresh_account(),
+        core.refresh_account(),
+        core.refresh_account()
+    );
+    for result in [results.0, results.1, results.2, results.3] {
+        assert_eq!(result.as_ref(), Ok(&account));
+    }
+    // Four refusals, one renewal, four repeats. A renewal per request would
+    // have each one end the token of the one before.
+    assert_eq!(phone.http.sent.load(Ordering::Relaxed) - before, 9);
+    assert!(matches!(core.status().unwrap(), Status::SignedIn { .. }));
+}
+
+#[tokio::test]
 async fn a_token_the_server_has_let_run_out_is_renewed_and_the_request_repeated() {
     let (_provider, server) = family().await;
     let phone = Phone::new();
@@ -279,13 +304,20 @@ async fn an_answer_that_is_not_ours_is_refused() {
 
     let failed = |result| matches!(result, Err(CoreError::SignInFailed { .. }));
 
-    // Another sign-in's state.
+    // Another sign-in's state, as any web page could send it: refused, and
+    // the real answer still finishes the sign-in.
     let url = core.begin_sign_in(None).unwrap();
     let callback = Browser::new().open(&url).await.app();
     let tampered = callback.replacen("state=", "state=x", 1);
     assert!(failed(core.finish_sign_in(tampered).await));
-    // The failed attempt used the sign-in up.
+    assert!(failed(
+        core.finish_sign_in("io.evil.app:/oauth?code=x&state=y".to_owned())
+            .await
+    ));
+    assert!(core.finish_sign_in(callback.clone()).await.is_ok());
+    // The same answer a second time is not a sign-in.
     assert!(failed(core.finish_sign_in(callback).await));
+    core.sign_out().await.unwrap();
 
     // Another server's name on the answer.
     let url = core.begin_sign_in(None).unwrap();

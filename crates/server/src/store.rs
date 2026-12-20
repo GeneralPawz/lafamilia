@@ -361,6 +361,12 @@ pub fn spend_code(conn: &mut Connection, digest: &[u8]) -> Result<CodeOutcome> {
             if let Some(grant) = grant {
                 tx.execute("DELETE FROM grants WHERE id = ?1", [grant])?;
             }
+            // The first use may not have made its grant yet. Mark the code,
+            // so that it never does.
+            tx.execute(
+                "UPDATE auth_codes SET spent = 2 WHERE digest = ?1",
+                [digest],
+            )?;
             CodeOutcome::Replayed
         }
         Some((row, false, _)) => {
@@ -397,10 +403,18 @@ pub fn create_grant(
     tokens: &NewTokens,
     now: i64,
     sessions: &Sessions,
-) -> Result<i64> {
+) -> Result<Option<i64>> {
     let tx = conn.transaction()?;
     let id = secrets::new_id();
     let expires = now + sessions.access_seconds.min(sessions.max_seconds);
+    // The code buys one grant, and none once it was presented a second time.
+    let bought = tx.execute(
+        "UPDATE auth_codes SET grant_id = ?2 WHERE digest = ?1 AND spent = 1 AND grant_id IS NULL",
+        params![code_digest, id],
+    )?;
+    if bought == 0 {
+        return Ok(None);
+    }
     tx.execute(
         "INSERT INTO grants (id, person_id, client_id, created_at, last_used, refresh_digest,
              rotated_at, access_digest, access_expires)
@@ -415,12 +429,8 @@ pub fn create_grant(
             expires
         ],
     )?;
-    tx.execute(
-        "UPDATE auth_codes SET grant_id = ?2 WHERE digest = ?1",
-        params![code_digest, id],
-    )?;
     tx.commit()?;
-    Ok(expires - now)
+    Ok(Some(expires - now))
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1014,5 +1024,31 @@ mod tests {
         // Once the old ones have run out there is room again.
         login.expires_at = 3_000;
         assert!(insert_pending(&mut conn, &login, 2_000).unwrap());
+    }
+
+    #[test]
+    fn a_code_presented_again_before_its_grant_exists_buys_none() {
+        let mut conn = crate::db::test_connection();
+        let person = person_for_identity(&mut conn, &ada(), 1_000).unwrap();
+        let code = code_for(&person);
+        insert_code(&mut conn, b"code", &code, 1_000).unwrap();
+        assert!(matches!(
+            spend_code(&mut conn, b"code").unwrap(),
+            CodeOutcome::Fresh(_)
+        ));
+        // The second presentation overtakes the first one's grant.
+        assert!(matches!(
+            spend_code(&mut conn, b"code").unwrap(),
+            CodeOutcome::Replayed
+        ));
+        let sessions = &Sessions::default();
+        assert_eq!(
+            create_grant(&mut conn, b"code", &code, &tokens(1), 1_000, sessions).unwrap(),
+            None
+        );
+        let grants: i64 = conn
+            .query_row("SELECT count(*) FROM grants", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(grants, 0);
     }
 }
