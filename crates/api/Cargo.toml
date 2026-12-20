@@ -9,6 +9,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+lafamilia-sync.workspace = true
 serde.workspace = true
 
 [dev-dependencies]

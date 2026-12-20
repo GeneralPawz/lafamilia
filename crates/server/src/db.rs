@@ -104,6 +104,54 @@ const MIGRATIONS: &[&str] = &[
         grant_id TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE
     ) STRICT;
     ",
+    // 2: households, their members and spaces, and what happens in a space.
+    "
+    CREATE TABLE households (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE members (
+        household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        joined_at INTEGER NOT NULL,
+        PRIMARY KEY (household_id, person_id)
+    ) STRICT;
+    CREATE INDEX members_by_person ON members(person_id);
+
+    -- A household space belongs to all members; a personal one to its owner.
+    CREATE TABLE spaces (
+        id TEXT PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        owner_id TEXT REFERENCES people(id) ON DELETE CASCADE
+    ) STRICT;
+    CREATE INDEX spaces_by_household ON spaces(household_id);
+
+    CREATE TABLE invitations (
+        digest BLOB PRIMARY KEY,
+        household_id TEXT NOT NULL REFERENCES households(id) ON DELETE CASCADE,
+        role TEXT NOT NULL,
+        created_by TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        expires_at INTEGER NOT NULL,
+        used_by TEXT REFERENCES people(id) ON DELETE SET NULL
+    ) STRICT;
+
+    -- Every operation a space has accepted, numbered in the order of
+    -- arrival. A device reads on from the number it has reached.
+    CREATE TABLE changes (
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        record TEXT NOT NULL,
+        stamp TEXT NOT NULL,
+        body TEXT NOT NULL,
+        author_id TEXT REFERENCES people(id) ON DELETE SET NULL,
+        PRIMARY KEY (space_id, seq),
+        UNIQUE (space_id, stamp, record)
+    ) STRICT;
+    ",
 ];
 
 /// A handle on the one connection. Queries are short, so they take turns.

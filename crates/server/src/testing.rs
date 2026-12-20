@@ -408,3 +408,57 @@ impl Browser {
         panic!("the browser was sent in circles");
     }
 }
+
+impl TestServer {
+    /// Signs in whoever the provider currently presents, the way an app
+    /// does, and returns an access token. For a server with one provider.
+    pub async fn access_token(&self) -> String {
+        let verifier = crate::secrets::new_token("");
+        let mut url =
+            url::Url::parse(&format!("{}{}", self.url, lafamilia_api::paths::AUTHORIZE)).unwrap();
+        url.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", "lafamilia-android")
+            .append_pair("redirect_uri", "io.generalpawz.lafamilia.dev:/oauth")
+            .append_pair("state", "test")
+            .append_pair("code_challenge", &crate::secrets::pkce_challenge(&verifier))
+            .append_pair("code_challenge_method", "S256");
+        let landed = Browser::new().open(url.as_str()).await.app();
+        let code = url::Url::parse(&landed)
+            .unwrap()
+            .query_pairs()
+            .find(|(key, _)| key == "code")
+            .map(|(_, value)| value.into_owned())
+            .expect("the sign-in ends with a code");
+        let answer = reqwest::Client::new()
+            .post(format!("{}{}", self.url, lafamilia_api::paths::TOKEN))
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("client_id", "lafamilia-android"),
+                ("code", code.as_str()),
+                ("redirect_uri", "io.generalpawz.lafamilia.dev:/oauth"),
+                ("code_verifier", verifier.as_str()),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        serde_json::from_str::<lafamilia_api::TokenResponse>(&answer)
+            .unwrap()
+            .access_token
+    }
+
+    /// Makes whoever the provider currently presents the server's
+    /// administrator, through the setup link.
+    pub async fn claim(&self) {
+        let link = self
+            .setup_link
+            .as_deref()
+            .expect("the server has a setup link");
+        let claim = link.replacen("/setup?", "/setup/claim?provider=test&", 1);
+        let (status, text) = Browser::new().open(&claim).await.page();
+        assert_eq!(status, 200, "{text}");
+    }
+}

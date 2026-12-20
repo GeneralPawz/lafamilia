@@ -27,6 +27,8 @@ pub mod paths {
 /// Prefixes that tell the kinds of token apart at a glance and in logs. The
 /// part after the prefix is 32 random bytes, base64url without padding.
 pub mod tokens {
+    /// An invitation into a household.
+    pub const INVITATION: &str = "lfi_";
     pub const ACCESS: &str = "lfa_";
     pub const REFRESH: &str = "lfr_";
     pub const CODE: &str = "lfc_";
@@ -114,6 +116,154 @@ pub struct Me {
     pub email: Option<String>,
     /// Whether the person administers this server.
     pub instance_admin: bool,
+}
+
+/// Paths of the family API, all under a signed-in person.
+pub mod family_paths {
+    pub const HOUSEHOLDS: &str = "/v1/households";
+    /// `POST /v1/households/{id}/invitations`
+    pub const INVITATIONS_SUFFIX: &str = "/invitations";
+    pub const ACCEPT_INVITATION: &str = "/v1/invitations/accept";
+    pub const SYNC: &str = "/v1/sync";
+}
+
+/// What a member of a household may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Admin,
+    Adult,
+    Teen,
+    Child,
+    /// Reads what the household shares and changes nothing.
+    Guest,
+}
+
+impl Role {
+    pub const ALL: [Role; 5] = [
+        Role::Admin,
+        Role::Adult,
+        Role::Teen,
+        Role::Child,
+        Role::Guest,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Admin => "admin",
+            Role::Adult => "adult",
+            Role::Teen => "teen",
+            Role::Child => "child",
+            Role::Guest => "guest",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.as_str() == text)
+    }
+}
+
+/// Who a space is shared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SpaceKind {
+    /// Everyone in the household.
+    Household,
+    /// One member alone.
+    Personal,
+}
+
+impl SpaceKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SpaceKind::Household => "household",
+            SpaceKind::Personal => "personal",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [SpaceKind::Household, SpaceKind::Personal]
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+    }
+}
+
+/// A place records live in. Who belongs to it receives them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Space {
+    pub id: String,
+    pub kind: SpaceKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Member {
+    pub person_id: String,
+    pub name: String,
+    pub role: Role,
+}
+
+/// A household as one of its members sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Household {
+    pub id: String,
+    pub name: String,
+    /// The asking person's own role.
+    pub role: Role,
+    pub members: Vec<Member>,
+    /// The spaces the asking person belongs to.
+    pub spaces: Vec<Space>,
+}
+
+/// `GET /v1/households`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Households {
+    pub households: Vec<Household>,
+}
+
+/// `POST /v1/households`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewHousehold {
+    pub name: String,
+}
+
+/// `POST /v1/households/{id}/invitations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewInvitation {
+    pub role: Role,
+}
+
+/// A code that lets one person join a household, once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Invitation {
+    pub code: String,
+    /// Seconds until the code stops working.
+    pub expires_in: u64,
+}
+
+/// `POST /v1/invitations/accept`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcceptInvitation {
+    pub code: String,
+}
+
+/// `POST /v1/sync`: what a device has done since it last asked, and how far
+/// it has read.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncRequest {
+    pub space: String,
+    /// The `cursor` of the last answer, or 0.
+    pub cursor: u64,
+    pub ops: Vec<lafamilia_sync::Op>,
+}
+
+/// What happened in the space after the request's cursor, the device's own
+/// operations among it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncResponse {
+    pub changes: Vec<lafamilia_sync::Op>,
+    pub cursor: u64,
+    /// There is more; ask again with the new cursor.
+    pub more: bool,
 }
 
 #[cfg(test)]

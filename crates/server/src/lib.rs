@@ -8,6 +8,7 @@ pub mod auth;
 pub mod config;
 pub mod db;
 mod error;
+pub mod family;
 pub mod oidc;
 mod pages;
 pub mod secrets;
@@ -23,7 +24,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use lafamilia_api::{API_VERSION, ServerMeta, paths};
+use lafamilia_api::{API_VERSION, ServerMeta, family_paths, paths};
 
 use crate::config::{Config, ProviderConfig};
 use crate::db::{Clock, Db, DbError};
@@ -181,6 +182,20 @@ pub fn router(state: AppState) -> Router {
         .route(paths::TOKEN, post(auth::token))
         .route(paths::REVOKE, post(auth::revoke))
         .route(paths::ME, get(auth::me))
+        .route(
+            family_paths::HOUSEHOLDS,
+            get(family::list).post(family::create),
+        )
+        .route(
+            &format!(
+                "{}/{{id}}{}",
+                family_paths::HOUSEHOLDS,
+                family_paths::INVITATIONS_SUFFIX
+            ),
+            post(family::invite),
+        )
+        .route(family_paths::ACCEPT_INVITATION, post(family::accept))
+        .route(family_paths::SYNC, post(family::sync))
         .route("/setup", get(setup::show))
         .route("/setup/provider", post(setup::add_provider))
         .route("/setup/claim", get(setup::claim))

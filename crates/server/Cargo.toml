@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 lafamilia-api.workspace = true
 lafamilia-i18n.workspace = true
+lafamilia-sync.workspace = true
 axum.workspace = true
 base64.workspace = true
 chacha20poly1305.workspace = true
@@ -35,13 +36,14 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 url.workspace = true
 
+reqwest = { workspace = true, optional = true }
 chrono = { version = "0.4", default-features = false, features = ["clock"], optional = true }
 tempfile = { workspace = true, optional = true }
 
 [features]
 # A test identity provider and a server on a free port, for the tests of
 # this crate and of the client core. Never part of a release build.
-test-support = ["dep:chrono", "dep:tempfile"]
+test-support = ["dep:chrono", "dep:reqwest", "dep:tempfile"]
 
 [dev-dependencies]
 lafamilia-server = { path = ".", features = ["test-support"] }
