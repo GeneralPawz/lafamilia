@@ -1,0 +1,64 @@
+# La Familia
+
+A family's own place for chores, a shared calendar, lists, recipes, the home
+and what is in it, and health records. You run the server yourself; the
+family's data stays on it.
+
+**State:** the skeleton. A phone finds a server, a person signs in through
+their identity provider, and the app shows who is signed in. The modules
+follow; the [milestones](https://github.com/GeneralPawz/lafamilia/issues) say
+in which order.
+
+## How it is built
+
+| Part | What it is |
+| --- | --- |
+| `crates/core` | The client engine in Rust. Android and iPhone both run it; they only draw, send requests and keep secrets. |
+| `crates/ffi` | The core as a native library, with Kotlin and Swift bindings written by UniFFI. |
+| `crates/server` | The server: one binary, one SQLite database. Signs people in with OpenID Connect (Keycloak, Authentik, Dex and the like). |
+| `crates/api` | The types that server and core exchange. |
+| `crates/i18n`, `i18n/` | Every text, in English and German, from one source. |
+| `android/` | The Android app (Kotlin, Jetpack Compose). |
+| `deploy/` | The container image and compose files. |
+| `docs/adr/` | Why it is built this way. |
+
+There are no passwords in La Familia. People sign in at an identity provider
+that you choose, and are known by what that provider says about them.
+
+## Run a server
+
+```sh
+cd deploy
+LAFAMILIA_PUBLIC_URL=https://family.example.org docker compose up --detach
+docker compose logs server    # shows the setup link
+```
+
+The server speaks plain http on `127.0.0.1:8787`; put a reverse proxy with
+https in front of it. Open the setup link, enter your identity provider and
+sign in: you are the administrator. The page then shows the code that phones
+scan to connect.
+
+From source: `cargo run -p lafamilia-server -- serve`, with the same
+`LAFAMILIA_*` variables or a configuration file (`--config`).
+
+## Develop
+
+You need Rust (the version in `rust-toolchain.toml`), and for the app a JDK,
+the Android SDK with its NDK, and `cargo install cargo-ndk`. Copy
+`local.env.example` to `local.env` and fill in your paths.
+
+```sh
+make test          # format, lints, all Rust tests
+make dev           # a server with a test identity provider, in Docker
+make smoke         # sign in against it, as the app would
+make android       # build the debug app
+make android-test  # test the bindings on this machine's JVM
+make install       # put the app on your phone
+```
+
+The debug app is called "La Familia dev" and has its own id, so it lives
+beside a real install without touching it.
+
+## Licence
+
+AGPL-3.0-only. See `LICENSE`.
