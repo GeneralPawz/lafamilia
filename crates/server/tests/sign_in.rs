@@ -578,3 +578,18 @@ async fn a_provider_is_added_on_the_setup_page_and_kept_sealed() {
         "Ada Lovelace"
     );
 }
+
+#[tokio::test]
+async fn a_provider_that_changed_its_signing_key_still_signs_people_in() {
+    let (provider, server) = one_provider().await;
+    let app = App::new(&server);
+    // The first sign-in makes the server remember the provider's key.
+    let before = app.sign_in(&mut Browser::new()).await;
+    provider.rotate_key();
+    let app = App::new(&server);
+    let after = app.sign_in(&mut Browser::new()).await;
+    assert_eq!(
+        app.me(&after.access_token).await.unwrap().person_id,
+        app.me(&before.access_token).await.unwrap().person_id
+    );
+}

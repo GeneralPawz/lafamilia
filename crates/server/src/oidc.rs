@@ -121,7 +121,7 @@ impl Oidc {
         redirect_uri: &str,
     ) -> Result<Begun, OidcError> {
         let metadata = self.discover(&provider.issuer).await?;
-        let client = client(provider, metadata, redirect_uri)?;
+        let client = client_for(provider, metadata, redirect_uri)?;
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let mut request = client.authorize_url(
             CoreAuthenticationFlow::AuthorizationCode,
@@ -151,7 +151,7 @@ impl Oidc {
         pkce_verifier: String,
     ) -> Result<Identity, OidcError> {
         let metadata = self.discover(&provider.issuer).await?;
-        let client = client(provider, metadata, redirect_uri)?;
+        let client = client_for(provider, metadata, redirect_uri)?;
         let response = client
             .exchange_code(AuthorizationCode::new(code))
             .map_err(|e| {
@@ -169,15 +169,21 @@ impl Oidc {
         let token = response
             .id_token()
             .ok_or_else(|| OidcError::Rejected("the provider sent no ID token".to_owned()))?;
-        let claims = match token.claims(&client.id_token_verifier(), &Nonce::new(nonce)) {
+        let nonce = Nonce::new(nonce);
+        let fresh;
+        let claims = match token.claims(&client.id_token_verifier(), &nonce) {
             Ok(claims) => claims,
-            Err(e) => {
+            Err(_) => {
                 // The provider may have changed its signing keys since the
-                // discovery document was read.
+                // discovery document was read: read it again and check the
+                // same token once more, so that nobody's sign-in fails for
+                // a rotation.
                 self.forget(&provider.issuer);
-                return Err(OidcError::Rejected(format!(
-                    "the ID token does not hold: {e}"
-                )));
+                let metadata = self.discover(&provider.issuer).await?;
+                fresh = client_for(provider, metadata, redirect_uri)?;
+                token
+                    .claims(&fresh.id_token_verifier(), &nonce)
+                    .map_err(|e| OidcError::Rejected(format!("the ID token does not hold: {e}")))?
             }
         };
         let email = claims.email().map(|e| e.as_str().to_owned());
@@ -208,7 +214,7 @@ type DiscoveredClient = CoreClient<
     openidconnect::EndpointMaybeSet,
 >;
 
-fn client(
+fn client_for(
     provider: &ProviderConfig,
     metadata: CoreProviderMetadata,
     redirect_uri: &str,

@@ -56,7 +56,7 @@ struct Issued {
 
 struct ProviderInner {
     issuer: String,
-    key: CoreEdDsaPrivateSigningKey,
+    key: Mutex<CoreEdDsaPrivateSigningKey>,
     user: Mutex<TestUser>,
     codes: Mutex<HashMap<String, Issued>>,
     /// When set, the provider refuses every sign-in, as when a person
@@ -69,30 +69,36 @@ struct ProviderInner {
 #[derive(Clone)]
 pub struct TestProvider(Arc<ProviderInner>);
 
+/// A new Ed25519 signing key.
+fn new_key() -> CoreEdDsaPrivateSigningKey {
+    // PKCS#8: a fixed header and 32 key bytes.
+    let mut der = vec![
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+    der.extend_from_slice(&secrets::random::<32>());
+    let pem = format!(
+        "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+        STANDARD.encode(der)
+    );
+    CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, Some(JsonWebKeyId::new("test".to_owned())))
+        .expect("a signing key")
+}
+
 impl TestProvider {
+    /// Replaces the signing key, as providers do now and then.
+    pub fn rotate_key(&self) {
+        *self.0.key.lock().unwrap() = new_key();
+    }
+
     pub async fn start() -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a free port");
         let issuer = format!("http://{}", listener.local_addr().expect("an address"));
-        // An Ed25519 key in PKCS#8: a fixed header and 32 key bytes.
-        let mut der = vec![
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ];
-        der.extend_from_slice(&secrets::random::<32>());
-        let pem = format!(
-            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
-            STANDARD.encode(der)
-        );
-        let key = CoreEdDsaPrivateSigningKey::from_ed25519_pem(
-            &pem,
-            Some(JsonWebKeyId::new("test".to_owned())),
-        )
-        .expect("a signing key");
         let provider = Self(Arc::new(ProviderInner {
             issuer,
-            key,
+            key: Mutex::new(new_key()),
             user: Mutex::new(TestUser::new("ada", "Ada Lovelace")),
             codes: Mutex::new(HashMap::new()),
             refuse: Mutex::new(false),
@@ -152,7 +158,7 @@ async fn discovery(State(provider): State<TestProvider>) -> Json<serde_json::Val
 
 async fn jwks(State(provider): State<TestProvider>) -> Json<CoreJsonWebKeySet> {
     Json(CoreJsonWebKeySet::new(vec![
-        provider.0.key.as_verification_key(),
+        provider.0.key.lock().unwrap().as_verification_key(),
     ]))
 }
 
@@ -236,7 +242,7 @@ async fn token(
     .set_nonce(issued.nonce.map(Nonce::new));
     let id_token = CoreIdToken::new(
         claims,
-        &provider.0.key,
+        &*provider.0.key.lock().unwrap(),
         CoreJwsSigningAlgorithm::EdDsa,
         None,
         None,
