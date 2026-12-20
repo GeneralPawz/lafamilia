@@ -31,7 +31,7 @@ fn root() -> PathBuf {
 }
 
 /// The sections of the text files that the Android app shows.
-const ANDROID_SECTIONS: &[&str] = &["app"];
+const ANDROID_SECTIONS: &[&str] = &["app", "nav", "shell"];
 
 fn i18n() -> Result<(), String> {
     let root = root();

@@ -18,6 +18,7 @@ uniffi::setup_scaffolding!();
 
 mod family;
 mod local;
+mod nav;
 mod platform;
 
 use std::sync::Arc;
@@ -38,6 +39,7 @@ pub use crate::family::{
     HouseholdInfo, InvitationInfo, MemberInfo, MemberRole, RecordView, SyncSummary,
 };
 use crate::local::Local;
+pub use crate::nav::{NavModule, navigation};
 pub use crate::platform::{
     HttpHeader, HttpRequest, HttpResponse, SecureStore, StoreError, Transport, TransportError,
 };
