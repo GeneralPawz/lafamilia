@@ -13,6 +13,7 @@ repository = "https://github.com/GeneralPawz/lafamilia"
 [workspace.dependencies]
 lafamilia-api = { path = "crates/api" }
 lafamilia-core = { path = "crates/core" }
+lafamilia-sync = { path = "crates/sync" }
 lafamilia-i18n = { path = "crates/i18n" }
 
 async-lock = "3"
@@ -24,6 +25,7 @@ clap = { version = "4.6", features = ["derive", "env"] }
 getrandom = "0.4"
 maud = "0.28"
 openidconnect = { version = "4.1", default-features = false, features = ["reqwest", "rustls-tls"] }
+proptest = "1.12"
 qrcode = { version = "0.15", default-features = false, features = ["svg"] }
 # The version openidconnect uses, so that there is one HTTP client in the tree.
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

@@ -1,0 +1,216 @@
+//! Records and the operations that change them.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::Stamp;
+
+/// What an operation does to its record.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum Change {
+    /// Gives one field a value. `null` empties the field.
+    Set { field: String, value: Value },
+    /// Deletes the record: everything written before this moment is gone.
+    /// A field set later brings the record back with that field alone.
+    Delete,
+}
+
+/// One edit, as devices and server pass it on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Op {
+    /// The record, by the id its creator gave it.
+    pub record: String,
+    pub stamp: Stamp,
+    #[serde(flatten)]
+    pub change: Change,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Field {
+    value: Value,
+    stamp: Stamp,
+}
+
+/// A record as the merge of every operation seen so far.
+///
+/// Applying operations is commutative and idempotent: the record depends on
+/// which operations it has seen, not on their order or number.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Record {
+    fields: BTreeMap<String, Field>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    deleted: Option<Stamp>,
+}
+
+impl Record {
+    /// Merges one operation in. Says whether the record changed; an
+    /// operation that is older than what the record holds changes nothing.
+    pub fn apply(&mut self, stamp: Stamp, change: &Change) -> bool {
+        match change {
+            Change::Set { field, value } => match self.fields.get_mut(field) {
+                Some(held) if held.stamp >= stamp => false,
+                Some(held) => {
+                    *held = Field {
+                        value: value.clone(),
+                        stamp,
+                    };
+                    true
+                }
+                None => {
+                    self.fields.insert(
+                        field.clone(),
+                        Field {
+                            value: value.clone(),
+                            stamp,
+                        },
+                    );
+                    true
+                }
+            },
+            Change::Delete => {
+                if self.deleted.is_some_and(|held| held >= stamp) {
+                    return false;
+                }
+                self.deleted = Some(stamp);
+                true
+            }
+        }
+    }
+
+    /// Merges another copy of the record in.
+    pub fn merge(&mut self, other: &Record) {
+        for (name, field) in &other.fields {
+            self.apply(
+                field.stamp,
+                &Change::Set {
+                    field: name.clone(),
+                    value: field.value.clone(),
+                },
+            );
+        }
+        if let Some(stamp) = other.deleted {
+            self.apply(stamp, &Change::Delete);
+        }
+    }
+
+    /// The value of a field, unless it is empty or was deleted.
+    pub fn get(&self, field: &str) -> Option<&Value> {
+        self.live()
+            .find(|(name, _)| *name == field)
+            .map(|(_, value)| value)
+    }
+
+    /// The fields that have a value, by name.
+    pub fn live(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.fields
+            .iter()
+            .filter(|(_, field)| {
+                !field.value.is_null() && self.deleted.is_none_or(|deleted| field.stamp > deleted)
+            })
+            .map(|(name, field)| (name.as_str(), &field.value))
+    }
+
+    /// Whether nothing of the record is left to show.
+    pub fn is_gone(&self) -> bool {
+        self.live().next().is_none()
+    }
+
+    /// The latest stamp the record has seen.
+    pub fn latest(&self) -> Option<Stamp> {
+        self.fields
+            .values()
+            .map(|field| field.stamp)
+            .chain(self.deleted)
+            .max()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn at(millis: u64, device: u64) -> Stamp {
+        Stamp {
+            millis,
+            counter: 0,
+            device,
+        }
+    }
+
+    fn set(field: &str, value: Value) -> Change {
+        Change::Set {
+            field: field.to_owned(),
+            value,
+        }
+    }
+
+    #[test]
+    fn the_later_edit_of_a_field_wins_and_other_fields_are_kept() {
+        let mut record = Record::default();
+        assert!(record.apply(at(10, 1), &set("title", json!("Take out the bins"))));
+        assert!(record.apply(at(12, 2), &set("done", json!(true))));
+        assert!(record.apply(at(11, 2), &set("title", json!("Take out the rubbish"))));
+        assert!(!record.apply(at(9, 3), &set("title", json!("an older idea"))));
+        assert_eq!(record.get("title"), Some(&json!("Take out the rubbish")));
+        assert_eq!(record.get("done"), Some(&json!(true)));
+    }
+
+    #[test]
+    fn at_the_same_instant_the_device_decides() {
+        let (mut a, mut b) = (Record::default(), Record::default());
+        let one = (at(10, 1), set("title", json!("one")));
+        let two = (at(10, 2), set("title", json!("two")));
+        a.apply(one.0, &one.1);
+        a.apply(two.0, &two.1);
+        b.apply(two.0, &two.1);
+        b.apply(one.0, &one.1);
+        assert_eq!(a, b);
+        assert_eq!(a.get("title"), Some(&json!("two")));
+    }
+
+    #[test]
+    fn deleting_removes_what_was_before_and_spares_what_comes_after() {
+        let mut record = Record::default();
+        record.apply(at(10, 1), &set("title", json!("Old")));
+        record.apply(at(20, 1), &Change::Delete);
+        assert!(record.is_gone());
+        // An edit from before the deletion, arriving late, stays deleted.
+        record.apply(at(15, 2), &set("note", json!("late")));
+        assert!(record.is_gone());
+        record.apply(at(25, 2), &set("title", json!("New")));
+        assert_eq!(
+            record.live().collect::<Vec<_>>(),
+            [("title", &json!("New"))]
+        );
+    }
+
+    #[test]
+    fn null_empties_a_field() {
+        let mut record = Record::default();
+        record.apply(at(10, 1), &set("note", json!("x")));
+        record.apply(at(11, 1), &set("note", Value::Null));
+        assert_eq!(record.get("note"), None);
+        assert!(record.is_gone());
+        assert_eq!(record.latest(), Some(at(11, 1)));
+    }
+
+    #[test]
+    fn an_operation_reads_as_one_flat_object() {
+        let op = Op {
+            record: "r1".to_owned(),
+            stamp: at(255, 1),
+            change: set("title", json!("Hi")),
+        };
+        let text = serde_json::to_string(&op).unwrap();
+        assert_eq!(
+            text,
+            r#"{"record":"r1","stamp":"0000000000ff-00000000-0000000000000001","op":"set","field":"title","value":"Hi"}"#
+        );
+        assert_eq!(serde_json::from_str::<Op>(&text).unwrap(), op);
+    }
+}
