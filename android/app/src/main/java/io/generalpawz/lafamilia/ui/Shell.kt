@@ -38,6 +38,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -67,6 +68,12 @@ import io.generalpawz.lafamilia.core.HouseholdInfo
 import io.generalpawz.lafamilia.core.InvitationInfo
 import io.generalpawz.lafamilia.core.MemberRole
 import io.generalpawz.lafamilia.core.ServerInfo
+import io.generalpawz.lafamilia.ui.home.Maintenance
+import io.generalpawz.lafamilia.ui.home.Manual
+import io.generalpawz.lafamilia.ui.home.Meters
+import io.generalpawz.lafamilia.ui.home.PlanEditor
+import io.generalpawz.lafamilia.ui.home.Rooms
+import io.generalpawz.lafamilia.ui.home.View3D
 
 private const val TODAY = "today"
 private const val INBOX = "inbox"
@@ -108,17 +115,43 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
     ) { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
             val household = state.household
-            Column(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp).padding(top = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                when {
-                    place == INBOX -> Inbox(state, server, account, onSync = model::sync, onSignOut = model::signOut)
-                    household == null -> NoHousehold(state, account, onFound = model::foundHousehold, onJoin = model::join)
-                    place == TODAY -> Today(state, household, account)
-                    place == "family_board" -> Board(state.notes, onUnpin = model::unpin)
-                    place == "family_members" -> Members(household, account, onInvite = model::invite)
-                    else -> Coming(place)
+            val plan = state.plan
+            val canEdit = household != null && household.role != MemberRole.GUEST
+            when {
+                // The plan and the model take the whole pane.
+                plan != null && place == "home_plan" -> PlanEditor(model, plan, canEdit)
+                plan != null && place == "home_view_3d" -> View3D(model, plan)
+                else -> Column(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp).padding(top = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    when {
+                        place == INBOX -> Inbox(state, server, account, onSync = model::sync, onSignOut = model::signOut)
+                        household == null -> NoHousehold(state, account, onFound = model::foundHousehold, onJoin = model::join)
+                        place == TODAY -> Today(state, household, account)
+                        place == "family_board" -> Board(state.notes, onUnpin = model::unpin)
+                        place == "family_members" -> Members(household, account, onInvite = model::invite)
+                        place == "home_rooms" && plan != null -> Rooms(model, plan, canEdit)
+                        place == "home_maintenance" -> Maintenance(model, state.jobs, plan, canEdit)
+                        place == "home_meters" -> Meters(model, state.meters, canEdit)
+                        place == "home_manual" -> Manual(model, state.manual, canEdit)
+                        else -> Coming(place)
+                    }
+                }
+            }
+            // Something a change ran into, said once.
+            if (household != null) {
+                shellProblem(state)?.let { problem ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
+                    ) {
+                        Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(problem, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
+                            TextButton(onClick = model::clearError) { Text(stringResource(R.string.shell_dismiss)) }
+                        }
+                    }
                 }
             }
             if (household != null) {
@@ -359,6 +392,7 @@ private fun Coming(section: String) {
 private fun shellProblem(state: UiState): String? = when (val error = state.error) {
     null -> null
     is CoreException.Offline -> stringResource(R.string.shell_offline)
+    is CoreException.Invalid -> stringResource(R.string.app_error_generic, error.reason)
     is CoreException.Server -> when (error.code) {
         "invalid_invitation" -> stringResource(R.string.shell_invitation_failed)
         "forbidden" -> stringResource(R.string.shell_not_allowed)

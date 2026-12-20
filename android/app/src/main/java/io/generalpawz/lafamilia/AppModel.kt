@@ -5,9 +5,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreException
+import io.generalpawz.lafamilia.core.HomePlan
 import io.generalpawz.lafamilia.core.HouseholdInfo
 import io.generalpawz.lafamilia.core.InvitationInfo
+import io.generalpawz.lafamilia.core.MaintenanceInfo
+import io.generalpawz.lafamilia.core.ManualInfo
 import io.generalpawz.lafamilia.core.MemberRole
+import io.generalpawz.lafamilia.core.MeterInfo
 import io.generalpawz.lafamilia.core.NavModule
 import io.generalpawz.lafamilia.core.Status
 import io.generalpawz.lafamilia.core.navigation
@@ -48,6 +52,11 @@ data class UiState(
     /** Whether the last exchange with the server worked; `null` before the first. */
     val online: Boolean? = null,
     val invitation: InvitationInfo? = null,
+    /** The home's plan; `null` while there is no household. */
+    val plan: HomePlan? = null,
+    val jobs: List<MaintenanceInfo> = emptyList(),
+    val meters: List<MeterInfo> = emptyList(),
+    val manual: List<ManualInfo> = emptyList(),
 )
 
 /**
@@ -123,6 +132,35 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun unpin(id: String) = edit { core, space, _ -> core.deleteRecord(space, id) }
 
+    /**
+     * Changes something about the home. It shows at once and reaches the
+     * others with the next exchange; [onDone] runs when the screen's state
+     * has the change (or the reason it failed).
+     */
+    fun home(onDone: () -> Unit = {}, block: (Core, String) -> Unit) {
+        val space = _state.value.household?.sharedSpace ?: return onDone()
+        viewModelScope.launch {
+            try {
+                onCore { block(it, space) }
+            } catch (e: CoreException) {
+                _state.update { it.copy(error = e) }
+            }
+            show()
+            onDone()
+            sync()
+        }
+    }
+
+    /** The home as a 3D model (a glTF file): all of it, or one storey. */
+    suspend fun homeModel(level: Int?): ByteArray? {
+        val space = _state.value.household?.sharedSpace ?: return null
+        return try {
+            onCore { it.homeModel(space, level) }
+        } catch (_: CoreException) {
+            null
+        }
+    }
+
     /** Sends what waits and fetches what others did. Quiet: the screen keeps working meanwhile. */
     fun sync() {
         if (_state.value.status !is Status.SignedIn) return
@@ -166,19 +204,48 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     /** Reads from the core what the screen shows. */
     private suspend fun show() {
         try {
-            val (status, household, notes, waiting) = onCore { core ->
+            val shown = onCore { core ->
                 val status = core.status()
                 val household = if (status is Status.SignedIn) core.households().firstOrNull() else null
-                val notes = household?.let { notesIn(core, it.sharedSpace) }.orEmpty()
-                Shown(status, household, notes, core.waitingEdits().toInt())
+                val space = household?.sharedSpace
+                Shown(
+                    status = status,
+                    household = household,
+                    notes = space?.let { notesIn(core, it) }.orEmpty(),
+                    waiting = core.waitingEdits().toInt(),
+                    plan = space?.let(core::homePlan),
+                    jobs = space?.let(core::maintenance).orEmpty(),
+                    meters = space?.let(core::meters).orEmpty(),
+                    manual = space?.let(core::manual).orEmpty(),
+                )
             }
-            _state.update { it.copy(status = status, household = household, notes = notes, waiting = waiting) }
+            _state.update {
+                it.copy(
+                    status = shown.status,
+                    household = shown.household,
+                    notes = shown.notes,
+                    waiting = shown.waiting,
+                    plan = shown.plan,
+                    jobs = shown.jobs,
+                    meters = shown.meters,
+                    manual = shown.manual,
+                )
+            }
         } catch (e: CoreException) {
             _state.update { it.copy(error = e) }
         }
     }
 
-    private data class Shown(val status: Status, val household: HouseholdInfo?, val notes: List<Note>, val waiting: Int)
+    private class Shown(
+        val status: Status,
+        val household: HouseholdInfo?,
+        val notes: List<Note>,
+        val waiting: Int,
+        val plan: HomePlan?,
+        val jobs: List<MaintenanceInfo>,
+        val meters: List<MeterInfo>,
+        val manual: List<ManualInfo>,
+    )
 
     private fun notesIn(core: Core, space: String): List<Note> =
         core.records(space).mapNotNull { record ->

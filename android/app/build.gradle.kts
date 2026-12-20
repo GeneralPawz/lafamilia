@@ -48,4 +48,6 @@ dependencies {
     implementation(libs.browser)
     implementation(libs.okhttp)
     implementation(libs.zxing.embedded)
+    implementation(libs.filament)
+    implementation(libs.filament.gltfio)
 }

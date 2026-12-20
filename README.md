@@ -6,8 +6,10 @@ family's data stays on it.
 
 **State:** early. A phone finds a server and a person signs in through
 their identity provider. Households, invitations and offline-first sync
-work; the app has its shell (the bar of three and the radial menu) and a
-first shared screen, the family's pin board. The modules follow; the
+work; the app has its shell (the bar of three and the radial menu), the
+family's pin board, and the home: a floor plan to draw with rooms, doors,
+windows and furniture, the same plan in 3D, recurring maintenance, meter
+readings and a house manual. The other modules follow; the
 [milestones](https://github.com/GeneralPawz/lafamilia/issues) say in which
 order.
 
@@ -19,6 +21,7 @@ order.
 | `crates/ffi` | The core as a native library, with Kotlin and Swift bindings written by UniFFI. |
 | `crates/server` | The server: one binary, one SQLite database. Signs people in with OpenID Connect (Keycloak, Authentik, Dex and the like). |
 | `crates/sync` | How edits from different devices become one state: clock, operations, merge. |
+| `crates/plan` | A home's floor plan: the rules of its geometry, what a touch on it means, and its 3D model. |
 | `crates/api` | The types that server and core exchange. |
 | `crates/i18n`, `i18n/` | Every text, in English and German, from one source. |
 | `android/` | The Android app (Kotlin, Jetpack Compose). |
