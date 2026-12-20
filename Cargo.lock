@@ -1519,6 +1519,7 @@ dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
  "lafamilia-api",
+ "lafamilia-plan",
  "lafamilia-server",
  "lafamilia-sync",
  "reqwest",
@@ -1546,6 +1547,15 @@ name = "lafamilia-i18n"
 version = "0.1.0"
 dependencies = [
  "toml",
+]
+
+[[package]]
+name = "lafamilia-plan"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

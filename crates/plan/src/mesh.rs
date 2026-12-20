@@ -1,0 +1,399 @@
+//! The plan as a 3D model: floors, walls with their openings, glass and
+//! furniture, in metres, with `y` pointing up.
+//!
+//! A wall is drawn from inside its room only. Looking at a home from
+//! outside, the walls towards the viewer are therefore not there, and the
+//! rooms lie open like a doll's house.
+
+use crate::{OpeningKind, Plan, Room, fit_opening};
+
+/// The slab between two storeys, in centimetres.
+pub const STOREY_GAP: i32 = 30;
+
+const DOOR_TOP: i32 = 200;
+const WINDOW_SILL: i32 = 90;
+const WINDOW_TOP: i32 = 210;
+
+const WALL: [f32; 4] = [0.88, 0.86, 0.82, 1.0];
+const GLASS: [f32; 4] = [0.55, 0.75, 0.9, 0.35];
+/// Floors take these in turn, so that neighbouring rooms can be told apart.
+const FLOORS: [[f32; 4]; 6] = [
+    [0.62, 0.46, 0.30, 1.0],
+    [0.52, 0.55, 0.48, 1.0],
+    [0.66, 0.56, 0.42, 1.0],
+    [0.47, 0.52, 0.58, 1.0],
+    [0.60, 0.50, 0.50, 1.0],
+    [0.55, 0.58, 0.40, 1.0],
+];
+
+/// The colour of a piece of furniture, by what it is.
+fn furniture_color(shape: &str) -> [f32; 4] {
+    match shape {
+        "bed" | "single_bed" | "cot" => [0.36, 0.45, 0.66, 1.0],
+        "sofa" | "armchair" => [0.36, 0.55, 0.47, 1.0],
+        "fridge" | "washer" | "stove" | "dishwasher" => [0.85, 0.87, 0.9, 1.0],
+        "tub" | "shower" | "toilet" | "sink" => [0.93, 0.95, 0.97, 1.0],
+        "plant" => [0.25, 0.55, 0.25, 1.0],
+        _ => [0.50, 0.36, 0.24, 1.0],
+    }
+}
+
+/// The triangles of one colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Part {
+    /// Red, green, blue and opacity, each from 0 to 1.
+    pub color: [f32; 4],
+    /// Seen from both sides, as glass is.
+    pub double_sided: bool,
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub indices: Vec<u32>,
+}
+
+impl Part {
+    /// A triangle that faces along `normal`, whichever way its corners run.
+    fn triangle(&mut self, [a, b, c]: [[f32; 3]; 3], normal: [f32; 3]) {
+        let (u, v) = (
+            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        );
+        let facing = (u[1] * v[2] - u[2] * v[1]) * normal[0]
+            + (u[2] * v[0] - u[0] * v[2]) * normal[1]
+            + (u[0] * v[1] - u[1] * v[0]) * normal[2];
+        let first = self.positions.len() as u32;
+        self.positions
+            .extend(if facing >= 0.0 { [a, b, c] } else { [a, c, b] });
+        self.normals.extend([normal; 3]);
+        self.indices.extend([first, first + 1, first + 2]);
+    }
+
+    /// A flat four-sided face, its corners in order around it.
+    fn quad(&mut self, [a, b, c, d]: [[f32; 3]; 4], normal: [f32; 3]) {
+        self.triangle([a, b, c], normal);
+        self.triangle([a, c, d], normal);
+    }
+}
+
+/// A 3D model: a few parts, each of one colour.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Model {
+    pub parts: Vec<Part>,
+}
+
+impl Model {
+    fn part(&mut self, color: [f32; 4], double_sided: bool) -> &mut Part {
+        let found = self
+            .parts
+            .iter()
+            .position(|part| part.color == color && part.double_sided == double_sided);
+        let index = found.unwrap_or_else(|| {
+            self.parts.push(Part {
+                color,
+                double_sided,
+                positions: Vec::new(),
+                normals: Vec::new(),
+                indices: Vec::new(),
+            });
+            self.parts.len() - 1
+        });
+        &mut self.parts[index]
+    }
+
+    /// The box around everything: its lowest and its highest corner.
+    pub fn bounds(&self) -> Option<([f32; 3], [f32; 3])> {
+        let mut points = self.parts.iter().flat_map(|part| &part.positions);
+        let first = *points.next()?;
+        Some(points.fold((first, first), |(mut low, mut high), p| {
+            for axis in 0..3 {
+                low[axis] = low[axis].min(p[axis]);
+                high[axis] = high[axis].max(p[axis]);
+            }
+            (low, high)
+        }))
+    }
+}
+
+fn metres(centimetres: f64) -> f32 {
+    (centimetres / 100.0) as f32
+}
+
+/// The model of a home, or of one storey of it. Storeys stand on top of
+/// each other, each as high as the home's highest room plus the slab.
+pub fn model(plan: &Plan, only_level: Option<i32>) -> Model {
+    let storey = plan.rooms.iter().map(|room| room.height).max().unwrap_or(0) + STOREY_GAP;
+    let mut model = Model::default();
+    for (number, room) in plan.rooms.iter().enumerate() {
+        if only_level.is_some_and(|level| level != room.level) {
+            continue;
+        }
+        let base = f64::from(room.level) * f64::from(storey);
+        floor(&mut model, room, base, FLOORS[number % FLOORS.len()]);
+        for wall in 0..room.outline.len() {
+            wall_face(&mut model, room, wall, base);
+        }
+        for furniture in &room.furniture {
+            let corners = furniture.corners();
+            let part = model.part(furniture_color(&furniture.shape), false);
+            let at = |i: usize, up: i32| {
+                [
+                    metres(corners[i % 4].0),
+                    metres(base + f64::from(up)),
+                    metres(corners[i % 4].1),
+                ]
+            };
+            let top = furniture.height.max(1);
+            part.quad(
+                [at(0, top), at(1, top), at(2, top), at(3, top)],
+                [0.0, 1.0, 0.0],
+            );
+            for side in 0..4 {
+                let (a, b) = (corners[side], corners[(side + 1) % 4]);
+                // Away from the middle of the box.
+                let out = (
+                    (a.0 + b.0) / 2.0 - f64::from(furniture.at.x),
+                    (a.1 + b.1) / 2.0 - f64::from(furniture.at.y),
+                );
+                let length = out.0.hypot(out.1).max(f64::EPSILON);
+                part.quad(
+                    [
+                        at(side, 0),
+                        at(side + 1, 0),
+                        at(side + 1, top),
+                        at(side, top),
+                    ],
+                    [(out.0 / length) as f32, 0.0, (out.1 / length) as f32],
+                );
+            }
+        }
+    }
+    model
+}
+
+fn floor(model: &mut Model, room: &Room, base: f64, color: [f32; 4]) {
+    let points = room.outline.points();
+    let part = model.part(color, false);
+    for triangle in room.outline.triangles() {
+        part.triangle(
+            triangle.map(|i| {
+                [
+                    metres(f64::from(points[i].x)),
+                    metres(base),
+                    metres(f64::from(points[i].y)),
+                ]
+            }),
+            [0.0, 1.0, 0.0],
+        );
+    }
+}
+
+/// The inside of one wall, with holes where its doors and windows are and
+/// glass in the windows.
+fn wall_face(model: &mut Model, room: &Room, wall: usize, base: f64) {
+    let (a, b) = room.outline.wall(wall);
+    let length = a.distance(b);
+    let (ux, uy) = (f64::from(b.x - a.x) / length, f64::from(b.y - a.y) / length);
+    let (nx, ny) = room.outline.inward(wall);
+    let normal = [nx as f32, 0.0, ny as f32];
+    let height = f64::from(room.height.max(1));
+    let at = |along: f64, up: f64| {
+        [
+            metres(f64::from(a.x) + ux * along),
+            metres(base + up),
+            metres(f64::from(a.y) + uy * along),
+        ]
+    };
+    let face = |from: f64, to: f64, low: f64, high: f64| {
+        [at(from, low), at(to, low), at(to, high), at(from, high)]
+    };
+
+    let mut openings: Vec<(f64, f64, OpeningKind)> = room
+        .openings
+        .iter()
+        .filter(|opening| opening.wall == wall)
+        .filter_map(|opening| {
+            let (middle, width) = fit_opening(&room.outline, wall, opening.at, opening.width)?;
+            let from = f64::from(middle - width / 2);
+            Some((from, from + f64::from(width), opening.kind))
+        })
+        .collect();
+    openings.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let mut done = 0.0;
+    for (from, to, kind) in openings {
+        if from < done {
+            // It lies over the one before it: the earlier one stands.
+            continue;
+        }
+        if from > done {
+            model
+                .part(WALL, false)
+                .quad(face(done, from, 0.0, height), normal);
+        }
+        let (sill, top) = match kind {
+            OpeningKind::Door => (0.0, f64::from(DOOR_TOP).min(height - 10.0)),
+            OpeningKind::Window => (
+                f64::from(WINDOW_SILL).min(height / 2.0),
+                f64::from(WINDOW_TOP).min(height - 10.0),
+            ),
+        };
+        if sill > 0.0 {
+            model
+                .part(WALL, false)
+                .quad(face(from, to, 0.0, sill), normal);
+        }
+        if top < height {
+            model
+                .part(WALL, false)
+                .quad(face(from, to, top, height), normal);
+        }
+        if kind == OpeningKind::Window {
+            model
+                .part(GLASS, true)
+                .quad(face(from, to, sill, top), normal);
+        }
+        done = to;
+    }
+    if done < length {
+        model
+            .part(WALL, false)
+            .quad(face(done, length, 0.0, height), normal);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Furniture, Opening, Outline, Point};
+
+    fn room(level: i32) -> Room {
+        Room {
+            id: format!("room{level}"),
+            level,
+            outline: Outline::rectangle(Point::new(0, 0), 400, 300).unwrap(),
+            height: 250,
+            openings: Vec::new(),
+            furniture: Vec::new(),
+        }
+    }
+
+    /// The area of a part's triangles in square metres.
+    fn area(part: &Part) -> f32 {
+        part.indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|i| part.positions[t[i] as usize]);
+                let (u, v) = (
+                    [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                    [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+                );
+                let cross = [
+                    u[1] * v[2] - u[2] * v[1],
+                    u[2] * v[0] - u[0] * v[2],
+                    u[0] * v[1] - u[1] * v[0],
+                ];
+                cross.iter().map(|x| x * x).sum::<f32>().sqrt() / 2.0
+            })
+            .sum()
+    }
+
+    fn part(model: &Model, color: [f32; 4]) -> &Part {
+        model.parts.iter().find(|part| part.color == color).unwrap()
+    }
+
+    #[test]
+    fn an_empty_room_is_a_floor_and_four_walls() {
+        let model = model(
+            &Plan {
+                rooms: vec![room(0)],
+            },
+            None,
+        );
+        assert_eq!(model.parts.len(), 2);
+        assert!((area(part(&model, FLOORS[0])) - 12.0).abs() < 1e-3);
+        assert!((area(part(&model, WALL)) - 14.0 * 2.5).abs() < 1e-3);
+        assert_eq!(model.bounds(), Some(([0.0, 0.0, 0.0], [4.0, 2.5, 3.0])));
+    }
+
+    #[test]
+    fn walls_face_into_their_room() {
+        let model = model(
+            &Plan {
+                rooms: vec![room(0)],
+            },
+            None,
+        );
+        let walls = part(&model, WALL);
+        for (position, normal) in walls.positions.iter().zip(&walls.normals) {
+            // A step along the normal from any wall leads towards the middle.
+            let to_middle = [2.0 - position[0], 1.5 - position[2]];
+            assert!(to_middle[0] * normal[0] + to_middle[1] * normal[2] > 0.0);
+        }
+        for t in walls.indices.as_chunks::<3>().0 {
+            let [a, b, c] = [0, 1, 2].map(|i| walls.positions[t[i] as usize]);
+            let n = walls.normals[t[0] as usize];
+            let (u, v) = (
+                [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+                [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+            );
+            let facing = (u[1] * v[2] - u[2] * v[1]) * n[0]
+                + (u[2] * v[0] - u[0] * v[2]) * n[1]
+                + (u[0] * v[1] - u[1] * v[0]) * n[2];
+            assert!(
+                facing > 0.0,
+                "a triangle is seen from the side its normal names"
+            );
+        }
+    }
+
+    #[test]
+    fn doors_and_windows_take_their_piece_out_of_the_wall() {
+        let mut room = room(0);
+        let opening = |id: &str, wall, kind| Opening {
+            id: id.to_owned(),
+            wall,
+            at: 150,
+            width: 100,
+            kind,
+        };
+        room.openings = vec![
+            opening("door", 0, OpeningKind::Door),
+            opening("window", 2, OpeningKind::Window),
+            // On a wall the room no longer has: left out.
+            opening("lost", 7, OpeningKind::Door),
+        ];
+        let model = model(&Plan { rooms: vec![room] }, None);
+        let hole = 1.0 * 2.0 + 1.0 * 1.2;
+        assert!((area(part(&model, WALL)) - (35.0 - hole)).abs() < 1e-3);
+        assert!((area(part(&model, GLASS)) - 1.2).abs() < 1e-3);
+        assert!(part(&model, GLASS).double_sided);
+    }
+
+    #[test]
+    fn storeys_stand_on_each_other_and_can_be_shown_alone() {
+        let mut upstairs = room(1);
+        upstairs.furniture.push(Furniture {
+            id: "bed".to_owned(),
+            shape: "bed".to_owned(),
+            at: Point::new(200, 150),
+            width: 200,
+            depth: 160,
+            height: 50,
+            turn: 90,
+        });
+        let plan = Plan {
+            rooms: vec![room(0), upstairs],
+        };
+        let whole = model(&plan, None);
+        assert_eq!(whole.bounds().unwrap().1[1], 2.8 + 2.5);
+        let top = model(&plan, Some(1));
+        assert_eq!(top.bounds().unwrap().0[1], 2.8);
+        let bed = part(&top, furniture_color("bed"));
+        // Turned a quarter: 1.6 m along x, 2 m along z; a top and four sides.
+        assert!((area(bed) - (3.2 + 2.0 * (1.6 + 2.0) * 0.5)).abs() < 1e-3);
+        let xs = bed.positions.iter().map(|p| p[0]);
+        assert!((xs.clone().fold(f32::MAX, f32::min) - 1.2).abs() < 1e-4);
+        assert!((xs.fold(f32::MIN, f32::max) - 2.8).abs() < 1e-4);
+    }
+}

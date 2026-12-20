@@ -1,0 +1,19 @@
+[package]
+name = "lafamilia-plan"
+description = "A home's floor plan: rooms, walls, doors, windows and furniture, their editing rules and their 3D model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

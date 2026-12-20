@@ -15,6 +15,7 @@ lafamilia-api = { path = "crates/api" }
 lafamilia-core = { path = "crates/core" }
 lafamilia-sync = { path = "crates/sync" }
 lafamilia-i18n = { path = "crates/i18n" }
+lafamilia-plan = { path = "crates/plan" }
 
 async-lock = "3"
 async-trait = "0.1"
