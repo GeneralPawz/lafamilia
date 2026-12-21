@@ -15,7 +15,7 @@ mod outline;
 
 pub use edit::{Hit, fit_opening, hit, nearest_wall, snap_corner, snap_room, snap_wall};
 pub use glb::glb;
-pub use mesh::{Model, Part, STOREY_GAP, model};
+pub use mesh::{HIGHLIGHT, Model, Part, STOREY_GAP, model};
 pub use outline::{MAX_CORNERS, MIN_WALL, Outline};
 
 /// The grid that free points settle on, in centimetres.

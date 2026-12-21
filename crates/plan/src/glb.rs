@@ -10,7 +10,18 @@ const UNSIGNED_INT: u32 = 5125;
 const ARRAY_BUFFER: u32 = 34962;
 const ELEMENT_ARRAY_BUFFER: u32 = 34963;
 
-/// The model as the bytes of a `.glb` file.
+/// A colour channel as people pick it (sRGB) in the linear light glTF
+/// expects. Without this every colour comes out much paler.
+fn linear(channel: f32) -> f32 {
+    if channel <= 0.04045 {
+        channel / 12.92
+    } else {
+        ((channel + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// The model as the bytes of a `.glb` file. The parts' colours are sRGB;
+/// their alpha is kept as it is.
 pub fn glb(model: &Model) -> Vec<u8> {
     let parts: Vec<_> = model
         .parts
@@ -68,7 +79,10 @@ pub fn glb(model: &Model) -> Vec<u8> {
         }));
         materials.push(json!({
             "pbrMetallicRoughness": {
-                "baseColorFactor": part.color, "metallicFactor": 0.0, "roughnessFactor": 0.85,
+                "baseColorFactor": [
+                    linear(part.color[0]), linear(part.color[1]), linear(part.color[2]), part.color[3],
+                ],
+                "metallicFactor": 0.0, "roughnessFactor": 0.85,
             },
             "alphaMode": if part.color[3] < 1.0 { "BLEND" } else { "OPAQUE" },
             "doubleSided": part.double_sided,
@@ -131,7 +145,7 @@ mod tests {
                 furniture: Vec::new(),
             }],
         };
-        let model = model(&plan, None);
+        let model = model(&plan, None, None);
         let file = glb(&model);
         assert_eq!(&file[0..4], b"glTF");
         assert_eq!(u32_at(&file, 8), file.len());
@@ -164,6 +178,13 @@ mod tests {
             model.parts.len()
         );
         assert_eq!(document["accessors"][0]["max"], json!([4.0, 0.0, 3.0]));
+    }
+
+    #[test]
+    fn colours_are_written_in_linear_light() {
+        assert_eq!(linear(0.0), 0.0);
+        assert!((linear(1.0) - 1.0).abs() < 1e-6);
+        assert!((linear(0.5) - 0.214).abs() < 1e-3);
     }
 
     #[test]

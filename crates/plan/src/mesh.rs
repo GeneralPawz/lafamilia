@@ -16,6 +16,13 @@ const WINDOW_TOP: i32 = 210;
 
 const WALL: [f32; 4] = [0.88, 0.86, 0.82, 1.0];
 const GLASS: [f32; 4] = [0.55, 0.75, 0.9, 0.35];
+/// What is looked for: a room's floor or a piece of furniture, and the
+/// marker that floats above it.
+pub const HIGHLIGHT: [f32; 4] = [1.0, 0.62, 0.0, 1.0];
+/// The marker: how wide, how far above what it marks, and how tall.
+const MARKER_WIDTH: f64 = 16.0;
+const MARKER_GAP: i32 = 25;
+const MARKER_HEIGHT: i32 = 60;
 /// Floors take these in turn, so that neighbouring rooms can be told apart.
 const FLOORS: [[f32; 4]; 6] = [
     [0.62, 0.46, 0.30, 1.0],
@@ -119,7 +126,10 @@ fn metres(centimetres: f64) -> f32 {
 
 /// The model of a home, or of one storey of it. Storeys stand on top of
 /// each other, each as high as the home's highest room plus the slab.
-pub fn model(plan: &Plan, only_level: Option<i32>) -> Model {
+///
+/// `highlight` names a room or a piece of furniture to stand out: it is
+/// drawn in [`HIGHLIGHT`] with a marker above it.
+pub fn model(plan: &Plan, only_level: Option<i32>, highlight: Option<&str>) -> Model {
     let storey = plan.rooms.iter().map(|room| room.height).max().unwrap_or(0) + STOREY_GAP;
     let mut model = Model::default();
     for (number, room) in plan.rooms.iter().enumerate() {
@@ -127,13 +137,33 @@ pub fn model(plan: &Plan, only_level: Option<i32>) -> Model {
             continue;
         }
         let base = f64::from(room.level) * f64::from(storey);
-        floor(&mut model, room, base, FLOORS[number % FLOORS.len()]);
+        let marked = highlight == Some(room.id.as_str());
+        let color = if marked {
+            HIGHLIGHT
+        } else {
+            FLOORS[number % FLOORS.len()]
+        };
+        floor(&mut model, room, base, color);
+        if marked {
+            let middle = room.outline.middle();
+            marker(&mut model, (f64::from(middle.x), f64::from(middle.y)), base);
+        }
         for wall in 0..room.outline.len() {
             wall_face(&mut model, room, wall, base);
         }
         for furniture in &room.furniture {
             let corners = furniture.corners();
-            let part = model.part(furniture_color(&furniture.shape), false);
+            let marked = highlight == Some(furniture.id.as_str());
+            if marked {
+                let at = (f64::from(furniture.at.x), f64::from(furniture.at.y));
+                marker(&mut model, at, base + f64::from(furniture.height.max(1)));
+            }
+            let color = if marked {
+                HIGHLIGHT
+            } else {
+                furniture_color(&furniture.shape)
+            };
+            let part = model.part(color, false);
             let at = |i: usize, up: i32| {
                 [
                     metres(corners[i % 4].0),
@@ -167,6 +197,41 @@ pub fn model(plan: &Plan, only_level: Option<i32>) -> Model {
         }
     }
     model
+}
+
+/// A small upright bar that floats above `at`, whose top stands `base`
+/// centimetres up.
+fn marker(model: &mut Model, at: (f64, f64), top: f64) {
+    let half = MARKER_WIDTH / 2.0;
+    let (low, high) = (
+        metres(top + f64::from(MARKER_GAP)),
+        metres(top + f64::from(MARKER_GAP + MARKER_HEIGHT)),
+    );
+    let corner = |i: usize| {
+        let (dx, dy) = [(-half, -half), (half, -half), (half, half), (-half, half)][i % 4];
+        (metres(at.0 + dx), metres(at.1 + dy))
+    };
+    let part = model.part(HIGHLIGHT, false);
+    let ring = |y: f32| [0, 1, 2, 3].map(|i| [corner(i).0, y, corner(i).1]);
+    let (bottom, top) = (ring(low), ring(high));
+    part.quad([top[0], top[3], top[2], top[1]], [0.0, 1.0, 0.0]);
+    part.quad(
+        [bottom[0], bottom[1], bottom[2], bottom[3]],
+        [0.0, -1.0, 0.0],
+    );
+    let outward = [
+        [0.0, 0.0, -1.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [-1.0, 0.0, 0.0],
+    ];
+    for side in 0..4 {
+        let next = (side + 1) % 4;
+        part.quad(
+            [bottom[side], top[side], top[next], bottom[next]],
+            outward[side],
+        );
+    }
 }
 
 fn floor(model: &mut Model, room: &Room, base: f64, color: [f32; 4]) {
@@ -309,6 +374,7 @@ mod tests {
                 rooms: vec![room(0)],
             },
             None,
+            None,
         );
         assert_eq!(model.parts.len(), 2);
         assert!((area(part(&model, FLOORS[0])) - 12.0).abs() < 1e-3);
@@ -322,6 +388,7 @@ mod tests {
             &Plan {
                 rooms: vec![room(0)],
             },
+            None,
             None,
         );
         let walls = part(&model, WALL);
@@ -363,7 +430,7 @@ mod tests {
             // On a wall the room no longer has: left out.
             opening("lost", 7, OpeningKind::Door),
         ];
-        let model = model(&Plan { rooms: vec![room] }, None);
+        let model = model(&Plan { rooms: vec![room] }, None, None);
         let hole = 1.0 * 2.0 + 1.0 * 1.2;
         assert!((area(part(&model, WALL)) - (35.0 - hole)).abs() < 1e-3);
         assert!((area(part(&model, GLASS)) - 1.2).abs() < 1e-3);
@@ -385,9 +452,9 @@ mod tests {
         let plan = Plan {
             rooms: vec![room(0), upstairs],
         };
-        let whole = model(&plan, None);
+        let whole = model(&plan, None, None);
         assert_eq!(whole.bounds().unwrap().1[1], 2.8 + 2.5);
-        let top = model(&plan, Some(1));
+        let top = model(&plan, Some(1), None);
         assert_eq!(top.bounds().unwrap().0[1], 2.8);
         let bed = part(&top, furniture_color("bed"));
         // Turned a quarter: 1.6 m along x, 2 m along z; a top and four sides.
@@ -395,5 +462,37 @@ mod tests {
         let xs = bed.positions.iter().map(|p| p[0]);
         assert!((xs.clone().fold(f32::MAX, f32::min) - 1.2).abs() < 1e-4);
         assert!((xs.fold(f32::MIN, f32::max) - 2.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn what_is_looked_for_stands_out() {
+        let mut room = room(0);
+        room.furniture.push(Furniture {
+            id: "shelf".to_owned(),
+            shape: "shelf".to_owned(),
+            at: Point::new(100, 100),
+            width: 80,
+            depth: 40,
+            height: 200,
+            turn: 0,
+        });
+        let plan = Plan { rooms: vec![room] };
+        assert!(
+            model(&plan, None, None)
+                .parts
+                .iter()
+                .all(|p| p.color != HIGHLIGHT)
+        );
+        let shelf = model(&plan, None, Some("shelf"));
+        let marked = part(&shelf, HIGHLIGHT);
+        // The shelf and its marker, which floats above it.
+        let top = marked
+            .positions
+            .iter()
+            .map(|p| p[1])
+            .fold(f32::MIN, f32::max);
+        assert!((top - (2.0 + 0.25 + 0.6)).abs() < 1e-4);
+        let floor = model(&plan, None, Some("room0"));
+        assert!(part(&floor, HIGHLIGHT).normals.iter().any(|n| n[1] == 1.0));
     }
 }
