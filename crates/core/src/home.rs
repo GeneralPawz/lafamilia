@@ -877,8 +877,23 @@ impl Core {
     }
 
     /// The home as a 3D model, a binary glTF file: all of it, or one storey.
-    pub fn home_model(&self, space: String, level: Option<i32>) -> Result<Vec<u8>, CoreError> {
+    /// `highlight` is a room, a piece of furniture, a box or a thing: the
+    /// room or furniture it is in stands out.
+    pub fn home_model(
+        &self,
+        space: String,
+        level: Option<i32>,
+        highlight: Option<String>,
+    ) -> Result<Vec<u8>, CoreError> {
+        let spot = match highlight {
+            Some(place) => self.home_spot(&space, &place)?,
+            None => None,
+        };
         let home = self.home_plan(space)?;
-        Ok(plan::glb(&plan::model(&geometry(&home), level)))
+        Ok(plan::glb(&plan::model(
+            &geometry(&home),
+            level,
+            spot.as_deref(),
+        )))
     }
 }

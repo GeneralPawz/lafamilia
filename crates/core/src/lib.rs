@@ -21,6 +21,7 @@ mod home;
 mod local;
 mod nav;
 mod platform;
+mod stock;
 mod upkeep;
 
 use std::sync::Arc;
@@ -49,6 +50,10 @@ use crate::local::Local;
 pub use crate::nav::{NavModule, navigation};
 pub use crate::platform::{
     HttpHeader, HttpRequest, HttpResponse, SecureStore, StoreError, Transport, TransportError,
+};
+pub use crate::stock::{
+    ExpiryState, FoundThings, ItemDraft, ItemInfo, PlaceInfo, PlaceKind, PlaceStep, PlaceView,
+    Scanned, place_label,
 };
 pub use crate::upkeep::{
     MaintenanceInfo, MaintenanceState, ManualInfo, MeterInfo, ReadingInfo, manual_topics,

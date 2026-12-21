@@ -231,9 +231,9 @@ fn doors_windows_and_furniture_follow_their_room() {
         (sofa.as_str(), "Omas Sofa", 375, 175, 90)
     );
 
-    let model = home.core.home_model(space(), None).unwrap();
+    let model = home.core.home_model(space(), None, None).unwrap();
     assert_eq!(&model[0..4], b"glTF");
-    assert!(home.core.home_model(space(), Some(3)).unwrap().len() < model.len());
+    assert!(home.core.home_model(space(), Some(3), None).unwrap().len() < model.len());
 
     home.core.delete_room(space(), room).unwrap();
     assert!(home.core.home_plan(space()).unwrap().rooms.is_empty());
