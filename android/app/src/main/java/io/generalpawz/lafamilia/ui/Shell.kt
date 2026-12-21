@@ -74,6 +74,12 @@ import io.generalpawz.lafamilia.ui.home.Meters
 import io.generalpawz.lafamilia.ui.home.PlanEditor
 import io.generalpawz.lafamilia.ui.home.Rooms
 import io.generalpawz.lafamilia.ui.home.View3D
+import io.generalpawz.lafamilia.ui.stock.Expiring
+import io.generalpawz.lafamilia.ui.stock.LowStock
+import io.generalpawz.lafamilia.ui.stock.Places
+import io.generalpawz.lafamilia.ui.stock.Scan
+import io.generalpawz.lafamilia.ui.stock.Search
+import io.generalpawz.lafamilia.ui.stock.StockNav
 
 private const val TODAY = "today"
 private const val INBOX = "inbox"
@@ -88,6 +94,21 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
     // What the main pane shows: Today, Inbox, or a section of the menu by its id.
     var place by rememberSaveable { mutableStateOf(TODAY) }
     var adding by rememberSaveable { mutableStateOf(false) }
+    // The place the inventory has open (`null`: the whole home), and what the 3D view marks.
+    var stockAt by rememberSaveable { mutableStateOf<String?>(null) }
+    var highlight by rememberSaveable { mutableStateOf<String?>(null) }
+    var highlightLevel by rememberSaveable { mutableStateOf<Int?>(null) }
+    val nav = StockNav(
+        openPlace = {
+            stockAt = it
+            place = "inventory_places"
+        },
+        showInHome = { id, level ->
+            highlight = id
+            highlightLevel = level
+            place = "home_view_3d"
+        },
+    )
 
     Scaffold(
         bottomBar = {
@@ -119,8 +140,14 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
             val canEdit = household != null && household.role != MemberRole.GUEST
             when {
                 // The plan and the model take the whole pane.
-                plan != null && place == "home_plan" -> PlanEditor(model, plan, canEdit)
-                plan != null && place == "home_view_3d" -> View3D(model, plan)
+                plan != null && place == "home_plan" -> PlanEditor(model, plan, canEdit, onContents = nav.openPlace)
+                plan != null && place == "home_view_3d" -> View3D(
+                    model, plan, highlight, highlightLevel,
+                    onClearHighlight = {
+                        highlight = null
+                        highlightLevel = null
+                    },
+                )
                 else -> Column(
                     modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp).padding(top = 20.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -128,13 +155,18 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
                     when {
                         place == INBOX -> Inbox(state, server, account, onSync = model::sync, onSignOut = model::signOut)
                         household == null -> NoHousehold(state, account, onFound = model::foundHousehold, onJoin = model::join)
-                        place == TODAY -> Today(state, household, account)
+                        place == TODAY -> Today(state, household, account, onOpen = { place = it })
                         place == "family_board" -> Board(state.notes, onUnpin = model::unpin)
                         place == "family_members" -> Members(household, account, onInvite = model::invite)
                         place == "home_rooms" && plan != null -> Rooms(model, plan, canEdit)
                         place == "home_maintenance" -> Maintenance(model, state.jobs, plan, canEdit)
                         place == "home_meters" -> Meters(model, state.meters, canEdit)
                         place == "home_manual" -> Manual(model, state.manual, canEdit)
+                        place == "inventory_places" -> Places(model, state, stockAt, canEdit, nav)
+                        place == "inventory_search" -> Search(model, state, canEdit, nav)
+                        place == "inventory_scan" -> Scan(model, canEdit, nav)
+                        place == "inventory_expiring" -> Expiring(model, state, canEdit, nav)
+                        place == "inventory_low_stock" -> LowStock(model, state, canEdit, nav)
                         else -> Coming(place)
                     }
                 }
@@ -155,7 +187,12 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
                 }
             }
             if (household != null) {
-                Radial(state.menu, current = place.takeIf { it != TODAY && it != INBOX }, onOpen = { place = it })
+                Radial(state.menu, current = place.takeIf { it != TODAY && it != INBOX }, onOpen = {
+                    // The radial opens the inventory at the whole home, and the 3D view unmarked.
+                    if (it == "inventory_places") stockAt = null
+                    if (it == "home_view_3d") highlight = null
+                    place = it
+                })
             }
         }
     }
@@ -207,10 +244,20 @@ private fun SyncLine(state: UiState) {
 }
 
 @Composable
-private fun Today(state: UiState, household: HouseholdInfo, account: Account) {
+private fun Today(state: UiState, household: HouseholdInfo, account: Account, onOpen: (String) -> Unit) {
     Heading(stringResource(R.string.shell_greeting, account.name))
     Text(household.name, style = MaterialTheme.typography.titleMedium)
     SyncLine(state)
+    if (state.expiringSoon > 0) {
+        TextButton(onClick = { onOpen("inventory_expiring") }) {
+            Text(stringResource(R.string.stock_today_expiring, state.expiringSoon.toString()))
+        }
+    }
+    if (state.runningLow > 0) {
+        TextButton(onClick = { onOpen("inventory_low_stock") }) {
+            Text(stringResource(R.string.stock_today_low, state.runningLow.toString()))
+        }
+    }
     state.notes.take(3).forEach { NoteCard(it, onUnpin = null) }
 }
 

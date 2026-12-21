@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.time.LocalDate
 
 /** What keeps the person waiting. */
 enum class Busy { Connecting, SigningIn, Working }
@@ -57,7 +58,15 @@ data class UiState(
     val jobs: List<MaintenanceInfo> = emptyList(),
     val meters: List<MeterInfo> = emptyList(),
     val manual: List<ManualInfo> = emptyList(),
+    /** Supplies that expire within three days, and that run low. */
+    val expiringSoon: Int = 0,
+    val runningLow: Int = 0,
+    /** Counts up whenever the phone's records were read again: screens that ask the core themselves ask again. */
+    val revision: Long = 0,
 )
+
+/** The phone's date as the core counts days: `YYYY-MM-DD`. */
+fun today(): String = LocalDate.now().toString()
 
 /**
  * The screens' view of the core. Every decision is the core's; this class
@@ -151,12 +160,23 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** The home as a 3D model (a glTF file): all of it, or one storey. */
-    suspend fun homeModel(level: Int?): ByteArray? {
+    /** The home as a 3D model (a glTF file): all of it, or one storey; [highlight] is a place or thing to mark. */
+    suspend fun homeModel(level: Int?, highlight: String?): ByteArray? {
         val space = _state.value.household?.sharedSpace ?: return null
         return try {
-            onCore { it.homeModel(space, level) }
+            onCore { it.homeModel(space, level, highlight) }
         } catch (_: CoreException) {
+            null
+        }
+    }
+
+    /** Asks the core something about the household's records; `null` when it failed, and the screen says why. */
+    suspend fun <T> read(block: (Core, String) -> T): T? {
+        val space = _state.value.household?.sharedSpace ?: return null
+        return try {
+            onCore { block(it, space) }
+        } catch (e: CoreException) {
+            _state.update { it.copy(error = e) }
             null
         }
     }
@@ -217,6 +237,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     jobs = space?.let(core::maintenance).orEmpty(),
                     meters = space?.let(core::meters).orEmpty(),
                     manual = space?.let(core::manual).orEmpty(),
+                    expiringSoon = space?.let { core.expiringItems(it, today(), 3u).size } ?: 0,
+                    runningLow = space?.let { core.lowStock(it, today()).size } ?: 0,
                 )
             }
             _state.update {
@@ -229,6 +251,9 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     jobs = shown.jobs,
                     meters = shown.meters,
                     manual = shown.manual,
+                    expiringSoon = shown.expiringSoon,
+                    runningLow = shown.runningLow,
+                    revision = it.revision + 1,
                 )
             }
         } catch (e: CoreException) {
@@ -245,6 +270,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val jobs: List<MaintenanceInfo>,
         val meters: List<MeterInfo>,
         val manual: List<ManualInfo>,
+        val expiringSoon: Int,
+        val runningLow: Int,
     )
 
     private fun notesIn(core: Core, space: String): List<Note> =

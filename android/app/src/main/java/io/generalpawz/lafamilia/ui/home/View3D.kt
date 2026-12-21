@@ -13,7 +13,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -35,18 +39,31 @@ import io.generalpawz.lafamilia.AppModel
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.HomePlan
 
-/** The home as a model to turn in the hand: all of it, or one storey. */
+/**
+ * The home as a model to turn in the hand: all of it, or one storey.
+ * [highlight] is a place or thing to mark, on storey [highlightLevel].
+ */
 @Composable
-fun View3D(model: AppModel, plan: HomePlan, modifier: Modifier = Modifier) {
+fun View3D(
+    model: AppModel,
+    plan: HomePlan,
+    highlight: String? = null,
+    highlightLevel: Int? = null,
+    onClearHighlight: () -> Unit = {},
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     val surface = MaterialTheme.colorScheme.surface
     val scene = remember { HomeScene(context, floatArrayOf(surface.red, surface.green, surface.blue)) }
     // `null`: every storey.
-    var level by rememberSaveable { mutableStateOf<Int?>(null) }
+    // A marked thing on another storey than the ground floor shows its storey alone.
+    var level by rememberSaveable(highlight) {
+        mutableStateOf(highlightLevel?.takeIf { highlight != null && plan.levels.size > 1 })
+    }
     var shownLevel by remember { mutableStateOf<Int?>(-99) }
 
-    LaunchedEffect(plan, level) {
-        val glb = model.homeModel(level) ?: return@LaunchedEffect
+    LaunchedEffect(plan, level, highlight) {
+        val glb = model.homeModel(level, highlight) ?: return@LaunchedEffect
         scene.show(glb, refit = shownLevel != level)
         shownLevel = level
     }
@@ -82,6 +99,14 @@ fun View3D(model: AppModel, plan: HomePlan, modifier: Modifier = Modifier) {
                 FilterChip(level == null, { level = null }, { Text(stringResource(R.string.home_level_all)) })
                 if (plan.levels.size > 1) {
                     for (each in plan.levels) FilterChip(level == each, { level = each }, { Text(levelName(each)) })
+                }
+                if (highlight != null) {
+                    InputChip(
+                        selected = true,
+                        onClick = onClearHighlight,
+                        label = { Text(stringResource(R.string.stock_show_in_home)) },
+                        trailingIcon = { Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.shell_dismiss)) },
+                    )
                 }
             }
             Surface(

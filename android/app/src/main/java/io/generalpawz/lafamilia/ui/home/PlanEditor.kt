@@ -25,6 +25,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Chair
 import androidx.compose.material.icons.filled.ControlPoint
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.DoorFront
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.RotateRight
@@ -132,7 +133,13 @@ private fun HomePlan.with(room: RoomInfo): HomePlan = copy(rooms = rooms.map { i
  * drag ends come from the core, and so does every change.
  */
 @Composable
-fun PlanEditor(model: AppModel, plan: HomePlan, canEdit: Boolean, modifier: Modifier = Modifier) {
+fun PlanEditor(
+    model: AppModel,
+    plan: HomePlan,
+    canEdit: Boolean,
+    onContents: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var level by rememberSaveable { mutableIntStateOf(0) }
     var selection by remember { mutableStateOf<Selection?>(null) }
     // The plan as a drag in progress would leave it, and whether it may stay so.
@@ -474,6 +481,7 @@ fun PlanEditor(model: AppModel, plan: HomePlan, canEdit: Boolean, modifier: Modi
                                 thing?.let { change { core, space -> core.setFurniture(space, it.copy(turn = it.turn + 45)) } }
                             }
                             Action(Icons.Filled.Tune, stringResource(R.string.home_properties)) { editingThing = true }
+                            Action(Icons.Filled.Inventory2, stringResource(R.string.stock_contents)) { onContents(chosen.id) }
                             Action(Icons.Filled.Delete, stringResource(R.string.shell_delete)) {
                                 change(onDone = { selection = Selection.Whole(chosen.room) }) { core, space ->
                                     core.deleteRecord(space, chosen.id)

@@ -6,6 +6,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import com.google.android.filament.Camera
+import com.google.android.filament.ColorGrading
 import com.google.android.filament.Colors
 import com.google.android.filament.Engine
 import com.google.android.filament.EntityManager
@@ -14,6 +15,7 @@ import com.google.android.filament.Filament
 import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.SwapChain
+import com.google.android.filament.ToneMapper
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
 import com.google.android.filament.android.UiHelper
@@ -47,6 +49,7 @@ internal class HomeScene(context: Context, background: FloatArray) {
     private val renderer = engine.createRenderer()
     private val scene = engine.createScene()
     private val picture = engine.createView()
+    private val grading = ColorGrading.Builder().toneMapper(ToneMapper.Filmic()).build(engine)
     private val camera = engine.createCamera(engine.entityManager.create())
     private val uiHelper = UiHelper(UiHelper.ContextErrorPolicy.DONT_CHECK)
     private val displayHelper = DisplayHelper(context)
@@ -86,6 +89,7 @@ internal class HomeScene(context: Context, background: FloatArray) {
         picture.scene = scene
         picture.camera = camera
         camera.setExposure(16f, 1f / 125f, 100f)
+        picture.colorGrading = grading
         renderer.clearOptions = renderer.clearOptions.apply {
             clear = true
             clearColor = floatArrayOf(background[0], background[1], background[2], 1f)
@@ -93,15 +97,24 @@ internal class HomeScene(context: Context, background: FloatArray) {
         picture.ambientOcclusionOptions = picture.ambientOcclusionOptions.apply { enabled = true }
         picture.multiSampleAntiAliasingOptions = picture.multiSampleAntiAliasingOptions.apply { enabled = true }
 
-        // Even light from everywhere, so that walls in the shade stay
-        // readable, and a sun from the side to give the rooms depth.
-        scene.indirectLight = IndirectLight.Builder().irradiance(1, floatArrayOf(1f, 1f, 1f)).intensity(55_000f).build(engine)
-        val (r, g, b) = Colors.cct(5600f)
+        // Light from the sky, brighter from above than from below so that
+        // floors, walls and the tops of things read apart, and a low sun
+        // from the side that casts shadows into the rooms. The irradiance
+        // is a polynomial in the surface's normal: sh[0] + sh[1]·y + ….
+        val sky = floatArrayOf(
+            1.00f, 0.98f, 0.95f,
+            0.35f, 0.35f, 0.38f,
+            0f, 0f, 0f,
+            0f, 0f, 0f,
+        )
+        scene.indirectLight = IndirectLight.Builder().irradiance(2, sky).intensity(22_000f).build(engine)
+        val (r, g, b) = Colors.cct(5200f)
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(r, g, b)
-            .intensity(70_000f)
-            .direction(-0.45f, -1f, -0.6f)
-            .castShadows(false)
+            .intensity(60_000f)
+            .direction(-0.5f, -0.8f, -0.35f)
+            .castShadows(true)
+            .shadowOptions(LightManager.ShadowOptions().apply { mapSize = 2048 })
             .build(engine, sun)
         scene.addEntity(sun)
 
@@ -151,6 +164,12 @@ internal class HomeScene(context: Context, background: FloatArray) {
             resources.loadResources(loaded)
             loaded.releaseSourceData()
             scene.addEntities(loaded.entities)
+            val renderables = engine.renderableManager
+            for (entity in loaded.renderableEntities) {
+                val instance = renderables.getInstance(entity)
+                renderables.setCastShadows(instance, true)
+                renderables.setReceiveShadows(instance, true)
+            }
             if (refit || !fitted) {
                 val box = loaded.boundingBox
                 val (centre, half) = box.center to box.halfExtent
@@ -215,6 +234,7 @@ internal class HomeScene(context: Context, background: FloatArray) {
         EntityManager.get().destroy(sun)
         engine.destroyRenderer(renderer)
         engine.destroyView(picture)
+        engine.destroyColorGrading(grading)
         engine.destroyScene(scene)
         engine.destroyCameraComponent(camera.entity)
         EntityManager.get().destroy(camera.entity)
