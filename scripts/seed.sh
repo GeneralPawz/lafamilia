@@ -211,6 +211,43 @@ manual power power "Sicherungskasten" "Im Flur hinter dem Spiegel. Küche und Ba
 manual heating heating "Heizung entlüften" "Vierkantschlüssel liegt im Sicherungskasten. Erst entlüften, dann im Keller Wasser nachfüllen bis 1,5 bar."
 manual waste waste "Müllabfuhr" "Restmüll montags in geraden Wochen, Papier am ersten Donnerstag, Gelbe Tonne freitags."
 
+# What is stored where. Best-before days count from today.
+box() { # ID NAME PLACE
+  put grace "seed-box-$1" 2 "$(jq -nc --arg name "$2" --arg place "$3" '{kind: "box", name: $name, place: $place}')"
+}
+box xmas "Weihnachtsdeko" seed-thing-boxes
+box tools "Werkzeugkiste" seed-thing-boxes
+box pharmacy "Hausapotheke" seed-thing-dresser
+box lego "Lego" seed-thing-shelf
+
+item() { # ID NAME PLACE QUANTITY UNIT MINIMUM [BEST_BEFORE_IN_DAYS [BARCODE [NOTE]]]
+  local best=""
+  [ -n "${7:-}" ] && best=$(date -u -d "+$7 days" +%F)
+  put grace "seed-item-$1" 2 "$(jq -nc --arg name "$2" --arg place "$3" --arg unit "$5" --argjson minimum "$6" \
+    --arg best "$best" --arg barcode "${8:-}" --arg note "${9:-}" \
+    '{kind: "item", name: $name, place: $place, unit: $unit, minimum: $minimum, best_before: $best, barcode: $barcode, note: $note}')"
+  put grace "seed-stock-$1" 2 "$(jq -nc --arg item "seed-item-$1" --argjson change "$4" --argjson at "$(ago 2)" \
+    '{kind: "stock", item: $item, change: $change, at: $at}')"
+}
+item milk "Milch" seed-thing-fridge 1 l 2 2
+item yoghurt "Joghurt" seed-thing-fridge 4 "" 0 -1
+item butter "Butter" seed-thing-fridge 1 "" 1 12
+item eggs "Eier" seed-thing-fridge 6 "" 6 9
+item pasta "Nudeln" seed-thing-cellarshelf 3 Packung 2 240
+item rice "Reis" seed-thing-cellarshelf 1 kg 2 300
+item tomatoes "Gehackte Tomaten" seed-thing-cellarshelf 6 Dose 4 500
+item flour "Mehl" seed-thing-cellarshelf 2 kg 1 120
+item coffee "Kaffee" seed-thing-cellarshelf 1 Packung 2 200 4012345000018
+item ibuprofen "Ibuprofen 400" seed-box-pharmacy 1 Packung 1 -20
+item plasters "Pflaster" seed-box-pharmacy 1 Packung 0
+item thermometer "Fieberthermometer" seed-box-pharmacy 1 "" 0
+item drill "Bohrmaschine" seed-box-tools 1 "" 0 "" "" "Bohrer liegen im kleinen Koffer daneben."
+item screwdriver "Akkuschrauber" seed-box-tools 1 "" 0 "" "" "Akku lädt im Flur."
+item lights "Lichterkette" seed-box-xmas 3 "" 0
+item baubles "Christbaumkugeln" seed-box-xmas 24 "" 0
+item firestation "Lego Feuerwache" seed-box-lego 1 "" 0
+item umbrella "Regenschirm" "" 2 "" 0
+
 api "$ada" GET /v1/households | jq -r --arg id "$id" \
   '.households[] | select(.id == $id) | "\(.name): " + ([.members[] | "\(.name) (\(.role))"] | join(", "))'
-echo "the board, the home's plan, its jobs, meters and manual are filled"
+echo "the board, the home's plan, its jobs, meters, manual and inventory are filled"
