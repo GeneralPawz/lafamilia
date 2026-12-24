@@ -1,10 +1,12 @@
 //! The person's identity: made once, kept in the secure store, recovered
 //! from a paper key, or handed from one phone to the next by a code.
 //!
-//! The identity is an X25519 key pair. Its secret never leaves the secure
-//! store except sealed: under the recovery key for the server, to a new
-//! phone's one-time key for a link.
+//! The identity is an X25519 key pair, and an Ed25519 key derived from it
+//! to sign rosters. Its secret never leaves the secure store except sealed:
+//! under the recovery key for the server, to a new phone's one-time key for
+//! a link.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 use base64::Engine;
@@ -17,8 +19,8 @@ use lafamilia_crypto::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    HealthMember, HealthProblem, HealthState, KEY_CONFIRMED, LINK_SECONDS, Link, Pins,
-    SECRET_IDENTITY, Session, crypto, problem,
+    HealthMember, HealthProblem, HealthState, KEY_CHECK_READERS, KEY_CONFIRMED, LINK_SECONDS, Link,
+    Listing, Pins, SECRET_IDENTITY, Session, Stored, crypto, problem, trust,
 };
 use crate::{Core, CoreError};
 
@@ -35,8 +37,9 @@ struct StoredIdentity {
 struct LinkPayload {
     v: u8,
     secret: String,
-    pins: std::collections::BTreeMap<String, super::Pin>,
-    epochs: std::collections::BTreeMap<String, u32>,
+    pins: BTreeMap<String, super::Pin>,
+    vaults: BTreeMap<String, super::VaultMemory>,
+    gone: BTreeSet<String>,
 }
 
 fn unreadable_identity() -> CoreError {
@@ -115,6 +118,24 @@ fn shown(key: &RecoveryKey) -> String {
     (*text).clone()
 }
 
+/// Whether the server took a new box for the recovery key.
+enum Replaced {
+    Yes,
+    /// It did not: refused, or its listing still shows the old box.
+    No(CoreError),
+    /// An answer was lost and the server could not be asked afterwards.
+    Unknown(CoreError),
+}
+
+/// Whether a failed request may have been carried out all the same.
+fn may_have_been_taken(error: &CoreError) -> bool {
+    match error {
+        CoreError::Offline { .. } | CoreError::NotLaFamilia => true,
+        CoreError::Server { status, .. } => *status >= 500,
+        _ => false,
+    }
+}
+
 impl Core {
     /// The identity's box for the server, under a recovery key.
     fn recovery_body(
@@ -130,6 +151,29 @@ impl Core {
             recovery_box: URL_SAFE_NO_PAD.encode(boxed),
             replaces,
         })
+    }
+
+    /// Sends a new box for the recovery key. The recovery sheet in the
+    /// person's hand stops working once the server has it, so the
+    /// confirmation is taken back before the request, and an answer that
+    /// was lost is not taken for a refusal: the server is asked which box
+    /// it has.
+    async fn replace_box(&self, body: &SetKeys) -> Replaced {
+        let error = match self
+            .call::<_, MyKeys>("POST", health_paths::KEYS, Some(body))
+            .await
+        {
+            Ok(_) => return Replaced::Yes,
+            Err(error) => error,
+        };
+        if !may_have_been_taken(&error) {
+            return Replaced::No(error);
+        }
+        match self.fetch_keys().await {
+            Ok(keys) if keys.mine.as_ref() == Some(&my_keys(body)) => Replaced::Yes,
+            Ok(_) => Replaced::No(error),
+            Err(_) => Replaced::Unknown(error),
+        }
     }
 
     /// A request whose answer has no body.
@@ -150,29 +194,105 @@ impl Core {
         }
     }
 
-    pub(crate) fn start_session(&self, identity: Identity) {
-        self.live().session = Some(Session::new(identity));
+    /// Takes `identity` as this phone's own and unlocks with it, in one
+    /// step: nothing can see the keys without the session or the other way
+    /// round. A phone that had another identity forgets the vaults of that
+    /// one: no grant opens them any more. Returns whether the phone
+    /// remembered vaults before.
+    fn begin_session(
+        &self,
+        identity: &Identity,
+        mine: Option<MyKeys>,
+        link: Option<Pins>,
+    ) -> Result<bool, CoreError> {
+        self.health_step(|live, stored| {
+            let remembered = !stored.pins.vaults.is_empty();
+            self.adopt_identity(stored, identity)?;
+            if let Some(other) = link {
+                stored.pins.absorb(other);
+            }
+            if let Some(mine) = mine {
+                let members = stored
+                    .keys
+                    .take()
+                    .map(|keys| keys.members)
+                    .unwrap_or_default();
+                stored.keys = Some(Keys {
+                    mine: Some(mine),
+                    members,
+                });
+            }
+            live.link = None;
+            live.session = Some(Session::new(identity.clone()));
+            Ok(remembered)
+        })
+    }
+
+    /// Makes `identity`'s key the phone's own. If it changes, the vaults the
+    /// phone kept belong to a key that is gone: they are forgotten with
+    /// their spaces, and the person's own vaults are not listed again.
+    fn adopt_identity(&self, stored: &mut Stored, identity: &Identity) -> Result<(), CoreError> {
+        let key = identity.public().to_text();
+        if !stored.pins.key.is_empty() && stored.pins.key != key {
+            for kept in std::mem::take(&mut stored.kept) {
+                self.local.forget_space(&kept.vault.id)?;
+            }
+            let own: Vec<String> = stored
+                .pins
+                .vaults
+                .iter()
+                .filter(|(_, memory)| memory.subject == stored.person)
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in own {
+                stored.pins.vaults.remove(&id);
+                stored.pins.gone.insert(id);
+            }
+        }
+        stored.pins.key = key;
+        Ok(())
     }
 
     /// The server's keys and vaults, read now.
     pub(crate) async fn fetch_keys(&self) -> Result<Keys, CoreError> {
         self.call("GET", health_paths::KEYS, None::<&()>).await
     }
+
+    /// Reads the listing again and makes the vaults the person lacks, after
+    /// keys were made. The keys are in place already: what fails here is
+    /// made good by the next refresh.
+    async fn make_first_vaults(
+        &self,
+        listing: &Listing<'_>,
+        person: &str,
+    ) -> Result<(), CoreError> {
+        self.fetch_health(listing).await?;
+        if !self.is_child()? {
+            self.vault_create(listing, person, &[]).await?;
+        }
+        Ok(())
+    }
+}
+
+fn my_keys(body: &SetKeys) -> MyKeys {
+    MyKeys {
+        public_key: body.public_key.clone(),
+        recovery_box: body.recovery_box.clone(),
+    }
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl Core {
-    /// Where this phone stands, from what it knows: no call is made.
+    /// Where this phone stands, from what it knows: no call is made, and
+    /// nothing is changed, so a step in progress is never disturbed.
     pub fn health_state(&self) -> Result<HealthState, CoreError> {
+        let mut live = self.live();
         let stored = self.stored()?;
         let identity = read_identity(self, &stored.person)?;
-        let mut live = self.live();
         let Some(mine) = stored.mine() else {
-            live.session = None;
             return Ok(HealthState::NotSetUp);
         };
         let Some(identity) = identity else {
-            live.session = None;
             if let Some(link) = &live.link {
                 let waited = link.started.elapsed().as_secs();
                 if waited < LINK_SECONDS {
@@ -187,7 +307,6 @@ impl Core {
         };
         live.link = None;
         if identity.public().to_text() != mine {
-            live.session = None;
             return Ok(HealthState::KeysReplaced);
         }
         if live.session.is_none() {
@@ -196,18 +315,18 @@ impl Core {
         drop(live);
         Ok(HealthState::Unlocked {
             recovery_confirmed: self.local.get::<bool>(KEY_CONFIRMED)?.unwrap_or(false),
+            readers_checked: !self.local.get::<bool>(KEY_CHECK_READERS)?.unwrap_or(false),
         })
     }
 
     /// Asks the server for the keys and vaults and keeps the answer. If
-    /// the phone is unlocked, it also keeps the key of every vault shared
-    /// with it by sealing it to itself, and makes the vaults the person
-    /// still lacks.
+    /// the phone is unlocked, it also makes up for what a restored server
+    /// lost and makes the vaults the person still lacks.
     pub async fn health_refresh(&self) -> Result<HealthState, CoreError> {
-        self.fetch_health().await?;
+        let listing = self.hold_listing().await;
+        self.fetch_health(&listing).await?;
         if matches!(self.health_state()?, HealthState::Unlocked { .. }) {
-            self.adopt_grants().await?;
-            self.make_missing_vaults().await?;
+            self.repair_and_make(&listing).await?;
         }
         self.health_state()
     }
@@ -215,8 +334,13 @@ impl Core {
     /// Makes the person's keys and vaults, once. Returns the recovery key,
     /// which is shown this one time. The person must write it down; then
     /// [`Core::health_recovery_confirmed`].
+    ///
+    /// Once the server has the keys, the recovery key is returned whatever
+    /// else fails: the vaults that are still lacking are made by the next
+    /// refresh.
     pub async fn health_set_up(&self) -> Result<String, CoreError> {
         let person = self.me()?;
+        let listing = self.hold_listing().await;
         if self.fetch_keys().await?.mine.is_some() {
             return Err(problem(HealthProblem::AlreadySetUp));
         }
@@ -233,12 +357,10 @@ impl Core {
         };
         let recovery = RecoveryKey::generate().map_err(crypto)?;
         let body = self.recovery_body(&recovery, &person, &identity, None)?;
-        match self
-            .call::<_, MyKeys>("POST", health_paths::KEYS, Some(&body))
-            .await
-        {
-            Ok(_) => {}
-            Err(CoreError::Server {
+        self.local.remove(KEY_CONFIRMED)?;
+        match self.replace_box(&body).await {
+            Replaced::Yes => {}
+            Replaced::No(CoreError::Server {
                 status: 409, code, ..
             }) if code == "keys_exist" => {
                 if made {
@@ -246,15 +368,10 @@ impl Core {
                 }
                 return Err(problem(HealthProblem::AlreadySetUp));
             }
-            Err(error) => return Err(error),
+            Replaced::No(error) | Replaced::Unknown(error) => return Err(error),
         }
-        self.local.remove(KEY_CONFIRMED)?;
-        self.start_session(identity.clone());
-        self.fetch_health().await?;
-        if !self.is_child()? {
-            self.vault_create(&identity, &person, &[]).await?;
-        }
-        self.unlocked(|_, _| Ok(()))?;
+        self.begin_session(&identity, Some(my_keys(&body)), None)?;
+        let _ = self.make_first_vaults(&listing, &person).await;
         Ok(shown(&recovery))
     }
 
@@ -263,27 +380,53 @@ impl Core {
         self.local.set(KEY_CONFIRMED, &true)
     }
 
+    /// The person has looked through who sees their entries.
+    pub fn health_readers_checked(&self) -> Result<(), CoreError> {
+        self.local.remove(KEY_CHECK_READERS)
+    }
+
     /// Makes a new recovery key and replaces the box on the server, from
     /// an unlocked phone. The old key stops working.
     pub async fn health_new_recovery_key(&self) -> Result<String, CoreError> {
+        let listing = self.hold_listing().await;
         let (identity, person) =
             self.unlocked(|session, stored| Ok((session.identity.clone(), stored.person.clone())))?;
         let recovery = RecoveryKey::generate().map_err(crypto)?;
         let body = self.recovery_body(&recovery, &person, &identity, None)?;
-        let _: MyKeys = self.call("POST", health_paths::KEYS, Some(&body)).await?;
+        let confirmed = self.local.get::<bool>(KEY_CONFIRMED)?;
         self.local.remove(KEY_CONFIRMED)?;
-        self.fetch_health().await?;
+        match self.replace_box(&body).await {
+            Replaced::Yes => {}
+            Replaced::No(error) => {
+                // The old box is still the server's: so is its sheet.
+                if let Some(confirmed) = confirmed {
+                    self.local.set(KEY_CONFIRMED, &confirmed)?;
+                }
+                return Err(error);
+            }
+            Replaced::Unknown(error) => return Err(error),
+        }
+        self.health_step(|_, stored| {
+            if let Some(keys) = stored.keys.as_mut() {
+                keys.mine = Some(my_keys(&body));
+            }
+            Ok(())
+        })?;
+        let _ = self.fetch_health(&listing).await;
         Ok(shown(&recovery))
     }
 
     /// Opens the identity from the recovery key and the box on the server,
     /// and keeps it on this phone, unlocked. A key that does not open it is
-    /// refused (`WrongRecoveryKey`).
+    /// refused (`WrongRecoveryKey`). A phone that knew nothing of the
+    /// person's vaults has only the server's word for who sees them: it asks
+    /// the person to look (`readers_checked`).
     pub async fn health_recover(&self, recovery_key: String) -> Result<HealthState, CoreError> {
         let person = self.me()?;
         let recovery = RecoveryKey::parse(&recovery_key)
             .map_err(|_| problem(HealthProblem::WrongRecoveryKey))?;
         drop(Zeroizing::new(recovery_key));
+        let listing = self.hold_listing().await;
         let mine = self
             .fetch_keys()
             .await?
@@ -297,19 +440,21 @@ impl Core {
                 other => crypto(other),
             })?;
         store_identity(self, &person, &identity)?;
-        self.live().link = None;
-        self.start_session(identity);
-        self.fetch_health().await?;
-        self.unlocked(|_, _| Ok(()))?;
+        let remembered = self.begin_session(&identity, Some(mine), None)?;
+        if !remembered {
+            self.local.set(KEY_CHECK_READERS, &true)?;
+        }
+        self.fetch_health(&listing).await?;
         self.health_state()
     }
 
     /// Makes a new identity when the old one and the recovery key are both
-    /// lost. The server deletes the person's own vaults and grants; everybody
-    /// who shared with them sees a changed key. Returns the new recovery
-    /// key.
+    /// lost. The server takes the person's grants away and deletes every
+    /// vault left without a keeper who holds its key; everybody who shared
+    /// with them sees a changed key. Returns the new recovery key.
     pub async fn health_start_over(&self) -> Result<String, CoreError> {
         let person = self.me()?;
+        let listing = self.hold_listing().await;
         let current = self
             .fetch_keys()
             .await?
@@ -320,33 +465,35 @@ impl Core {
         let recovery = RecoveryKey::generate().map_err(crypto)?;
         let body = self.recovery_body(&recovery, &person, &identity, Some(current))?;
         let before = self.secrets.get(SECRET_IDENTITY.to_owned())?;
+        let confirmed = self.local.get::<bool>(KEY_CONFIRMED)?;
         store_identity(self, &person, &identity)?;
-        if let Err(error) = self
-            .call::<_, MyKeys>("POST", health_paths::KEYS, Some(&body))
-            .await
-        {
-            // The server still has the old key: so does the phone.
-            match before {
-                Some(text) => self.secrets.set(SECRET_IDENTITY.to_owned(), text)?,
-                None => self.secrets.remove(SECRET_IDENTITY.to_owned())?,
-            }
-            return Err(error);
-        }
-        // The person's own vaults are gone, and so are edits not yet sent.
-        for vault in self.stored()?.vaults {
-            if vault.person_id == person {
-                self.local.forget_space(&vault.id)?;
-            }
-        }
         self.local.remove(KEY_CONFIRMED)?;
-        self.live().link = None;
-        self.start_session(identity.clone());
-        self.fetch_health().await?;
-        if !self.is_child()? {
-            self.vault_create(&identity, &person, &[]).await?;
+        match self.replace_box(&body).await {
+            Replaced::Yes => {}
+            Replaced::No(error) => {
+                // The server still has the old key: so does the phone.
+                self.restore_identity(before)?;
+                if let Some(confirmed) = confirmed {
+                    self.local.set(KEY_CONFIRMED, &confirmed)?;
+                }
+                return Err(error);
+            }
+            Replaced::Unknown(error) => {
+                self.restore_identity(before)?;
+                return Err(error);
+            }
         }
-        self.unlocked(|_, _| Ok(()))?;
+        self.begin_session(&identity, Some(my_keys(&body)), None)?;
+        let _ = self.make_first_vaults(&listing, &person).await;
         Ok(shown(&recovery))
+    }
+
+    fn restore_identity(&self, before: Option<String>) -> Result<(), CoreError> {
+        match before {
+            Some(text) => self.secrets.set(SECRET_IDENTITY.to_owned(), text)?,
+            None => self.secrets.remove(SECRET_IDENTITY.to_owned())?,
+        }
+        Ok(())
     }
 
     /// Opens the vaults on this phone. The platform asks for a fingerprint
@@ -361,8 +508,15 @@ impl Core {
         let Some(identity) = read_identity(self, &person)? else {
             return self.health_state();
         };
-        self.start_session(identity);
+        {
+            // Another step may have unlocked meanwhile: that session stays.
+            let mut live = self.live();
+            if live.session.is_none() {
+                live.session = Some(Session::new(identity));
+            }
+        }
         self.unlocked(|_, _| Ok(()))?;
+        self.reseal_waiting()?;
         self.health_state()
     }
 
@@ -405,6 +559,7 @@ impl Core {
             self.live().link = None;
             return Err(problem(HealthProblem::LinkExpired));
         }
+        let listing = self.hold_listing().await;
         let path = format!("{}/{id}", health_paths::LINKS);
         let left: KeyLink = match self.call("GET", &path, None::<&()>).await {
             Ok(left) => left,
@@ -443,19 +598,17 @@ impl Core {
             return Err(problem(HealthProblem::KeyMismatch));
         }
         store_identity(self, &person, &identity)?;
-        let mut pins = self.stored()?.pins;
-        pins.absorb(Pins {
+        let handed = Pins {
             person: person.clone(),
+            key: String::new(),
             pins: payload.pins,
-            epochs: payload.epochs,
-        });
-        self.save_pins(&pins)?;
+            vaults: payload.vaults,
+            gone: payload.gone,
+        };
+        self.begin_session(&identity, Some(mine), Some(handed))?;
         // Done with the link: the old phone's copy is of no use any more.
         let _ = self.call_empty("DELETE", &path).await;
-        self.live().link = None;
-        self.start_session(identity);
-        self.fetch_health().await?;
-        self.unlocked(|_, _| Ok(()))?;
+        self.fetch_health(&listing).await?;
         self.health_state()
     }
 
@@ -466,7 +619,8 @@ impl Core {
 
     /// The old phone, unlocked, has scanned the new phone's code and the
     /// person has confirmed that it is their own: hands over the identity,
-    /// sealed to the one-time key in the code.
+    /// sealed to the one-time key in the code, with what the phone
+    /// remembers.
     pub async fn health_approve_link(&self, scanned: String) -> Result<(), CoreError> {
         let target = LinkTarget::parse(scanned.trim()).map_err(|_| CoreError::Invalid {
             reason: "this is not the code of a new phone".to_owned(),
@@ -476,7 +630,8 @@ impl Core {
                 v: 1,
                 secret: URL_SAFE_NO_PAD.encode(session.identity.secret()),
                 pins: stored.pins.pins.clone(),
-                epochs: stored.pins.epochs.clone(),
+                vaults: stored.pins.vaults.clone(),
+                gone: stored.pins.gone.clone(),
             };
             let json =
                 Zeroizing::new(
@@ -511,43 +666,44 @@ impl Core {
         let (person, key) = read_verify_text(scanned.trim()).map_err(|_| CoreError::Invalid {
             reason: "this is not a verification code".to_owned(),
         })?;
-        let mut stored = self.stored()?;
-        if person == stored.person {
-            return Err(CoreError::Invalid {
-                reason: "this is the code of this person's own phone".to_owned(),
-            });
-        }
-        let server = stored
-            .server_key(&person)
-            .ok_or_else(|| problem(HealthProblem::NoKeys))?
-            .to_owned();
-        if server != key.to_text() {
-            return Err(problem(HealthProblem::KeyMismatch));
-        }
-        stored.pins.pin(&person, &server, true);
-        self.save_pins(&stored.pins)?;
-        self.reopen_grants();
-        Ok(person)
+        self.health_step(|_, stored| {
+            if person == stored.person {
+                return Err(CoreError::Invalid {
+                    reason: "this is the code of this person's own phone".to_owned(),
+                });
+            }
+            let server = stored
+                .server_key(&person)
+                .ok_or_else(|| problem(HealthProblem::NoKeys))?
+                .to_owned();
+            if server != key.to_text() {
+                return Err(problem(HealthProblem::KeyMismatch));
+            }
+            self.believe(stored, &person, &server, true)?;
+            Ok(person.clone())
+        })
     }
 
     /// Takes the key the server shows for somebody as the one to believe,
-    /// not verified. Sharing with them works again.
-    pub fn health_accept_key(&self, person: String) -> Result<(), CoreError> {
-        let mut stored = self.stored()?;
-        let server = stored
-            .server_key(&person)
-            .ok_or_else(|| problem(HealthProblem::NoKeys))?
-            .to_owned();
-        stored.pins.pin(&person, &server, false);
-        self.save_pins(&stored.pins)?;
-        self.reopen_grants();
-        Ok(())
+    /// not verified, if it is the one the person was shown. Sharing with
+    /// them works again.
+    pub fn health_accept_key(&self, person: String, key: String) -> Result<(), CoreError> {
+        self.health_step(|_, stored| {
+            let server = stored
+                .server_key(&person)
+                .ok_or_else(|| problem(HealthProblem::NoKeys))?
+                .to_owned();
+            if server != key {
+                return Err(problem(HealthProblem::KeyChanged));
+            }
+            self.believe(stored, &person, &server, false)
+        })
     }
 
     /// The people of the person's households and how far their keys are
     /// believed.
     pub fn health_members(&self) -> Result<Vec<HealthMember>, CoreError> {
-        let stored = self.stored()?;
+        let stored = self.peek()?;
         let mut seen = std::collections::HashSet::new();
         let mut members = Vec::new();
         for household in self.households()? {
@@ -557,6 +713,7 @@ impl Core {
                 }
                 members.push(HealthMember {
                     trust: stored.trust(&member.person_id),
+                    key: stored.server_key(&member.person_id).map(str::to_owned),
                     person_id: member.person_id,
                     name: member.name,
                 });
@@ -567,11 +724,26 @@ impl Core {
 }
 
 impl Core {
-    /// Grants are opened again against the remembered keys: a key that was
-    /// accepted or verified may open what it did not before.
-    fn reopen_grants(&self) {
-        if let Some(session) = self.live().session.as_mut() {
-            session.reset();
+    /// Believes `key` for `person`. A person whose key changed no longer
+    /// has their old key vouch for vaults they alone kept, and what was
+    /// refused for want of a key is judged again.
+    fn believe(
+        &self,
+        stored: &mut Stored,
+        person: &str,
+        key: &str,
+        verified: bool,
+    ) -> Result<(), CoreError> {
+        let changed = stored
+            .pins
+            .pins
+            .get(person)
+            .is_some_and(|pin| pin.key != key);
+        stored.pins.pin(person, key, verified);
+        if changed {
+            trust::forget_old_key(&mut stored.pins, person, key);
         }
+        let effects = trust::rejudge(stored);
+        self.apply(effects)
     }
 }

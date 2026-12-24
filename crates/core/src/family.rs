@@ -30,6 +30,10 @@ pub(crate) struct Batch {
     ops: usize,
     /// And, once there is more than one, at most about this many bytes.
     bytes: usize,
+    /// A vault's: what the server refuses for good stays in the outbox (the
+    /// edits are ciphertext that cannot be made again), and a full vault is
+    /// helped by sending its deletions first.
+    sealed: bool,
 }
 
 /// As many operations as the server takes in one request.
@@ -40,11 +44,18 @@ const BATCH: usize = 500;
 const PLAIN: Batch = Batch {
     ops: BATCH,
     bytes: usize::MAX,
+    sealed: false,
 };
 pub(crate) const SEALED: Batch = Batch {
     ops: 40,
     bytes: 1_000_000,
+    sealed: true,
 };
+
+/// The server's word for a vault that cannot take more.
+fn is_full(error: &CoreError) -> bool {
+    matches!(error, CoreError::Server { status: 507, .. })
+}
 
 /// What a member of a household may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -281,7 +292,8 @@ impl Core {
             .map(|space| space.id.as_str())
             .collect();
         for space in before.iter().flat_map(|household| &household.spaces) {
-            if !still.contains(space.id.as_str()) {
+            // A vault's space is not a household's, whatever a server says.
+            if !still.contains(space.id.as_str()) && !self.local.is_vault(&space.id) {
                 self.local.forget_space(&space.id)?;
             }
         }
@@ -575,6 +587,10 @@ impl Core {
         };
         for household in self.refresh_households().await? {
             for space in std::iter::once(household.shared_space).chain(household.personal_space) {
+                // Records of a vault are sealed: only `sync_vaults` takes them.
+                if self.local.is_vault(&space) {
+                    continue;
+                }
                 // The photos first: nobody may see a record before its photo.
                 self.upload_photos(&space, &mut summary).await?;
                 self.sync_space(&space, &mut summary, PLAIN).await?;
@@ -593,10 +609,13 @@ impl Core {
         batch: Batch,
     ) -> Result<(), CoreError> {
         self.local.mend_clock(now_millis())?;
-        // Whether the server has been asked for its time already.
-        let mut asked = false;
+        // Whether the server has been asked for its time already, and
+        // whether a full vault has been helped by its deletions.
+        let (mut asked, mut freed) = (false, false);
+        // Rows up to here are settled: sent, or refused and left waiting.
+        let mut after = 0;
         loop {
-            let (mut rows, mut last) = self.local.outbox(space, batch.ops)?;
+            let (mut rows, mut last) = self.local.outbox_after(space, after, batch.ops)?;
             // An edit from the future waits, and what was made after it too.
             let latest = self.local.latest_millis(now_millis())?;
             let early = rows.iter().position(|(_, op)| op.stamp.millis > latest);
@@ -634,13 +653,27 @@ impl Core {
                     // The answer repeats this phone's own operations; merging
                     // them again changes nothing, so only what others did is
                     // counted.
-                    summary.received += self.local.receive(
-                        space,
-                        &answer.changes,
-                        answer.cursor,
-                        last,
-                        now_millis(),
-                    )?;
+                    if batch.sealed {
+                        // Rows that were refused earlier stay in the outbox:
+                        // only what was sent leaves it.
+                        let numbers: Vec<i64> = rows.iter().map(|(n, _)| *n).collect();
+                        summary.received += self.local.receive_rows(
+                            space,
+                            &answer.changes,
+                            answer.cursor,
+                            &numbers,
+                            now_millis(),
+                        )?;
+                    } else {
+                        summary.received += self.local.receive(
+                            space,
+                            &answer.changes,
+                            answer.cursor,
+                            last,
+                            now_millis(),
+                        )?;
+                    }
+                    after = last.max(after);
                     summary.sent += sent;
                     if !answer.more && !more_waits {
                         return Ok(());
@@ -652,13 +685,27 @@ impl Core {
                 Err(CoreError::Server { status, code, .. })
                     if refuses_for_good(status, &code) && !rows.is_empty() =>
                 {
-                    match self.sort_out(space, rows, summary).await {
+                    match self.sort_out(space, rows, summary, batch.sealed).await {
                         Err(error) if is_ahead(&error) && !asked => {
                             asked = true;
                             self.ask_time(space).await?;
                         }
                         other => other?,
                     }
+                    after = last.max(after);
+                }
+                // A full vault cannot take more, but it can be emptied and
+                // it can be read: deletions go first, and what others did is
+                // taken in all the same.
+                Err(error) if is_full(&error) && batch.sealed => {
+                    if !freed {
+                        freed = true;
+                        if self.send_deletions(space, batch, summary).await? {
+                            continue;
+                        }
+                    }
+                    self.take_in_only(space, summary).await?;
+                    return Err(error);
                 }
                 Err(error) if is_ahead(&error) && !asked => {
                     asked = true;
@@ -684,6 +731,67 @@ impl Core {
         self.local.mend_clock(now_millis())
     }
 
+    /// Sends the deletions that wait in a vault's outbox, and nothing else.
+    /// Whether there were any.
+    async fn send_deletions(
+        &self,
+        space: &str,
+        batch: Batch,
+        summary: &mut SyncSummary,
+    ) -> Result<bool, CoreError> {
+        let (rows, _) = self.local.outbox(space, usize::MAX >> 1)?;
+        let deletions: Vec<(i64, Op)> = rows
+            .into_iter()
+            .filter(|(_, op)| matches!(op.change, Change::Delete))
+            .collect();
+        for chunk in deletions.chunks(batch.ops) {
+            let request = SyncRequest {
+                space: space.to_owned(),
+                cursor: self.local.cursor(space)?,
+                ops: chunk.iter().map(|(_, op)| op.clone()).collect(),
+            };
+            let answer: SyncResponse = self
+                .call("POST", family_paths::SYNC, Some(&request))
+                .await?;
+            self.local.learn_time(answer.now_ms, now_millis())?;
+            let numbers: Vec<i64> = chunk.iter().map(|(n, _)| *n).collect();
+            summary.received += self.local.receive_rows(
+                space,
+                &answer.changes,
+                answer.cursor,
+                &numbers,
+                now_millis(),
+            )?;
+            summary.sent += chunk.len() as u32;
+        }
+        Ok(!deletions.is_empty())
+    }
+
+    /// Takes in what others did in a space, without sending anything.
+    async fn take_in_only(&self, space: &str, summary: &mut SyncSummary) -> Result<(), CoreError> {
+        loop {
+            let request = SyncRequest {
+                space: space.to_owned(),
+                cursor: self.local.cursor(space)?,
+                ops: Vec::new(),
+            };
+            let answer: SyncResponse = self
+                .call("POST", family_paths::SYNC, Some(&request))
+                .await?;
+            self.local.learn_time(answer.now_ms, now_millis())?;
+            summary.received += self.local.receive_rows(
+                space,
+                &answer.changes,
+                answer.cursor,
+                &[],
+                now_millis(),
+            )?;
+            if !answer.more {
+                return Ok(());
+            }
+        }
+    }
+
     /// Sends a refused batch in halves until each operation is known to be
     /// taken or refused alone. What is refused is dropped from the outbox
     /// and from the records, which are rebuilt from the server's answer and
@@ -693,6 +801,7 @@ impl Core {
         space: &str,
         mut rows: Vec<(i64, Op)>,
         summary: &mut SyncSummary,
+        sealed: bool,
     ) -> Result<(), CoreError> {
         let mut refused = Vec::new();
         // Chunks still to try, the next one last.
@@ -739,6 +848,12 @@ impl Core {
             }
         }
         if refused.is_empty() {
+            return Ok(());
+        }
+        if sealed {
+            // What is sealed cannot be made again from the server's side.
+            // The edits wait; the next sync tries them once more.
+            summary.rejected += refused.len() as u32;
             return Ok(());
         }
         // Read the space from its start: what the server holds is the truth

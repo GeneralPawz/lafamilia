@@ -331,6 +331,9 @@ pub struct Core {
     tokens: async_lock::Mutex<Tokens>,
     /// Held while a sync runs: one at a time.
     syncing: async_lock::Mutex<()>,
+    /// Held while the health listing is fetched or a change of a vault's
+    /// members is made, until its result is stored (see `health`).
+    listing: async_lock::Mutex<()>,
     /// The photos being downloaded, so that each is downloaded once.
     downloads: photos::Downloads,
     /// The health records' session while the phone is unlocked, and the
@@ -417,6 +420,7 @@ impl Core {
             secrets,
             tokens: async_lock::Mutex::new(Tokens::default()),
             syncing: async_lock::Mutex::new(()),
+            listing: async_lock::Mutex::new(()),
             downloads: photos::Downloads::default(),
             health: std::sync::Mutex::default(),
         }))

@@ -26,7 +26,6 @@ use crate::{Core, CoreError};
 const CYCLE_DAY: &str = "cycle_day";
 const SETTINGS: &str = "cycle_settings";
 const FORECAST: &str = "cycle_forecast";
-const READER: &str = "reader";
 
 const SYMPTOMS: [&str; 12] = [
     "cramps",
@@ -357,10 +356,10 @@ impl Core {
             }) => return Ok(()),
             Err(other) => return Err(other),
         };
-        let held = self.vault_records(&vault)?.records;
-        if of_kind(&held, READER).next().is_none() {
+        if !self.vault_has_readers(&vault.id)? {
             return Ok(());
         }
+        let held = self.vault_records(&vault)?.records;
         let (_, entries) = self.cycle_records(person)?;
         // A day or so ahead of UTC covers every zone.
         let until = day_at(i64::try_from(now_millis()).unwrap_or(0) + MS_PER_DAY, "UTC")

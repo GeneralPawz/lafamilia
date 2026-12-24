@@ -2,20 +2,29 @@
 //! and 5, and ADR 8).
 //!
 //! The server holds only what is sealed: a person's public key, a box that
-//! their recovery key opens, the grants that hand a vault's key to somebody,
-//! and the records of a vault, one ciphertext per device. This module keeps
-//! the secret that opens them, the keys of other people it has seen, and the
-//! open vaults while the phone is unlocked.
+//! their recovery key opens, the signed rosters and grants that say who
+//! holds a vault's key, and the records of a vault, one ciphertext per
+//! device. This module keeps the secret that opens them, what this phone
+//! remembers of other people and of each vault, and the open vaults while
+//! the phone is unlocked.
 //!
-//! - `mod.rs`: what the app sees, the state, who is trusted, the session.
+//! - `mod.rs`: what the app sees, the state, the session, the locks.
+//! - `trust.rs`: whose roster chain a phone believes (pure functions).
 //! - `keys.rs`: the person's identity: set-up, recovery, a new phone.
-//! - `vault.rs`: sealed records, sharing and rotation, and the sync of
-//!   vaults.
+//! - `vault.rs`: sealed records, changing who may open a vault, and the
+//!   sync of vaults.
 //!
 //! Nothing a vault holds, no key and no recovery text is ever part of a
 //! `Debug` output, a log line or an error. A slot that does not open is
-//! counted, never dropped silently, and nothing is ever written under a key
-//! epoch lower than the highest one seen.
+//! counted, never dropped silently. A listing that is behind what the phone
+//! has seen never replaces it.
+//!
+//! Locks, always taken in this order: `syncing`, `listing`, `live`, the
+//! database. `listing` is held from asking the server for a listing, or
+//! from building a change, until the result is stored, so that a late
+//! answer cannot look like a step back. `live` is held by
+//! [`Core::health_step`] alone, the one place that reads, changes and writes
+//! keys, pins and the kept vaults; nothing under it awaits.
 
 mod cycle;
 mod fields;
@@ -23,14 +32,17 @@ mod fitness;
 mod illness;
 mod keys;
 mod prefs;
+mod trust;
 mod vault;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::MutexGuard;
 use std::time::Instant;
 
-use lafamilia_api::{Keys, Vault, Vaults};
-use lafamilia_crypto::{CryptoError, Identity, LinkOffer, PublicKey, VaultKey};
+use lafamilia_api::{Keys, Vault};
+use lafamilia_crypto::{
+    CryptoError, GrantPlace, Identity, LinkOffer, VaultKey, key_check, open_grant, open_previous,
+};
 use lafamilia_sync::Record;
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +71,9 @@ pub(crate) const KEY_VAULTS: &str = "health_vaults";
 pub(crate) const KEY_PINS: &str = "health_pins";
 pub(crate) const KEY_PREFS: &str = "health_prefs";
 pub(crate) const KEY_CONFIRMED: &str = "health_recovery_confirmed";
+/// Set after recovering on a phone that remembered no vaults: the person is
+/// asked to look through who sees what.
+pub(crate) const KEY_CHECK_READERS: &str = "health_check_readers";
 pub(crate) const SECRET_IDENTITY: &str = "health_identity";
 
 /// Where this phone stands with the person's keys.
@@ -79,6 +94,10 @@ pub enum HealthState {
     Locked,
     Unlocked {
         recovery_confirmed: bool,
+        /// False after recovering on a phone that knew nothing of the
+        /// person's vaults: the server's word was all it had, so the person
+        /// should look through who sees their entries.
+        readers_checked: bool,
     },
 }
 
@@ -132,7 +151,7 @@ pub enum KeyTrust {
     Changed,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum HealthProblem {
     /// The phone is locked.
@@ -155,8 +174,13 @@ pub enum HealthProblem {
     NotAllowed,
     /// Sealed data that does not open.
     Unreadable,
-    /// The server shows a vault at an older key epoch than it did before.
+    /// The server shows a vault at an older state than this phone has seen.
     WentBack,
+    /// The server no longer lists a vault this person keeps. The phone
+    /// still has it.
+    Missing,
+    /// The server shows a vault that nobody this phone trusts has signed.
+    Untrusted,
 }
 
 impl std::fmt::Display for HealthProblem {
@@ -172,7 +196,9 @@ impl std::fmt::Display for HealthProblem {
             Self::LinkExpired => "the code has expired",
             Self::NotAllowed => "this is not allowed",
             Self::Unreadable => "sealed data does not open",
-            Self::WentBack => "the server went back to an older key",
+            Self::WentBack => "the server went back to an older state",
+            Self::Missing => "the server does not list this vault any more",
+            Self::Untrusted => "nobody this phone trusts has signed this",
         })
     }
 }
@@ -205,6 +231,8 @@ pub struct HealthMember {
     pub person_id: String,
     pub name: String,
     pub trust: KeyTrust,
+    /// The key the server shows for them: what `health_accept_key` takes.
+    pub key: Option<String>,
 }
 
 /// Somebody a vault is shared with.
@@ -214,9 +242,11 @@ pub struct VaultReader {
     pub person_id: String,
     pub name: String,
     pub trust: KeyTrust,
-    /// The vault says they were given the key, but the key they hold now is
-    /// not the one that was meant: share again.
+    /// The roster lists them, but they hold no key of this epoch, or the
+    /// key they hold now is not the one that was meant: share again.
     pub needs_reshare: bool,
+    /// They look after the vault: they may change who opens it.
+    pub manages: bool,
 }
 
 /// A vault of a person, as far as this phone can tell.
@@ -229,30 +259,47 @@ pub struct HealthVault {
     /// `None` while no grant to this phone opens: the area is inside it.
     pub area: Option<HealthArea>,
     pub can_write: bool,
-    /// The union of whom the server lists as holders (to managers only) and
-    /// whom the vault's own `reader` records name, without oneself.
+    /// The members of the newest roster this phone accepted, without
+    /// oneself, and whether they keep the vault.
     pub readers: Vec<VaultReader>,
     pub problem: Option<HealthProblem>,
     /// Entries of the vault that do not open here. They are skipped.
     pub unreadable: u32,
 }
 
-/// The keys of other people this phone remembers, and the highest key epoch
-/// it has seen of each vault.
+/// What this phone remembers: whose it is, its own public key, the keys of
+/// other people, how far it has seen each vault, and which vaults were
+/// erased.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pins {
     /// Whose phone this is.
     pub person: String,
+    /// This person's own public key as text; empty until known.
+    #[serde(default)]
+    pub key: String,
     #[serde(default)]
     pub pins: BTreeMap<String, Pin>,
     #[serde(default)]
-    pub epochs: BTreeMap<String, u32>,
+    pub vaults: BTreeMap<String, VaultMemory>,
+    /// Vaults this person erased: a listing of them is not taken again.
+    #[serde(default)]
+    pub gone: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pin {
     pub key: String,
     pub verified: bool,
+}
+
+/// How far this phone has seen one vault: the length of the chain, the
+/// digest of its last roster, and who kept it then, with their keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct VaultMemory {
+    pub subject: String,
+    pub epoch: u32,
+    pub digest: String,
+    pub keepers: BTreeMap<String, String>,
 }
 
 impl Pins {
@@ -281,14 +328,26 @@ impl Pins {
         );
     }
 
-    /// Takes in what a phone that already has the keys remembered.
+    /// Takes in what a phone that already has the keys remembered: its pins
+    /// win unless ours is verified, the higher epoch of a vault wins, and
+    /// what was erased is erased.
     pub(crate) fn absorb(&mut self, other: Pins) {
         for (person, pin) in other.pins {
-            self.pins.entry(person).or_insert(pin);
+            if !self.pins.get(&person).is_some_and(|ours| ours.verified) {
+                self.pins.insert(person, pin);
+            }
         }
-        for (vault, epoch) in other.epochs {
-            let held = self.epochs.entry(vault).or_insert(0);
-            *held = (*held).max(epoch);
+        for (vault, memory) in other.vaults {
+            match self.vaults.get(&vault) {
+                Some(ours) if ours.epoch >= memory.epoch => {}
+                _ => {
+                    self.vaults.insert(vault, memory);
+                }
+            }
+        }
+        self.gone.extend(other.gone);
+        for vault in &self.gone {
+            self.vaults.remove(vault);
         }
     }
 }
@@ -301,12 +360,41 @@ pub(crate) fn server_key<'a>(keys: &'a Keys, person: &str) -> Option<&'a str> {
         .map(|member| member.public_key.as_str())
 }
 
+/// A vault as this phone holds it: the last listing it accepted, and what
+/// is wrong with the server's present one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Kept {
+    pub vault: Vault,
+    /// Whether the chain was accepted. An entry that was not is never
+    /// opened.
+    pub trusted: bool,
+    pub problem: Option<HealthProblem>,
+    /// The server shows a true prefix of this vault, this many rosters.
+    #[serde(default)]
+    pub behind: Option<u32>,
+    /// Already repaired from there.
+    #[serde(default)]
+    pub tried: Option<u32>,
+}
+
+impl Kept {
+    pub(crate) fn accepted(vault: Vault) -> Self {
+        Self {
+            vault,
+            trusted: true,
+            problem: None,
+            behind: None,
+            tried: None,
+        }
+    }
+}
+
 /// What the phone has stored of the server's answers and of whom it
 /// trusts, read at the start of a step.
 pub(crate) struct Stored {
     pub person: String,
     pub keys: Option<Keys>,
-    pub vaults: Vec<Vault>,
+    pub kept: Vec<Kept>,
     pub pins: Pins,
 }
 
@@ -328,22 +416,28 @@ impl Stored {
         self.pins.trust(person, self.server_key(person))
     }
 
-    pub(crate) fn listed(&self, vault: &str) -> Option<&Vault> {
-        self.vaults.iter().find(|listed| listed.id == vault)
+    pub(crate) fn entry(&self, vault: &str) -> Option<&Kept> {
+        self.kept.iter().find(|kept| kept.vault.id == vault)
     }
 }
 
 /// What a vault gave this phone: its area, and the keys of the epochs it
-/// could reach, the current one and those below it that the chain of
-/// previous boxes opened.
+/// could reach, the newest one and those below it that the chain of
+/// previous boxes opened and the rosters vouch for.
 pub(crate) struct Opened {
     pub area: HealthArea,
     pub keys: BTreeMap<u32, VaultKey>,
+    /// The newest epoch of the entry.
+    pub epoch: u32,
+    /// The roster lists this person with their key as keeper who holds the
+    /// key. For their own vault it also needs a roster signed by them.
+    pub can_write: bool,
 }
 
 struct Loaded {
-    /// The listing this was made from; another listing is opened again.
+    /// What this was made from; another entry is opened again.
     from: Vault,
+    trusted: bool,
     open: Result<Opened, HealthProblem>,
 }
 
@@ -371,114 +465,105 @@ impl Session {
         }
     }
 
-    /// Opens the grants of the listing that were not opened before.
-    pub(crate) fn load(&mut self, stored: &mut Stored) {
-        let Stored {
-            vaults,
-            keys,
-            pins,
-            person,
-            ..
-        } = stored;
+    /// Opens the grants of the kept vaults that were not opened before.
+    pub(crate) fn load(&mut self, stored: &Stored) {
         self.loaded
-            .retain(|id, _| vaults.iter().any(|vault| vault.id == *id));
-        for vault in vaults.iter() {
-            if self.loaded.get(&vault.id).is_some_and(|l| l.from == *vault) {
+            .retain(|id, _| stored.kept.iter().any(|kept| kept.vault.id == *id));
+        for kept in &stored.kept {
+            let held = self.loaded.get(&kept.vault.id);
+            if held.is_some_and(|l| l.from == kept.vault && l.trusted == kept.trusted) {
                 continue;
             }
-            self.cache.retain(|(id, _), _| *id != vault.id);
-            let open = self.open_vault(vault, keys.as_ref(), pins, person);
+            self.cache.retain(|(id, _), _| *id != kept.vault.id);
+            let open = if kept.trusted {
+                self.open_vault(&kept.vault, &stored.person)
+            } else {
+                Err(kept.problem.unwrap_or(HealthProblem::Untrusted))
+            };
             self.loaded.insert(
-                vault.id.clone(),
+                kept.vault.id.clone(),
                 Loaded {
-                    from: vault.clone(),
+                    from: kept.vault.clone(),
+                    trusted: kept.trusted,
                     open,
                 },
             );
         }
     }
 
-    fn open_vault(
-        &self,
-        vault: &Vault,
-        keys: Option<&Keys>,
-        pins: &mut Pins,
-        me: &str,
-    ) -> Result<Opened, HealthProblem> {
+    /// Opens an accepted entry. The key must match what the roster says
+    /// about it, whoever sealed it.
+    fn open_vault(&self, vault: &Vault, me: &str) -> Result<Opened, HealthProblem> {
         use base64::Engine;
         use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-        use lafamilia_crypto::{GrantPlace, open_grant, open_previous};
 
-        let grant = vault.grant.as_ref().ok_or(HealthProblem::NotAllowed)?;
-        if vault.epoch == 0 {
-            return Err(HealthProblem::Unreadable);
-        }
-        // A grant sealed to another key of mine is for a key that is gone.
-        if grant.recipient_key != self.identity.public().to_text() {
+        let chain = trust::read(vault)?;
+        let epoch = chain.rosters.len() as u32;
+        let last = chain.rosters.last().ok_or(HealthProblem::Unreadable)?;
+        let mine = last.member(me).ok_or(HealthProblem::NotAllowed)?;
+        let my_key = self.identity.public().to_text();
+        // A roster that names another key of mine is for a key that is gone.
+        if mine.key != my_key {
             return Err(HealthProblem::KeyChanged);
         }
-        let sender = if grant.sender_id == me {
-            *self.identity.public()
-        } else {
-            let text = match pins.pins.get(&grant.sender_id) {
-                Some(pin) => pin.key.clone(),
-                // First sight of this person's key: remember it.
-                None => {
-                    let seen = keys
-                        .and_then(|keys| server_key(keys, &grant.sender_id))
-                        .ok_or(HealthProblem::NoKeys)?
-                        .to_owned();
-                    pins.pin(&grant.sender_id, &seen, false);
-                    seen
-                }
-            };
-            PublicKey::from_text(&text).map_err(|_| HealthProblem::Unreadable)?
-        };
+        let grant = vault
+            .grant
+            .as_ref()
+            .filter(|_| mine.given)
+            .ok_or(HealthProblem::NotAllowed)?;
         let sealed = URL_SAFE_NO_PAD
-            .decode(&grant.sealed)
+            .decode(grant)
             .map_err(|_| HealthProblem::Unreadable)?;
         let place = GrantPlace {
             vault: &vault.id,
-            epoch: vault.epoch,
-            subject: &vault.person_id,
-            sender: &grant.sender_id,
+            epoch,
             recipient: me,
         };
-        let (code, key) = open_grant(&sealed, &place, &self.identity, &sender).map_err(|_| {
-            // A sender who started over has a key that the one remembered
-            // does not open.
-            let server = keys.and_then(|keys| server_key(keys, &grant.sender_id));
-            if grant.sender_id != me && pins.trust(&grant.sender_id, server) == KeyTrust::Changed {
-                HealthProblem::KeyChanged
-            } else {
-                HealthProblem::Unreadable
-            }
-        })?;
+        let (code, key) =
+            open_grant(&sealed, &place, &self.identity).map_err(|_| HealthProblem::Unreadable)?;
+        let matches = |key: &VaultKey, epoch: u32, roster: &lafamilia_crypto::Roster| {
+            key_check(key, code, &vault.id, epoch).is_ok_and(|check| check == roster.key_check)
+        };
+        if !matches(&key, epoch, last) {
+            return Err(HealthProblem::Unreadable);
+        }
         let area = HealthArea::from_code(code).ok_or(HealthProblem::Unreadable)?;
-        let mut opened = BTreeMap::new();
-        let mut epoch = vault.epoch;
+        let mut keys = BTreeMap::new();
+        let mut at = epoch;
         let mut current = key;
         loop {
-            opened.insert(epoch, current.clone());
-            if epoch <= 1 {
+            keys.insert(at, current.clone());
+            if at <= 1 {
                 break;
             }
-            // The box of epoch N holds the key of N - 1. A box that is
-            // missing or does not open ends the chain: older entries stay
+            // The box of epoch N holds the key of N - 1, which the roster
+            // of N - 1 must vouch for. A box that is missing, does not
+            // open or holds another key ends the chain: older entries stay
             // unreadable, and are counted when read.
-            let Some(boxed) = vault.previous.iter().find(|p| p.epoch == epoch) else {
+            let Some(boxed) = vault.epochs[at as usize - 1].previous.as_ref() else {
                 break;
             };
-            let Ok(bytes) = URL_SAFE_NO_PAD.decode(&boxed.sealed) else {
+            let Ok(bytes) = URL_SAFE_NO_PAD.decode(boxed) else {
                 break;
             };
-            let Ok(older) = open_previous(&current, &vault.id, epoch, &bytes) else {
+            let Ok(older) = open_previous(&current, &vault.id, at, &bytes) else {
                 break;
             };
-            epoch -= 1;
+            if !matches(&older, at - 1, &chain.rosters[at as usize - 2]) {
+                break;
+            }
+            at -= 1;
             current = older;
         }
-        Ok(Opened { area, keys: opened })
+        let own = vault.person_id == me;
+        Ok(Opened {
+            area,
+            keys,
+            epoch,
+            can_write: mine.manages
+                && mine.given
+                && (!own || trust::signed_by(&chain, me, &my_key)),
+        })
     }
 
     pub(crate) fn opened(&self, vault: &str) -> Result<&Opened, HealthProblem> {
@@ -505,15 +590,23 @@ pub(crate) struct Link {
 /// How long a new phone waits for the old one.
 pub(crate) const LINK_SECONDS: u64 = lafamilia_api::KEY_LINK_SECONDS;
 
+/// Proof that the order lock is held: whatever fetches a listing, or builds
+/// a change of members, takes it as an argument.
+pub(crate) struct Listing<'a> {
+    _guard: async_lock::MutexGuard<'a, ()>,
+}
+
 /// What is ended when a sign-in ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Ending {
     /// The person signed out or forgot the server: everything goes.
     Voluntary,
     /// The sign-in ended by itself, or another server was chosen. The
-    /// identity, the remembered keys and the preferences stay: otherwise an
-    /// expired session could cost the only key, and a hostile server could
-    /// make a phone trust a new key at first sight by answering 401.
+    /// phone only locks: the identity, the remembered keys, the vaults with
+    /// the edits that were not sent and the preferences stay. Otherwise an
+    /// expired session could cost the only key and the person's entries, and
+    /// a hostile server could make a phone trust a new key at first sight by
+    /// answering 401.
     Involuntary,
 }
 
@@ -524,17 +617,32 @@ impl Core {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// Waits for the order lock (see the module's docs).
+    pub(crate) async fn hold_listing(&self) -> Listing<'_> {
+        Listing {
+            _guard: self.listing.lock().await,
+        }
+    }
+
     /// Ends the health part of a sign-in: locks, and removes what `ending`
     /// says.
     pub(crate) fn end_health(&self, ending: Ending) -> Result<(), CoreError> {
         *self.live() = Live::default();
-        self.local.remove(KEY_KEYS)?;
-        self.local.remove(KEY_VAULTS)?;
-        self.local.remove(KEY_CONFIRMED)?;
-        self.local.set_vaults(HashSet::new());
         if ending == Ending::Voluntary {
-            self.local.remove(KEY_PINS)?;
-            self.local.remove(KEY_PREFS)?;
+            for space in self.local.vault_spaces() {
+                self.local.forget_space(&space)?;
+            }
+            self.local.set_vaults(HashSet::new());
+            for key in [
+                KEY_KEYS,
+                KEY_VAULTS,
+                KEY_CONFIRMED,
+                KEY_CHECK_READERS,
+                KEY_PINS,
+                KEY_PREFS,
+            ] {
+                self.local.remove(key)?;
+            }
             self.secrets.remove(SECRET_IDENTITY.to_owned())?;
         }
         Ok(())
@@ -580,43 +688,73 @@ impl Core {
         Ok(Stored {
             person,
             keys: self.local.get::<Keys>(KEY_KEYS)?,
-            vaults: self
-                .local
-                .get::<Vaults>(KEY_VAULTS)?
-                .map(|listing| listing.vaults)
-                .unwrap_or_default(),
+            kept: self.local.get::<Vec<Kept>>(KEY_VAULTS)?.unwrap_or_default(),
             pins,
         })
     }
 
-    pub(crate) fn save_pins(&self, pins: &Pins) -> Result<(), CoreError> {
-        self.local.set(KEY_PINS, pins)
+    /// What is stored, read without a step: for what only looks.
+    pub(crate) fn peek(&self) -> Result<Stored, CoreError> {
+        let _live = self.live();
+        self.stored()
+    }
+
+    /// The one place where keys, pins and kept vaults are read, changed and
+    /// written: under the `live` lock, so that no other step can overwrite
+    /// what this one changed. What `f` changed is kept if it succeeds, the
+    /// pins first.
+    pub(crate) fn health_step<T>(
+        &self,
+        f: impl FnOnce(&mut Live, &mut Stored) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        let mut live = self.live();
+        let mut stored = self.stored()?;
+        let before = (
+            stored.pins.clone(),
+            stored.kept.clone(),
+            stored.keys.clone(),
+        );
+        let out = f(&mut live, &mut stored)?;
+        if stored.pins != before.0 {
+            self.local.set(KEY_PINS, &stored.pins)?;
+        }
+        if stored.kept != before.1 {
+            self.local.set(KEY_VAULTS, &stored.kept)?;
+            self.local
+                .set_vaults(stored.kept.iter().map(|k| k.vault.id.clone()).collect());
+        }
+        if stored.keys != before.2 {
+            match &stored.keys {
+                Some(keys) => self.local.set(KEY_KEYS, keys)?,
+                None => self.local.remove(KEY_KEYS)?,
+            }
+        }
+        Ok(out)
     }
 
     /// Runs `f` with the unlocked session and what is stored, once the
-    /// session has opened the grants of the latest listing. Remembered keys
-    /// that `f` or the opening changed are kept.
+    /// session has opened the vaults that were kept. Whatever `f` changes in
+    /// the pins or the kept vaults is stored.
     pub(crate) fn unlocked<T>(
         &self,
         f: impl FnOnce(&mut Session, &mut Stored) -> Result<T, CoreError>,
     ) -> Result<T, CoreError> {
-        let mut stored = self.stored()?;
-        let before = stored.pins.clone();
-        let mut live = self.live();
-        let Some(session) = live.session.as_mut() else {
-            return Err(problem(HealthProblem::Locked));
-        };
-        if stored.mine() != Some(session.identity.public().to_text().as_str()) {
-            // The server's key is another one: this phone's is of no use.
-            live.session = None;
-            return Err(problem(HealthProblem::KeyChanged));
-        }
-        session.load(&mut stored);
-        let out = f(session, &mut stored);
-        if stored.pins != before {
-            self.save_pins(&stored.pins)?;
-        }
-        out
+        self.health_step(|live, stored| {
+            let Some(session) = live.session.as_mut() else {
+                return Err(problem(HealthProblem::Locked));
+            };
+            let mine = session.identity.public().to_text();
+            if stored.mine() != Some(mine.as_str()) {
+                // The server's key is another one: this phone's is of no use.
+                live.session = None;
+                return Err(problem(HealthProblem::KeyChanged));
+            }
+            if stored.pins.key.is_empty() {
+                stored.pins.key = mine;
+            }
+            session.load(stored);
+            f(session, stored)
+        })
     }
 
     /// Whether the person is a child in one of their households.

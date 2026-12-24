@@ -145,8 +145,8 @@ impl Local {
         }
         let known = kv_get(&conn, KEY_VAULTS)
             .map_err(storage)?
-            .and_then(|text| serde_json::from_str::<lafamilia_api::Vaults>(&text).ok())
-            .map(|listing| listing.vaults.into_iter().map(|vault| vault.id).collect())
+            .and_then(|text| serde_json::from_str::<Vec<crate::health::Kept>>(&text).ok())
+            .map(|kept| kept.into_iter().map(|kept| kept.vault.id).collect())
             .unwrap_or_default();
         Ok(Self {
             conn: Mutex::new(conn),
@@ -380,6 +380,22 @@ fn take_in(
     Ok(changed)
 }
 
+/// A slot of a vault whose edit waits with a stamp from the future, to be
+/// sealed again (see [`Local::reseal_waiting`]).
+pub struct Resealing<'a> {
+    pub space: &'a str,
+    pub record: &'a str,
+    pub slot: &'a str,
+    /// What the slot holds now.
+    pub sealed: &'a str,
+    /// The stamp the edit gets.
+    pub new: Stamp,
+    /// The latest stamp that is not in the future.
+    pub limit: u64,
+    /// Old stamps of this device's waiting edits to their new ones.
+    pub map: &'a dyn Fn(Stamp) -> Stamp,
+}
+
 /// The records, the outbox and the cursors.
 impl Local {
     /// Makes an edit: the record changes at once, and the operation waits
@@ -498,6 +514,16 @@ impl Local {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = spaces;
     }
 
+    /// The spaces that are vaults.
+    pub fn vault_spaces(&self) -> Vec<String> {
+        self.vaults
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .iter()
+            .cloned()
+            .collect()
+    }
+
     pub fn is_vault(&self, space: &str) -> bool {
         self.vaults
             .lock()
@@ -569,10 +595,23 @@ impl Local {
     /// The oldest waiting operations of a space, each with its number in
     /// the outbox, and the number of the last row.
     pub fn outbox(&self, space: &str, limit: usize) -> Result<(Vec<(i64, Op)>, i64), CoreError> {
+        self.outbox_after(space, 0, limit)
+    }
+
+    /// Like [`Local::outbox`], from the row after number `after`: what
+    /// comes before it stays, whatever became of it.
+    pub fn outbox_after(
+        &self,
+        space: &str,
+        after: i64,
+        limit: usize,
+    ) -> Result<(Vec<(i64, Op)>, i64), CoreError> {
         self.with(|conn| {
             let rows = conn
-                .prepare("SELECT n, body FROM outbox WHERE space = ?1 ORDER BY n LIMIT ?2")?
-                .query_map(rusqlite::params![space, limit as i64], |row| {
+                .prepare(
+                    "SELECT n, body FROM outbox WHERE space = ?1 AND n > ?2 ORDER BY n LIMIT ?3",
+                )?
+                .query_map(rusqlite::params![space, after, limit as i64], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -676,6 +715,132 @@ impl Local {
             kv_set(&tx, KEY_CLOCK, &clock.tick(now).to_string())?;
             tx.commit()
         })
+    }
+
+    /// Gives the edits of vaults that this device made while its clock ran
+    /// ahead, and that still wait, stamps of now, in the order they were
+    /// made. `mend_clock` leaves them alone because their stamps are sealed
+    /// inside what they belong to: `seal` is handed such a slot as it was
+    /// sealed, with the map from old stamps to new, and gives it sealed
+    /// again, or `None` if it cannot (it then waits as before). Returns how
+    /// many edits now have a present stamp.
+    pub fn reseal_waiting(
+        &self,
+        wall_millis: u64,
+        mut seal: impl FnMut(Resealing<'_>) -> Result<Option<String>, CoreError>,
+    ) -> Result<u32, CoreError> {
+        let mut outcome = Ok(0);
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let now = corrected(&tx, wall_millis)?;
+            let limit = now.saturating_add(MAX_DRIFT_MILLIS);
+            let device = clock(&tx)?.device();
+            let waiting = tx
+                .prepare("SELECT n, space, body FROM outbox ORDER BY n")?
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut rows = Vec::new();
+            for (n, space, body) in waiting {
+                if !self.is_vault(&space) {
+                    continue;
+                }
+                match serde_json::from_str::<Op>(&body) {
+                    Ok(op) if op.stamp.millis > limit && op.stamp.device == device => {
+                        rows.push((n, space, op));
+                    }
+                    _ => {}
+                }
+            }
+            if rows.is_empty() {
+                return Ok(());
+            }
+            // What came before counts as seen: the new stamps come after it.
+            let mut seen = kv_get(&tx, KEY_CLOCK)?
+                .and_then(|text| text.parse::<Stamp>().ok())
+                .filter(|last| last.millis <= limit);
+            for body in tx
+                .prepare("SELECT body FROM records")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+            {
+                let latest = serde_json::from_str::<Record>(&body)
+                    .ok()
+                    .and_then(|record| {
+                        record
+                            .versions()
+                            .into_iter()
+                            .map(|(_, stamp)| stamp)
+                            .filter(|stamp| stamp.millis <= limit)
+                            .max()
+                    });
+                seen = seen.max(latest);
+            }
+            let mut clock = seen.map_or_else(|| Clock::new(device), |s| Clock::resume(device, s));
+            let olds: BTreeSet<Stamp> = rows.iter().map(|(_, _, op)| op.stamp).collect();
+            let map: BTreeMap<Stamp, Stamp> =
+                olds.into_iter().map(|old| (old, clock.tick(now))).collect();
+            let text = |e: serde_json::Error| rusqlite::Error::ToSqlConversionFailure(e.into());
+            let mut done = 0;
+            for (n, space, mut op) in rows {
+                let (old, new) = (op.stamp, map[&op.stamp]);
+                let mut record = outer_record(&tx, &space, &op.record)?;
+                match &mut op.change {
+                    Change::Delete => record.restamp(old, new),
+                    Change::Set { field, value } => {
+                        let sealed = value.as_str().unwrap_or_default();
+                        let again = seal(Resealing {
+                            space: &space,
+                            record: &op.record,
+                            slot: field,
+                            sealed,
+                            new,
+                            limit,
+                            map: &|stamp| map.get(&stamp).copied().unwrap_or(stamp),
+                        });
+                        match again {
+                            Ok(Some(sealed)) => {
+                                *value = Value::String(sealed.clone());
+                                record.restamp_with(old, new, field, Value::String(sealed));
+                            }
+                            Ok(None) => continue,
+                            Err(error) => {
+                                outcome = Err(error);
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+                op.stamp = new;
+                tx.execute(
+                    "UPDATE records SET body = ?3 WHERE space = ?1 AND id = ?2",
+                    [
+                        &space,
+                        &op.record,
+                        &serde_json::to_string(&record).map_err(text)?,
+                    ],
+                )?;
+                tx.execute(
+                    "UPDATE outbox SET body = ?2 WHERE n = ?1",
+                    rusqlite::params![n, serde_json::to_string(&op).map_err(text)?],
+                )?;
+                done += 1;
+            }
+            let last = clock.tick(now);
+            let held = kv_get(&tx, KEY_CLOCK)?.and_then(|text| text.parse::<Stamp>().ok());
+            if held.is_none_or(|held| held < last) {
+                kv_set(&tx, KEY_CLOCK, &last.to_string())?;
+            }
+            tx.commit()?;
+            outcome = Ok(done);
+            Ok(())
+        })?;
+        outcome
     }
 
     pub fn waiting(&self) -> Result<u32, CoreError> {
@@ -810,18 +975,37 @@ impl Local {
         })
     }
 
-    /// Forgets the family's data: for signing out and changing servers.
+    /// Starts a space's reading from its start: a restored server may have
+    /// used its sequence numbers again.
+    pub fn reset_cursor(&self, space: &str) -> Result<(), CoreError> {
+        self.with(|conn| conn.execute("DELETE FROM cursors WHERE space = ?1", [space]))?;
+        Ok(())
+    }
+
+    /// Forgets the family's data: for signing out and changing servers. The
+    /// vaults stay: their ciphertext and the edits that were not sent are
+    /// the person's health records, which a sign-in that ended by itself
+    /// must not cost (see `health::Ending`).
     pub fn clear_family(&self) -> Result<(), CoreError> {
         let mut journal = self.journal();
         journal.first += journal.entries.len() as u64;
         journal.entries.clear();
         drop(journal);
         self.parsed.drop_all();
+        let vaults = self.vault_spaces();
         self.with(|conn| {
-            conn.execute_batch(
-                "DELETE FROM records; DELETE FROM outbox; DELETE FROM cursors; DELETE FROM photos;
-                 DELETE FROM outside_cache;",
-            )
+            let tx = conn.unchecked_transaction()?;
+            let spaces = tx
+                .prepare("SELECT space FROM records UNION SELECT space FROM outbox UNION SELECT space FROM cursors")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for space in spaces.iter().filter(|space| !vaults.contains(space)) {
+                for table in ["records", "outbox", "cursors"] {
+                    tx.execute(&format!("DELETE FROM {table} WHERE space = ?1"), [space])?;
+                }
+            }
+            tx.execute_batch("DELETE FROM photos; DELETE FROM outside_cache;")?;
+            tx.commit()
         })
     }
 }

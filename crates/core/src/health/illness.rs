@@ -685,20 +685,15 @@ impl Core {
         if self.live().session.is_some() {
             return self.unlocked(f);
         }
-        let mut stored = self.stored()?;
-        let before = stored.pins.clone();
+        let mut stored = self.peek()?;
         let identity = keys::read_identity(self, &stored.person)?
             .ok_or_else(|| problem(HealthProblem::NoKeys))?;
         if stored.mine() != Some(identity.public().to_text().as_str()) {
             return Err(problem(HealthProblem::KeyChanged));
         }
         let mut session = Session::new(identity);
-        session.load(&mut stored);
-        let out = f(&mut session, &mut stored);
-        if stored.pins != before {
-            self.save_pins(&stored.pins)?;
-        }
-        out
+        session.load(&stored);
+        f(&mut session, &mut stored)
     }
 
     /// The doses that come due in `from_ms..to_ms` for `person`, if they
@@ -722,13 +717,14 @@ impl Core {
         };
         let found = self.with_keys(|session, stored| {
             let mut found = Vec::new();
-            for listed in stored.vaults.clone() {
-                match session.opened(&listed.id) {
+            for listed in stored.kept.clone() {
+                let id = listed.vault.id;
+                match session.opened(&id) {
                     Ok(opened) if opened.area == HealthArea::Illness => {}
                     _ => continue,
                 }
-                let read = self.read_all(session, &listed.id)?;
-                found.extend(due_doses(&listed.id, &read.records, person, first, last));
+                let read = self.read_all(session, &id)?;
+                found.extend(due_doses(&id, &read.records, person, first, last));
             }
             Ok(found)
         });

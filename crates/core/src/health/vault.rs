@@ -1,31 +1,39 @@
-//! Vaults: records sealed per device, sharing, rotation, and the sync.
+//! Vaults: records sealed per device, changing who may open a vault, and the
+//! sync.
 //!
 //! The server keeps, for each record of a vault, one ciphertext per device
 //! (a "slot"). Inside a slot is the device's whole view of the record as a
 //! `lafamilia_sync::Record`, with the stamps that decide a merge. Reading
 //! opens every live slot and merges them; writing merges, applies the change
 //! with one new stamp, and seals the result into this device's own slot.
+//!
+//! Who may open a vault is its newest signed roster. Every change of members
+//! is a new roster, a new key, and a grant for each member who is given it
+//! (`change_members`); what is sent is also what the phone then believes,
+//! once the server has said yes.
 
 use std::collections::{BTreeMap, HashSet};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use lafamilia_api::{
-    AddGrant, Keys, Member, NewGrant, NewManagedMember, NewVault, NewVaults, RotateVault, Vault,
+    AdvanceVault, Keys, Member, NewGrant, NewManagedMember, NewVault, NewVaults, Vault, VaultEpoch,
     Vaults, family_paths, health_paths,
 };
 use lafamilia_crypto::{
-    EntryPlace, GrantPlace, Identity, PublicKey, VaultKey, Zeroizing, entry_epoch, open_entry,
-    seal_entry, seal_grant, seal_previous,
+    EntryPlace, GrantPlace, Identity, PublicKey, Roster, RosterMember, VaultKey, Zeroizing,
+    entry_epoch, key_check, open_entry, roster_digest, seal_entry, seal_grant, seal_previous,
 };
 use lafamilia_sync::{Change, Record, Stamp};
 use serde_json::Value;
 
+use super::trust::{self, Effect, is_id};
 use super::{
-    HealthArea, HealthProblem, HealthVault, KEY_KEYS, KEY_VAULTS, KeyTrust, Pins, Session, Stored,
+    HealthArea, HealthProblem, HealthVault, KEY_KEYS, Kept, KeyTrust, Listing, Session, Stored,
     VaultReader, crypto, problem,
 };
 use crate::family::{SEALED, now_millis};
+use crate::local::Resealing;
 use crate::{Core, CoreError, MemberRole, SyncSummary};
 
 /// One record of a vault, as the merge of what its slots hold.
@@ -69,11 +77,6 @@ pub struct VaultHandle {
     pub area: HealthArea,
     pub epoch: u32,
     pub can_write: bool,
-}
-
-/// A vault's id and a record's: 32 lowercase hex characters.
-fn is_id(text: &str) -> bool {
-    text.len() == 32 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn valid_field(name: &str) -> Result<(), CoreError> {
@@ -159,38 +162,32 @@ impl Session {
             })
     }
 
-    /// The key to write a vault with, and its epoch: refused when the vault
-    /// is not this person's to write, cannot be opened, or the server shows
-    /// an epoch below the highest one seen.
+    /// The key to write a vault with, and its epoch: the newest this phone
+    /// knows. Refused when the vault is not this person's to write or cannot
+    /// be opened. A vault the server shows in an older state is still
+    /// written to; what is written waits.
     pub(crate) fn writable(
         &self,
         stored: &Stored,
         vault: &str,
     ) -> Result<(VaultKey, u32), CoreError> {
-        let listed = stored
-            .listed(vault)
+        stored
+            .entry(vault)
             .ok_or_else(|| problem(HealthProblem::NotAllowed))?;
-        if listed.epoch < stored.pins.epochs.get(vault).copied().unwrap_or(0) {
-            return Err(problem(HealthProblem::WentBack));
-        }
         let opened = self.opened(vault).map_err(problem)?;
-        if !listed.may_write {
+        if !opened.can_write {
             return Err(problem(HealthProblem::NotAllowed));
         }
         let key = opened
             .keys
-            .get(&listed.epoch)
+            .get(&opened.epoch)
             .ok_or_else(|| problem(HealthProblem::Unreadable))?;
-        Ok((key.clone(), listed.epoch))
-    }
-
-    /// Opens the grants again against what is remembered now.
-    pub(crate) fn reset(&mut self) {
-        self.loaded.clear();
-        self.cache.clear();
+        Ok((key.clone(), opened.epoch))
     }
 }
 
+/// The vault of a person and an area among those the session opened. One
+/// this person may write comes first, then one with nothing wrong.
 fn find_vault(
     session: &Session,
     stored: &Stored,
@@ -198,20 +195,20 @@ fn find_vault(
     area: HealthArea,
 ) -> Result<VaultHandle, CoreError> {
     stored
-        .vaults
+        .kept
         .iter()
-        .find_map(|listed| {
-            if listed.person_id != person {
-                return None;
-            }
-            let opened = session.opened(&listed.id).ok()?;
-            (opened.area == area).then(|| VaultHandle {
-                id: listed.id.clone(),
-                person: person.to_owned(),
-                area,
-                epoch: listed.epoch,
-                can_write: listed.may_write,
-            })
+        .filter(|kept| kept.vault.person_id == person)
+        .filter_map(|kept| {
+            let opened = session.opened(&kept.vault.id).ok()?;
+            (opened.area == area).then_some((kept, opened))
+        })
+        .max_by_key(|(kept, opened)| (opened.can_write, kept.problem.is_none()))
+        .map(|(kept, opened)| VaultHandle {
+            id: kept.vault.id.clone(),
+            person: person.to_owned(),
+            area,
+            epoch: opened.epoch,
+            can_write: opened.can_write,
         })
         .ok_or_else(|| problem(HealthProblem::NotAllowed))
 }
@@ -230,21 +227,88 @@ fn vault_path(vault: &str, suffix: &str) -> String {
     format!("{}/{vault}{suffix}", health_paths::VAULTS)
 }
 
+fn b64(bytes: &[u8]) -> String {
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// What to do to the members of a vault's newest roster.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Members {
+    /// Give somebody the key. Somebody who keeps the vault already goes on
+    /// keeping it.
+    Share(String),
+    /// Take the key from somebody.
+    Unshare(String),
+    /// Somebody looks after the vault, too.
+    AddKeeper(String),
+    /// Nothing: a new key, and the epochs the server lost.
+    Repair,
+}
+
+/// A change of members, ready to send, and what this phone believes once
+/// the server has taken it.
+struct Advance {
+    body: AdvanceVault,
+    entry: Vault,
+    epoch: u32,
+    digest: String,
+}
+
+/// The roster of a first epoch or the next one, signed, with the grants of
+/// its given members.
+struct Signed {
+    epoch: VaultEpoch,
+    digest: String,
+    grants: Vec<NewGrant>,
+}
+
+fn sign_epoch(
+    identity: &Identity,
+    roster: &Roster,
+    key: &VaultKey,
+    area: HealthArea,
+    before: Option<Vec<u8>>,
+) -> Result<Signed, CoreError> {
+    let (text, signature) = roster.sign(identity).map_err(crypto)?;
+    let digest = roster_digest(&text).map_err(crypto)?;
+    let mut grants = Vec::new();
+    for member in roster.members.iter().filter(|member| member.given) {
+        let place = GrantPlace {
+            vault: &roster.vault,
+            epoch: roster.epoch,
+            recipient: &member.person,
+        };
+        let to = PublicKey::from_text(&member.key).map_err(crypto)?;
+        let sealed = seal_grant(key, area.code(), &place, &to).map_err(crypto)?;
+        grants.push(NewGrant {
+            person_id: member.person.clone(),
+            sealed: b64(&sealed),
+        });
+    }
+    Ok(Signed {
+        epoch: VaultEpoch {
+            roster: text,
+            signature,
+            previous: before.map(|bytes| b64(&bytes)),
+        },
+        digest,
+        grants,
+    })
+}
+
 impl Core {
     // --- the server's listing ------------------------------------------------
 
     /// Reads the server's keys and vaults and keeps them.
-    pub(crate) async fn fetch_health(&self) -> Result<(), CoreError> {
+    pub(crate) async fn fetch_health(&self, _listing: &Listing<'_>) -> Result<(), CoreError> {
         let keys = self.fetch_keys().await?;
         let vaults: Vaults = self.call("GET", health_paths::VAULTS, None::<&()>).await?;
         self.store_listing(keys, vaults)
     }
 
-    /// Keeps a listing: the highest epoch of every vault, and which spaces
-    /// are vaults. A vault that left the listing is forgotten, unless it is
-    /// the person's own and has edits that were not sent.
-    pub(crate) fn store_listing(&self, keys: Keys, vaults: Vaults) -> Result<(), CoreError> {
-        let person = self.me()?;
+    /// Keeps a listing: what the phone accepts of it replaces what it held
+    /// (see `trust::take_listing`).
+    fn store_listing(&self, keys: Keys, vaults: Vaults) -> Result<(), CoreError> {
         // A hostile server could name a household's space as a vault.
         let spaces: HashSet<String> = self
             .local
@@ -254,189 +318,365 @@ impl Core {
             .flat_map(|household| household.spaces)
             .map(|space| space.id)
             .collect();
-        let mut seen = HashSet::new();
-        let vaults: Vec<Vault> = vaults
-            .vaults
-            .into_iter()
-            .filter(|vault| {
-                is_id(&vault.id) && !spaces.contains(&vault.id) && seen.insert(vault.id.clone())
-            })
-            .collect();
-        let mut pins = self.local.get::<Pins>(super::KEY_PINS)?.unwrap_or_default();
-        if pins.person != person {
-            pins = Pins {
-                person: person.clone(),
-                ..Pins::default()
-            };
-        }
-        for vault in &vaults {
-            let high = pins.epochs.entry(vault.id.clone()).or_insert(0);
-            *high = (*high).max(vault.epoch);
-        }
-        self.save_pins(&pins)?;
-        let before = self
-            .local
-            .get::<Vaults>(KEY_VAULTS)?
-            .map(|listing| listing.vaults)
-            .unwrap_or_default();
-        let mut vaults = vaults;
-        for gone in before {
-            if seen.contains(&gone.id) {
-                continue;
+        self.health_step(|_, stored| {
+            stored.keys = Some(keys);
+            // Without the phone's own key nothing can be judged yet.
+            if !stored.pins.key.is_empty() {
+                let effects = trust::take_listing(stored, vaults.vaults, &spaces);
+                self.apply(effects)?;
             }
-            if gone.person_id == person && !self.local.outbox(&gone.id, 1)?.0.is_empty() {
-                // The person's own, with edits that were not sent: kept for
-                // the day it is listed again. Nothing can be sent to it, and
-                // nothing else may be written to it, meanwhile.
-                vaults.push(Vault {
-                    grant: None,
-                    holders: Vec::new(),
-                    may_write: false,
-                    ..gone
-                });
-            } else {
-                self.local.forget_space(&gone.id)?;
+            Ok(())
+        })
+    }
+
+    pub(crate) fn apply(&self, effects: Vec<Effect>) -> Result<(), CoreError> {
+        for effect in effects {
+            match effect {
+                Effect::Forget(space) => self.local.forget_space(&space)?,
+                Effect::ResetCursor(space) => self.local.reset_cursor(&space)?,
             }
         }
-        let spaces: HashSet<String> = vaults.iter().map(|vault| vault.id.clone()).collect();
-        self.local.set(KEY_KEYS, &keys)?;
-        self.local.set(KEY_VAULTS, &Vaults { vaults })?;
-        self.local.set_vaults(spaces);
         Ok(())
     }
 
-    // --- making vaults and keeping grants ------------------------------------
+    // --- making vaults ------------------------------------------------------
 
-    /// Makes the four vaults of `subject`, in random order, each opened by
-    /// a grant to the person and to every one of `guardians`. The stored
-    /// listing must be fresh: the server refuses a batch for a person who
-    /// has other vaults than the caller knows.
+    /// Makes the four vaults of `subject`, in random order, each with a
+    /// first roster signed by the person that names them and every one of
+    /// `guardians` as keepers, and a grant for each. The vaults count on
+    /// this phone once the server has said yes.
     pub(crate) async fn vault_create(
         &self,
-        identity: &Identity,
+        listing: &Listing<'_>,
         subject: &str,
         guardians: &[String],
     ) -> Result<(), CoreError> {
-        let mut stored = self.stored()?;
+        let (body, entries) = self
+            .unlocked(|session, stored| self.build_vaults(session, stored, subject, guardians))?;
+        self.post_empty(health_paths::VAULTS, &body).await?;
+        self.health_step(|_, stored| {
+            for entry in entries {
+                trust::judge(&entry, &mut stored.pins).map_err(problem)?;
+                stored.kept.retain(|kept| kept.vault.id != entry.id);
+                stored.kept.push(Kept::accepted(entry));
+            }
+            Ok(())
+        })?;
+        self.fetch_health(listing).await
+    }
+
+    fn build_vaults(
+        &self,
+        session: &Session,
+        stored: &mut Stored,
+        subject: &str,
+        guardians: &[String],
+    ) -> Result<(NewVaults, Vec<Vault>), CoreError> {
         let me = stored.person.clone();
+        // What the server counts: its own vaults of the person, and a vault
+        // this phone keeps that the server lost is not among them.
         let known = stored
-            .vaults
+            .kept
             .iter()
-            .filter(|vault| vault.person_id == subject)
+            .filter(|kept| {
+                kept.vault.person_id == subject && kept.problem != Some(HealthProblem::Missing)
+            })
             .count() as u32;
-        let mut recipients = vec![(me.clone(), *identity.public())];
+        let mut keepers = vec![(me.clone(), *session.identity.public())];
         for guardian in guardians {
-            if recipients.iter().all(|(person, _)| person != guardian) {
-                let key = share_key(&mut stored, guardian)?;
-                recipients.push((guardian.clone(), key));
+            if keepers.iter().all(|(person, _)| person != guardian) {
+                keepers.push((guardian.clone(), share_key(stored, guardian)?));
             }
         }
-        self.save_pins(&stored.pins)?;
+        let members: Vec<RosterMember> = keepers
+            .iter()
+            .map(|(person, key)| RosterMember {
+                person: person.clone(),
+                key: key.to_text(),
+                manages: true,
+                given: true,
+            })
+            .collect();
         let mut areas = HealthArea::ALL;
         shuffle(&mut areas)?;
-        let mut made = Vec::new();
+        let (mut made, mut entries) = (Vec::new(), Vec::new());
         for area in areas {
             let id = self.new_record_id()?;
             let key = VaultKey::generate().map_err(crypto)?;
-            let mut grants = Vec::new();
-            for (person, public) in &recipients {
-                let place = GrantPlace {
-                    vault: &id,
-                    epoch: 1,
-                    subject,
-                    sender: &me,
-                    recipient: person,
-                };
-                let sealed =
-                    seal_grant(&key, area.code(), &place, identity, public).map_err(crypto)?;
-                grants.push(NewGrant {
-                    person_id: person.clone(),
-                    recipient_key: public.to_text(),
-                    sealed: URL_SAFE_NO_PAD.encode(sealed),
-                });
-            }
-            made.push(NewVault { id, grants });
+            let roster = Roster {
+                v: 1,
+                vault: id.clone(),
+                subject: subject.to_owned(),
+                epoch: 1,
+                previous: String::new(),
+                key_check: key_check(&key, area.code(), &id, 1).map_err(crypto)?,
+                signer: me.clone(),
+                members: members.clone(),
+            };
+            let signed = sign_epoch(&session.identity, &roster, &key, area, None)?;
+            entries.push(Vault {
+                id: id.clone(),
+                person_id: subject.to_owned(),
+                epochs: vec![signed.epoch.clone()],
+                grant: signed
+                    .grants
+                    .iter()
+                    .find(|grant| grant.person_id == me)
+                    .map(|grant| grant.sealed.clone()),
+            });
+            made.push(NewVault {
+                id,
+                first: signed.epoch,
+                grants: signed.grants,
+            });
         }
         let body = NewVaults {
             person_id: subject.to_owned(),
             known,
             vaults: made,
         };
-        let _: Vaults = self.call("POST", health_paths::VAULTS, Some(&body)).await?;
-        self.fetch_health().await
+        Ok((body, entries))
     }
 
-    /// A vault shared with this person by somebody else is sealed to this
-    /// person's own key as well, so that recovering later does not depend
-    /// on the sender's key still being the same.
-    pub(crate) async fn adopt_grants(&self) -> Result<(), CoreError> {
-        let posts = self.unlocked(|session, stored| {
-            let mut posts = Vec::new();
-            for listed in &stored.vaults {
-                let (Some(grant), Ok(opened)) = (&listed.grant, session.opened(&listed.id)) else {
-                    continue;
-                };
-                let high = stored.pins.epochs.get(&listed.id).copied().unwrap_or(0);
-                if grant.sender_id == stored.person || listed.epoch < high {
-                    continue;
-                }
-                let Some(key) = opened.keys.get(&listed.epoch) else {
-                    continue;
-                };
-                let mine = *session.identity.public();
-                let place = GrantPlace {
-                    vault: &listed.id,
-                    epoch: listed.epoch,
-                    subject: &listed.person_id,
-                    sender: &stored.person,
-                    recipient: &stored.person,
-                };
-                let sealed = seal_grant(key, opened.area.code(), &place, &session.identity, &mine)
-                    .map_err(crypto)?;
-                posts.push((
-                    vault_path(&listed.id, health_paths::GRANTS_SUFFIX),
-                    AddGrant {
-                        epoch: listed.epoch,
-                        grant: NewGrant {
-                            person_id: stored.person.clone(),
-                            recipient_key: mine.to_text(),
-                            sealed: URL_SAFE_NO_PAD.encode(sealed),
-                        },
-                    },
-                ));
-            }
-            Ok(posts)
-        })?;
-        if posts.is_empty() {
-            return Ok(());
-        }
-        let mut first = None;
-        for (path, body) in posts {
-            if let Err(error) = self.call::<_, Vault>("POST", &path, Some(&body)).await {
-                first.get_or_insert(error);
-            }
-        }
-        self.fetch_health().await?;
-        first.map_or(Ok(()), Err)
-    }
-
-    /// Makes the person's vaults if the server has none of them: set-up
-    /// can be cut off between the keys and the vaults.
-    pub(crate) async fn make_missing_vaults(&self) -> Result<(), CoreError> {
-        let (identity, person, none) = self.unlocked(|session, stored| {
-            let none = !stored.vaults.iter().any(|v| v.person_id == stored.person);
-            Ok((session.identity.clone(), stored.person.clone(), none))
-        })?;
+    /// Makes the person's vaults if no vault of theirs is signed by them:
+    /// set-up can be cut off between the keys and the vaults. A vault that
+    /// went missing counts, or the server would answer 409.
+    pub(crate) async fn make_missing_vaults(&self, listing: &Listing<'_>) -> Result<(), CoreError> {
+        let stored = self.peek()?;
+        let person = stored.person.clone();
+        let none = !stored.kept.iter().any(|kept| {
+            kept.vault.person_id == person
+                && trust::read(&kept.vault)
+                    .is_ok_and(|chain| trust::signed_by(&chain, &person, &stored.pins.key))
+        });
         if !none || self.is_child()? {
             return Ok(());
         }
-        match self.vault_create(&identity, &person, &[]).await {
+        match self.vault_create(listing, &person, &[]).await {
             // Another phone was quicker.
             Err(CoreError::Server {
                 status: 409, code, ..
-            }) if code == "vaults_exist" => self.fetch_health().await,
+            }) if code == "vaults_exist" => self.fetch_health(listing).await,
             other => other,
         }
+    }
+
+    // --- changing who may open a vault --------------------------------------
+
+    /// Changes the members of a vault: a new key, a signed roster one epoch
+    /// on, and a grant for each member who is given it. Allowed while
+    /// nothing is wrong with the vault, or the server shows an older state
+    /// of it than this phone has: the epochs it lost are sent first.
+    ///
+    /// Once the server has said yes, the new state counts on this phone; if
+    /// the listing then does not show it, the problem is returned. If the
+    /// answer was lost, the listing says whether the change was taken.
+    pub(crate) async fn change_members(
+        &self,
+        listing: &Listing<'_>,
+        vault: &str,
+        change: Members,
+    ) -> Result<(), CoreError> {
+        let advance =
+            self.unlocked(|session, stored| self.build_advance(session, stored, vault, &change))?;
+        let path = vault_path(vault, health_paths::EPOCHS_SUFFIX);
+        if let Err(error) = self.post_empty(&path, &advance.body).await {
+            let listed = self.fetch_health(listing).await;
+            if listed.is_ok() && self.has_epoch(vault, advance.epoch, &advance.digest)? {
+                return Ok(());
+            }
+            return Err(error);
+        }
+        self.health_step(|_, stored| {
+            trust::judge(&advance.entry, &mut stored.pins).map_err(problem)?;
+            let kept = Kept::accepted(advance.entry.clone());
+            match stored.kept.iter_mut().find(|k| k.vault.id == vault) {
+                Some(held) => *held = kept,
+                None => stored.kept.push(kept),
+            }
+            Ok(())
+        })?;
+        // That the server cannot be asked now does not undo the change.
+        if self.fetch_health(listing).await.is_err() {
+            return Ok(());
+        }
+        match self.peek()?.entry(vault).and_then(|kept| kept.problem) {
+            Some(found) => Err(problem(found)),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether the phone has seen this epoch of the vault with this digest.
+    fn has_epoch(&self, vault: &str, epoch: u32, digest: &str) -> Result<bool, CoreError> {
+        Ok(self
+            .peek()?
+            .pins
+            .vaults
+            .get(vault)
+            .is_some_and(|memory| memory.epoch >= epoch && memory.digest == digest))
+    }
+
+    fn build_advance(
+        &self,
+        session: &Session,
+        stored: &mut Stored,
+        id: &str,
+        change: &Members,
+    ) -> Result<Advance, CoreError> {
+        let me = stored.person.clone();
+        let kept = stored
+            .entry(id)
+            .ok_or_else(|| problem(HealthProblem::NotAllowed))?
+            .clone();
+        match kept.problem {
+            None => {}
+            Some(HealthProblem::WentBack) if kept.behind.is_some() => {}
+            Some(found) => return Err(problem(found)),
+        }
+        let opened = session.opened(id).map_err(problem)?;
+        if !opened.can_write {
+            return Err(problem(HealthProblem::NotAllowed));
+        }
+        let chain = trust::read(&kept.vault).map_err(problem)?;
+        let (Some(last), Some(digest)) = (chain.rosters.last(), chain.digests.last()) else {
+            return Err(problem(HealthProblem::Unreadable));
+        };
+        let epoch = opened.epoch + 1;
+        if epoch as usize > lafamilia_api::MAX_VAULT_EPOCHS {
+            return Err(CoreError::Invalid {
+                reason: "the vault's key cannot change again".to_owned(),
+            });
+        }
+        let old = opened
+            .keys
+            .get(&opened.epoch)
+            .ok_or_else(|| problem(HealthProblem::Unreadable))?;
+        let mut members = last.members.clone();
+        match change {
+            Members::Share(who) | Members::AddKeeper(who) => {
+                if *who == me {
+                    return Err(CoreError::Invalid {
+                        reason: "a vault is shared with somebody else".to_owned(),
+                    });
+                }
+                let key = share_key(stored, who)?.to_text();
+                let keeper = matches!(change, Members::AddKeeper(_));
+                match members.iter_mut().find(|member| member.person == *who) {
+                    Some(member) => {
+                        member.key = key;
+                        member.manages |= keeper;
+                    }
+                    None => members.push(RosterMember {
+                        person: who.clone(),
+                        key,
+                        manages: keeper,
+                        given: false,
+                    }),
+                }
+            }
+            Members::Unshare(who) => {
+                if *who == me {
+                    return Err(CoreError::Invalid {
+                        reason: "a vault is taken from somebody else".to_owned(),
+                    });
+                }
+                members.retain(|member| member.person != *who);
+            }
+            Members::Repair => {}
+        }
+        for member in &mut members {
+            member.given = member.person == me
+                || self.is_given(stored, &kept.vault.person_id, &member.person, &member.key)?;
+        }
+        let key = VaultKey::generate().map_err(crypto)?;
+        let boxed = seal_previous(&key, old, id, epoch).map_err(crypto)?;
+        let roster = Roster {
+            v: 1,
+            vault: id.to_owned(),
+            subject: kept.vault.person_id.clone(),
+            epoch,
+            previous: digest.clone(),
+            key_check: key_check(&key, opened.area.code(), id, epoch).map_err(crypto)?,
+            signer: me.clone(),
+            members,
+        };
+        let signed = sign_epoch(&session.identity, &roster, &key, opened.area, Some(boxed))?;
+        // What the server has: all of it, or the part it still shows.
+        let server_has = kept.behind.unwrap_or(opened.epoch);
+        let mut send = kept.vault.epochs[server_has as usize..].to_vec();
+        send.push(signed.epoch.clone());
+        let mut entry = kept.vault.clone();
+        entry.epochs.push(signed.epoch);
+        entry.grant = signed
+            .grants
+            .iter()
+            .find(|grant| grant.person_id == me)
+            .map(|grant| grant.sealed.clone());
+        Ok(Advance {
+            body: AdvanceVault {
+                epoch: server_has + 1,
+                epochs: send,
+                grants: signed.grants,
+            },
+            entry,
+            epoch,
+            digest: signed.digest,
+        })
+    }
+
+    /// Whether `person` is given the key of a new epoch of the vault of
+    /// `subject`: the key the roster has is the one the server shows and the
+    /// one this phone remembers, and they share a household with the
+    /// subject. A keeper vouched for a key this phone has no pin for yet.
+    fn is_given(
+        &self,
+        stored: &mut Stored,
+        subject: &str,
+        person: &str,
+        key: &str,
+    ) -> Result<bool, CoreError> {
+        if !stored.pins.pins.contains_key(person) {
+            stored.pins.pin(person, key, false);
+        }
+        let pinned = stored
+            .pins
+            .pins
+            .get(person)
+            .is_some_and(|pin| pin.key == key);
+        Ok(pinned
+            && stored.server_key(person) == Some(key)
+            && (person == subject || self.shares_household(subject, person)?))
+    }
+
+    /// Makes up for what a restored server lost: a keeper's unlocked phone
+    /// sends the rosters it lacks and a new one, once for each state the
+    /// server shows. What the server refuses is of no concern here.
+    async fn repair(&self, listing: &Listing<'_>) -> Result<(), CoreError> {
+        let ids = self.unlocked(|_, stored| {
+            let mut ids = Vec::new();
+            for kept in &mut stored.kept {
+                if let Some(behind) = kept.behind
+                    && kept.trusted
+                    && kept.problem == Some(HealthProblem::WentBack)
+                    && kept.tried != Some(behind)
+                {
+                    kept.tried = Some(behind);
+                    ids.push(kept.vault.id.clone());
+                }
+            }
+            Ok(ids)
+        })?;
+        for id in ids {
+            let _ = self.change_members(listing, &id, Members::Repair).await;
+        }
+        Ok(())
+    }
+
+    /// What an unlocked phone does after reading the listing: makes up for
+    /// what a restored server lost, and makes the vaults it lacks.
+    pub(crate) async fn repair_and_make(&self, listing: &Listing<'_>) -> Result<(), CoreError> {
+        self.repair(listing).await?;
+        self.make_missing_vaults(listing).await
     }
 
     // --- records -------------------------------------------------------------
@@ -538,34 +778,25 @@ impl Core {
             .edit_with(vault, record, now_millis(), |_, _| Ok(Change::Delete))
     }
 
-    /// Writes (or updates) the `reader` record that says `person` was given
-    /// the key `key`.
-    fn put_reader(
-        &self,
-        session: &mut Session,
-        stored: &Stored,
-        vault: &str,
-        person: &str,
-        key: &str,
-    ) -> Result<(), CoreError> {
-        let read = self.read_all(session, vault)?;
-        let id = match readers(&read).find(|(_, who, _)| *who == person) {
-            Some((id, _, _)) => id.to_owned(),
-            None => self.new_record_id()?,
-        };
-        let fields = vec![
-            ("kind".to_owned(), Value::from("reader")),
-            ("person".to_owned(), Value::from(person)),
-            ("key".to_owned(), Value::from(key)),
-            ("since".to_owned(), Value::from(now_millis())),
-        ];
-        self.seal_put(session, stored, vault, &id, fields)
-    }
-
     // --- the sync --------------------------------------------------------------
 
-    /// Syncs every vault the person holds a grant to. One vault's error does
-    /// not stop the others; the first is returned at the end.
+    /// Puts stamps of now on the edits of this device that wait with ones
+    /// from the future (its clock ran ahead once): their stamps are sealed
+    /// inside, so only an unlocked phone can. Nothing happens while locked.
+    pub(crate) fn reseal_waiting(&self) -> Result<(), CoreError> {
+        if self.live().session.is_none() {
+            return Ok(());
+        }
+        self.unlocked(|session, _| {
+            self.local
+                .reseal_waiting(now_millis(), |slot| reseal_slot(session, slot))
+                .map(drop)
+        })
+    }
+
+    /// Syncs every vault the person holds a grant to and that has nothing
+    /// wrong with it. One vault's error does not stop the others; the first
+    /// is returned at the end.
     pub(crate) async fn sync_vaults(&self, summary: &mut SyncSummary) -> Result<(), CoreError> {
         let known = self
             .local
@@ -574,13 +805,17 @@ impl Core {
         if !known {
             return Ok(());
         }
-        self.fetch_health().await?;
+        {
+            let listing = self.hold_listing().await;
+            self.fetch_health(&listing).await?;
+        }
+        self.reseal_waiting()?;
         let held: Vec<String> = self
-            .stored()?
-            .vaults
+            .peek()?
+            .kept
             .into_iter()
-            .filter(|vault| vault.grant.is_some())
-            .map(|vault| vault.id)
+            .filter(|kept| kept.trusted && kept.problem.is_none() && kept.vault.grant.is_some())
+            .map(|kept| kept.vault.id)
             .collect();
         let mut first = None;
         for vault in held {
@@ -596,13 +831,47 @@ impl Core {
     }
 }
 
-/// The `reader` records of a read: record id, person and key.
-fn readers(read: &VaultRead) -> impl Iterator<Item = (&str, &str, &str)> {
-    read.records.iter().filter_map(|entry| {
-        let text = |name: &str| entry.fields.get(name).and_then(Value::as_str);
-        (text("kind") == Some("reader")).then_some(())?;
-        Some((entry.id.as_str(), text("person")?, text("key")?))
-    })
+/// A slot sealed again with the stamps of its edit moved to now: the stamps
+/// inside are mapped the same way, so that the slot still opens, with its
+/// latest stamp equal to the outer one.
+fn reseal_slot(session: &Session, slot: Resealing<'_>) -> Result<Option<String>, CoreError> {
+    let Ok(opened) = session.opened(slot.space) else {
+        return Ok(None);
+    };
+    let Ok(bytes) = URL_SAFE_NO_PAD.decode(slot.sealed) else {
+        return Ok(None);
+    };
+    let Ok(epoch) = entry_epoch(&bytes) else {
+        return Ok(None);
+    };
+    let Some(key) = opened.keys.get(&epoch) else {
+        return Ok(None);
+    };
+    let place = EntryPlace {
+        vault: slot.space,
+        record: slot.record,
+        slot: slot.slot,
+        epoch,
+    };
+    let Ok(plain) = open_entry(key, &place, &bytes) else {
+        return Ok(None);
+    };
+    let Ok(mut inner) = serde_json::from_slice::<Record>(&plain) else {
+        return Ok(None);
+    };
+    for (_, stamp) in inner.versions() {
+        if stamp.millis > slot.limit {
+            inner.restamp(stamp, (slot.map)(stamp));
+        }
+    }
+    if inner.latest() != Some(slot.new) {
+        return Ok(None);
+    }
+    let plain = Zeroizing::new(serde_json::to_vec(&inner).map_err(|_| CoreError::Invalid {
+        reason: "the record cannot be sealed".to_owned(),
+    })?);
+    let sealed = seal_entry(key, &place, &plain).map_err(crypto)?;
+    Ok(Some(b64(&sealed)))
 }
 
 /// The key to give somebody: refused when the server's key is not the one
@@ -669,6 +938,24 @@ impl Core {
     pub fn vault_delete(&self, vault: &VaultHandle, record: &str) -> Result<(), CoreError> {
         self.unlocked(|session, stored| self.seal_remove(session, stored, &vault.id, record))
     }
+
+    /// Whether anybody besides this person holds the key of a vault: its
+    /// newest roster says.
+    pub(crate) fn vault_has_readers(&self, vault: &str) -> Result<bool, CoreError> {
+        self.unlocked(|session, stored| {
+            let kept = stored
+                .entry(vault)
+                .ok_or_else(|| problem(HealthProblem::NotAllowed))?;
+            session.opened(vault).map_err(problem)?;
+            let chain = trust::read(&kept.vault).map_err(problem)?;
+            Ok(chain.rosters.last().is_some_and(|roster| {
+                roster
+                    .members
+                    .iter()
+                    .any(|member| member.given && member.person != stored.person)
+            }))
+        })
+    }
 }
 
 #[cfg_attr(feature = "uniffi", uniffi::export)]
@@ -685,56 +972,29 @@ impl Core {
         };
         self.unlocked(|session, stored| {
             let mut out = Vec::new();
-            for listed in stored.vaults.clone() {
-                let high = stored.pins.epochs.get(&listed.id).copied().unwrap_or(0);
-                let went_back = listed.epoch < high;
-                let (area, mut found) = match session.opened(&listed.id) {
-                    Ok(opened) => (Some(opened.area), None),
-                    Err(error) => (None, Some(error)),
-                };
-                let mut unreadable = 0;
-                let mut people: BTreeMap<String, (Option<String>, Option<String>)> =
-                    BTreeMap::new();
-                if area.is_some() {
-                    let read = self.read_all(session, &listed.id)?;
-                    unreadable = read.unreadable;
-                    for (_, person, key) in readers(&read) {
-                        people.entry(person.to_owned()).or_default().0 = Some(key.to_owned());
+            for kept in stored.kept.clone() {
+                let listed = &kept.vault;
+                let opened = session
+                    .opened(&listed.id)
+                    .map(|opened| (opened.area, opened.can_write));
+                let mut found = kept.problem;
+                let (mut unreadable, mut readers) = (0, Vec::new());
+                match opened {
+                    Ok(_) => {
+                        unreadable = self.read_all(session, &listed.id)?.unreadable;
+                        readers = self.readers_of(stored, listed, &name);
                     }
+                    Err(error) => found = found.or(Some(error)),
                 }
-                for holder in &listed.holders {
-                    people.entry(holder.person_id.clone()).or_default().1 =
-                        Some(holder.recipient_key.clone());
-                }
-                people.remove(&stored.person);
-                if went_back {
-                    found = Some(HealthProblem::WentBack);
-                } else if found.is_none() && unreadable > 0 {
+                if found.is_none() && unreadable > 0 {
                     found = Some(HealthProblem::Unreadable);
                 }
                 out.push(HealthVault {
                     person_id: listed.person_id.clone(),
                     name: name(&listed.person_id),
-                    area,
-                    can_write: listed.may_write && area.is_some() && !went_back,
-                    readers: people
-                        .into_iter()
-                        .map(|(person, (recorded, held))| {
-                            let server = stored.server_key(&person);
-                            let pinned = stored.pins.pins.get(&person).map(|pin| pin.key.as_str());
-                            let needs_reshare = recorded.as_deref().is_some_and(|key| {
-                                server != Some(key)
-                                    || pinned != Some(key)
-                                    || (listed.may_write && held.as_deref() != Some(key))
-                            });
-                            VaultReader {
-                                name: name(&person),
-                                trust: stored.trust(&person),
-                                person_id: person,
-                                needs_reshare,
-                            }
-                        })
-                        .collect(),
+                    area: opened.as_ref().ok().map(|(area, _)| *area),
+                    can_write: opened.as_ref().is_ok_and(|(_, can_write)| *can_write),
+                    readers,
                     problem: found,
                     unreadable,
                 });
@@ -743,53 +1003,19 @@ impl Core {
         })
     }
 
-    /// Gives somebody the key to a vault: a grant for the current epoch,
-    /// then a `reader` record in the vault. Refused when their key is not
-    /// the one remembered (`KeyChanged`) or there is none (`NoKeys`).
+    /// Gives somebody the key to a vault: a new key, one epoch on, with a
+    /// signed roster that lists them. Refused when their key is not the one
+    /// remembered (`KeyChanged`) or there is none (`NoKeys`).
     pub async fn health_share(
         &self,
         person: String,
         area: HealthArea,
         with: String,
     ) -> Result<(), CoreError> {
-        let (id, epoch, grant, key) = self.unlocked(|session, stored| {
-            if with == stored.person {
-                return Err(CoreError::Invalid {
-                    reason: "a vault is shared with somebody else".to_owned(),
-                });
-            }
-            let handle = find_vault(session, stored, &person, area)?;
-            let (vault_key, epoch) = session.writable(stored, &handle.id)?;
-            let theirs = share_key(stored, &with)?;
-            let place = GrantPlace {
-                vault: &handle.id,
-                epoch,
-                subject: &person,
-                sender: &stored.person,
-                recipient: &with,
-            };
-            let sealed = seal_grant(&vault_key, area.code(), &place, &session.identity, &theirs)
-                .map_err(crypto)?;
-            Ok((
-                handle.id,
-                epoch,
-                NewGrant {
-                    person_id: with.clone(),
-                    recipient_key: theirs.to_text(),
-                    sealed: URL_SAFE_NO_PAD.encode(sealed),
-                },
-                theirs.to_text(),
-            ))
-        })?;
-        let _: Vault = self
-            .call(
-                "POST",
-                &vault_path(&id, health_paths::GRANTS_SUFFIX),
-                Some(&AddGrant { epoch, grant }),
-            )
+        let listing = self.hold_listing().await;
+        let id = self.writable_vault(&person, area)?;
+        self.change_members(&listing, &id, Members::Share(with))
             .await?;
-        self.fetch_health().await?;
-        self.unlocked(|session, stored| self.put_reader(session, stored, &id, &with, &key))?;
         if area == HealthArea::CycleForecast {
             // What a partner is shared exists from the first moment.
             self.publish_forecast(&person)?;
@@ -797,149 +1023,77 @@ impl Core {
         Ok(())
     }
 
-    /// Takes the key from somebody: the `reader` record goes first, so that
-    /// a crash can never give it again; then a new key, one epoch on, goes
-    /// to the person and to every reader whose key is the one remembered.
-    /// `409 epoch` means another phone rotated: the listing is read again
-    /// and the person may try again.
+    /// Takes the key from somebody: a new key, one epoch on, goes to
+    /// everybody the roster lists whose key is the one remembered and the
+    /// server's. `409 epoch` means another phone changed the vault: the
+    /// listing is read again and the person may try again.
     pub async fn health_unshare(
         &self,
         person: String,
         area: HealthArea,
         with: String,
     ) -> Result<(), CoreError> {
-        let (id, rotation) = self.unlocked(|session, stored| {
-            if with == stored.person {
-                return Err(CoreError::Invalid {
-                    reason: "a vault is taken from somebody else".to_owned(),
-                });
-            }
-            let handle = find_vault(session, stored, &person, area)?;
-            let (old, epoch) = session.writable(stored, &handle.id)?;
-            let new_epoch = epoch.checked_add(1).ok_or_else(|| CoreError::Invalid {
-                reason: "the vault's key cannot change again".to_owned(),
-            })?;
-            let read = self.read_all(session, &handle.id)?;
-            for (record, who, _) in readers(&read) {
-                if who == with {
-                    self.seal_remove(session, stored, &handle.id, record)?;
-                }
-            }
-            let new = VaultKey::generate().map_err(crypto)?;
-            let previous = seal_previous(&new, &old, &handle.id, new_epoch).map_err(crypto)?;
-            let mine = *session.identity.public();
-            let mut recipients = vec![(stored.person.clone(), mine)];
-            for (_, who, key) in readers(&read) {
-                // The vault decides who is a reader, not the server. A key
-                // that is not the one remembered and the server's gets no
-                // key: it was not the one that was shared with.
-                let eligible = who != with
-                    && who != stored.person
-                    && recipients.iter().all(|(person, _)| person != who)
-                    && stored.pins.pins.get(who).is_some_and(|pin| pin.key == key)
-                    && stored.server_key(who) == Some(key)
-                    && self.shares_household(&person, who)?;
-                if eligible && let Ok(public) = PublicKey::from_text(key) {
-                    recipients.push((who.to_owned(), public));
-                }
-            }
-            let mut grants = Vec::new();
-            for (who, public) in &recipients {
-                let place = GrantPlace {
-                    vault: &handle.id,
-                    epoch: new_epoch,
-                    subject: &person,
-                    sender: &stored.person,
-                    recipient: who,
-                };
-                let sealed = seal_grant(&new, area.code(), &place, &session.identity, public)
-                    .map_err(crypto)?;
-                grants.push(NewGrant {
-                    person_id: who.clone(),
-                    recipient_key: public.to_text(),
-                    sealed: URL_SAFE_NO_PAD.encode(sealed),
-                });
-            }
-            Ok((
-                handle.id,
-                RotateVault {
-                    epoch: new_epoch,
-                    previous: URL_SAFE_NO_PAD.encode(previous),
-                    grants,
-                },
-            ))
+        let listing = self.hold_listing().await;
+        let id = self.writable_vault(&person, area)?;
+        self.change_members(&listing, &id, Members::Unshare(with))
+            .await
+    }
+
+    /// Makes a grown-up of the child's households a guardian too, in every
+    /// vault of the child this phone may change: they may then give and take
+    /// keys, and write.
+    pub async fn health_add_guardian(&self, child: String, with: String) -> Result<(), CoreError> {
+        if !self.is_guardian_of(&child, &with)? {
+            return Err(problem(HealthProblem::NotAllowed));
+        }
+        let listing = self.hold_listing().await;
+        let ids = self.unlocked(|session, stored| {
+            Ok(stored
+                .kept
+                .iter()
+                .filter(|kept| kept.vault.person_id == child)
+                .filter(|kept| session.opened(&kept.vault.id).is_ok_and(|o| o.can_write))
+                .map(|kept| kept.vault.id.clone())
+                .collect::<Vec<_>>())
         })?;
-        let sent: Result<Vault, CoreError> = self
-            .call(
-                "POST",
-                &vault_path(&id, health_paths::ROTATE_SUFFIX),
-                Some(&rotation),
-            )
-            .await;
-        // The new key is used once the listing shows it, and not before.
-        let refreshed = self.fetch_health().await;
-        sent?;
-        refreshed
+        if ids.is_empty() {
+            return Err(problem(HealthProblem::NotAllowed));
+        }
+        for id in ids {
+            self.change_members(&listing, &id, Members::AddKeeper(with.clone()))
+                .await?;
+        }
+        Ok(())
     }
 
     /// Makes the vaults of a child, who has no phone or is not yet old
-    /// enough to have their own: the person and the other `guardians` get
-    /// the keys, and the vaults name them as readers.
+    /// enough to have their own: the person and the other `guardians` are
+    /// the ones who look after them, and get the keys.
     pub async fn health_set_up_child(
         &self,
         child: String,
         guardians: Vec<String>,
     ) -> Result<(), CoreError> {
         let me = self.me()?;
-        let grown_up = |person: &str| {
-            self.households().map(|households| {
-                households.iter().any(|household| {
-                    let role = |id: &str| {
-                        household
-                            .members
-                            .iter()
-                            .find(|member| member.person_id == id)
-                            .map(|member| member.role)
-                    };
-                    role(&child) == Some(MemberRole::Child)
-                        && matches!(role(person), Some(MemberRole::Admin | MemberRole::Adult))
-                })
-            })
-        };
         for guardian in std::iter::once(&me).chain(&guardians) {
-            if !grown_up(guardian)? {
+            if !self.is_guardian_of(&child, guardian)? {
                 return Err(problem(HealthProblem::NotAllowed));
             }
         }
-        self.fetch_health().await?;
-        let identity = self.unlocked(|session, stored| {
-            if stored.vaults.iter().any(|vault| vault.person_id == child) {
+        let listing = self.hold_listing().await;
+        self.fetch_health(&listing).await?;
+        self.unlocked(|_, stored| {
+            if stored.kept.iter().any(|kept| kept.vault.person_id == child) {
                 return Err(problem(HealthProblem::AlreadySetUp));
             }
-            Ok(session.identity.clone())
-        })?;
-        self.vault_create(&identity, &child, &guardians).await?;
-        self.unlocked(|session, stored| {
-            let made: Vec<String> = stored
-                .vaults
-                .iter()
-                .filter(|vault| vault.person_id == child)
-                .map(|vault| vault.id.clone())
-                .collect();
-            for vault in made {
-                for guardian in &guardians {
-                    if *guardian == stored.person {
-                        continue;
-                    }
-                    let key = stored
-                        .server_key(guardian)
-                        .ok_or_else(|| problem(HealthProblem::NoKeys))?
-                        .to_owned();
-                    self.put_reader(session, stored, &vault, guardian, &key)?;
-                }
-            }
             Ok(())
-        })
+        })?;
+        match self.vault_create(&listing, &child, &guardians).await {
+            Err(CoreError::Server {
+                status: 409, code, ..
+            }) if code == "vaults_exist" => Err(problem(HealthProblem::AlreadySetUp)),
+            other => other,
+        }
     }
 
     /// Erases a vault and everything in it, for everybody. Whoever manages
@@ -949,17 +1103,59 @@ impl Core {
         person: String,
         area: HealthArea,
     ) -> Result<(), CoreError> {
-        let id = self.unlocked(|session, stored| {
-            let handle = find_vault(session, stored, &person, area)?;
-            if !handle.can_write {
-                return Err(problem(HealthProblem::NotAllowed));
-            }
-            Ok(handle.id)
-        })?;
+        let listing = self.hold_listing().await;
+        let id = self.writable_vault(&person, area)?;
         self.call_empty("DELETE", &vault_path(&id, "")).await?;
         // Edits that were not sent have nothing left to go to.
-        self.local.forget_space(&id)?;
-        self.fetch_health().await
+        self.health_step(|_, stored| {
+            stored.pins.vaults.remove(&id);
+            stored.pins.gone.insert(id.clone());
+            stored.kept.retain(|kept| kept.vault.id != id);
+            self.local.forget_space(&id)
+        })?;
+        self.fetch_health(&listing).await
+    }
+
+    /// Lets go of what this phone still holds of vaults of a person that
+    /// are gone from the server, or that it does not believe: the copies
+    /// and what was never sent are deleted. Afterwards new vaults can be
+    /// made.
+    pub async fn health_forget_vaults(&self, person: String) -> Result<(), CoreError> {
+        let listing = self.hold_listing().await;
+        self.fetch_health(&listing).await?;
+        self.health_step(|_, stored| {
+            let forgotten: Vec<(String, bool)> = stored
+                .kept
+                .iter()
+                .filter(|kept| kept.vault.person_id == person)
+                .filter(|kept| {
+                    kept.problem == Some(HealthProblem::Missing)
+                        || !kept.trusted
+                        || (kept.problem == Some(HealthProblem::WentBack) && kept.behind.is_none())
+                })
+                .map(|kept| {
+                    (
+                        kept.vault.id.clone(),
+                        kept.problem == Some(HealthProblem::Missing),
+                    )
+                })
+                .collect();
+            for (id, erased) in forgotten {
+                if erased {
+                    stored.pins.gone.insert(id.clone());
+                }
+                stored.pins.vaults.remove(&id);
+                stored.kept.retain(|kept| kept.vault.id != id);
+                self.local.forget_space(&id)?;
+            }
+            let held: HashSet<String> = stored.kept.iter().map(|k| k.vault.id.clone()).collect();
+            stored
+                .pins
+                .vaults
+                .retain(|id, memory| memory.subject != person || held.contains(id));
+            Ok(())
+        })?;
+        self.fetch_health(&listing).await
     }
 
     /// Adds somebody without a phone of their own to a household: a child
@@ -983,11 +1179,77 @@ impl Core {
 }
 
 impl Core {
+    /// The id of the vault of `person` for `area` that this phone may
+    /// change.
+    fn writable_vault(&self, person: &str, area: HealthArea) -> Result<String, CoreError> {
+        self.unlocked(|session, stored| {
+            let handle = find_vault(session, stored, person, area)?;
+            if !handle.can_write {
+                return Err(problem(HealthProblem::NotAllowed));
+            }
+            Ok(handle.id)
+        })
+    }
+
+    /// The members of a roster other than this person, as the app shows
+    /// them.
+    fn readers_of(
+        &self,
+        stored: &Stored,
+        vault: &Vault,
+        name: &impl Fn(&str) -> String,
+    ) -> Vec<VaultReader> {
+        let Ok(chain) = trust::read(vault) else {
+            return Vec::new();
+        };
+        let Some(last) = chain.rosters.last() else {
+            return Vec::new();
+        };
+        last.members
+            .iter()
+            .filter(|member| member.person != stored.person)
+            .map(|member| {
+                let pinned = stored
+                    .pins
+                    .pins
+                    .get(&member.person)
+                    .map(|pin| pin.key.as_str());
+                let server = stored.server_key(&member.person);
+                VaultReader {
+                    name: name(&member.person),
+                    trust: stored.trust(&member.person),
+                    person_id: member.person.clone(),
+                    needs_reshare: !member.given
+                        || server != Some(member.key.as_str())
+                        || pinned != Some(member.key.as_str()),
+                    manages: member.manages,
+                }
+            })
+            .collect()
+    }
+
     /// Whether two people are in one household of this phone's person.
-    fn shares_household(&self, a: &str, b: &str) -> Result<bool, CoreError> {
+    pub(crate) fn shares_household(&self, a: &str, b: &str) -> Result<bool, CoreError> {
+        Ok(a == b
+            || self.households()?.iter().any(|household| {
+                let has = |id: &str| household.members.iter().any(|m| m.person_id == id);
+                has(a) && has(b)
+            }))
+    }
+
+    /// Whether `person` is an admin or adult of a household that the child
+    /// is a child in: somebody who may look after the child's vaults.
+    fn is_guardian_of(&self, child: &str, person: &str) -> Result<bool, CoreError> {
         Ok(self.households()?.iter().any(|household| {
-            let has = |id: &str| household.members.iter().any(|m| m.person_id == id);
-            has(a) && has(b)
+            let role = |id: &str| {
+                household
+                    .members
+                    .iter()
+                    .find(|member| member.person_id == id)
+                    .map(|member| member.role)
+            };
+            role(child) == Some(MemberRole::Child)
+                && matches!(role(person), Some(MemberRole::Admin | MemberRole::Adult))
         }))
     }
 }

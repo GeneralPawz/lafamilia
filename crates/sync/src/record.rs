@@ -153,6 +153,18 @@ impl Record {
         }
     }
 
+    /// Like [`Record::restamp`], and the field the edit set gets another
+    /// value too: for a sealed field that was sealed again with the new
+    /// stamp inside.
+    pub fn restamp_with(&mut self, old: Stamp, new: Stamp, field: &str, value: Value) {
+        self.restamp(old, new);
+        if let Some(held) = self.fields.get_mut(field)
+            && held.stamp == new
+        {
+            held.value = value;
+        }
+    }
+
     /// The latest stamp the record has seen.
     pub fn latest(&self) -> Option<Stamp> {
         self.fields
@@ -222,6 +234,25 @@ mod tests {
             record.live().collect::<Vec<_>>(),
             [("title", &json!("New"))]
         );
+    }
+
+    #[test]
+    fn restamping_moves_one_edit_and_swaps_the_value_of_the_field_it_set() {
+        let mut record = Record::default();
+        record.apply(at(900, 1), &set("a", json!("sealed a")));
+        record.apply(at(10, 1), &set("b", json!("sealed b")));
+        record.restamp_with(at(900, 1), at(20, 1), "a", json!("sealed again"));
+        assert_eq!(record.get("a"), Some(&json!("sealed again")));
+        assert_eq!(record.get("b"), Some(&json!("sealed b")));
+        assert_eq!(record.latest(), Some(at(20, 1)));
+        // A field that another edit has since replaced keeps its value.
+        record.apply(at(30, 2), &set("a", json!("newer")));
+        record.restamp_with(at(20, 1), at(25, 1), "a", json!("stale"));
+        assert_eq!(record.get("a"), Some(&json!("newer")));
+        // A deletion is moved too.
+        record.apply(at(800, 1), &Change::Delete);
+        record.restamp_with(at(800, 1), at(40, 1), "a", json!("unused"));
+        assert_eq!(record.latest(), Some(at(40, 1)));
     }
 
     #[test]
