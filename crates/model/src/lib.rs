@@ -18,6 +18,7 @@ mod ics;
 mod quick;
 pub mod recipe;
 mod repeat;
+mod shop;
 mod task;
 mod taskrec;
 
@@ -31,6 +32,7 @@ pub use event::{Event, EventError, MAX_EVENT_DAYS, Occurrence, Shown};
 pub use ics::{Entry, Feed, When};
 pub use quick::{Amount, Found, Person, Quick, What, read, read_amount};
 pub use repeat::{Due, MAX_EVERY, Repeat, RepeatError, Series, counts_for, next_due, open_on};
+pub use shop::{OTHER, SECTIONS, guess_section, normalise};
 pub use task::{
     Completion, Schedule, Standing, Status, counted, last_counted, last_doer, status, turn,
     upcoming, within,
