@@ -4,7 +4,7 @@ A family's own place for chores, a shared calendar, lists, recipes, the home
 and what is in it, and health records. You run the server yourself; the
 family's data stays on it.
 
-![Today, calendar, shopping list, a recipe, the floor plan, and Today in the dark](docs/pictures/app.png)
+![Today, the agenda, the shopping list, a recipe, the floor plan, the pin board, fitness, and Today in the dark](docs/pictures/app.png)
 
 - **Tasks**: chores that repeat and rotate, routines for mornings and
   evenings, points and pocket money, photos as proof.
