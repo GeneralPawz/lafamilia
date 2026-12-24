@@ -156,8 +156,11 @@ impl Core {
             .map(|(id, record)| {
                 let every_days = int(&record, "every_days").unwrap_or(30).clamp(1, 3650) as u32;
                 let last_done = number(&record, "done").map(|done| done as i64);
-                let days_left = last_done
-                    .map(|done| (done + i64::from(every_days) * DAY - now).div_euclid(DAY) as i32);
+                // By the calendar, not by the hour: done at noon today, a job
+                // of every 30 days is due in 30 days, not in 29.
+                let days_left = last_done.map(|done| {
+                    (done.div_euclid(DAY) + i64::from(every_days) - now.div_euclid(DAY)) as i32
+                });
                 let room = text(&record, "room").filter(|room| !room.is_empty());
                 MaintenanceInfo {
                     id,

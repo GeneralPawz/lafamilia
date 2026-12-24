@@ -270,8 +270,8 @@ fn jobs_that_come_round_say_when_they_are_due() {
         seen,
         [
             (filter.as_str(), MaintenanceState::Due, None),
-            (smoke.as_str(), MaintenanceState::Due, Some(-11)),
-            (boiler.as_str(), MaintenanceState::Soon, Some(4)),
+            (smoke.as_str(), MaintenanceState::Due, Some(-10)),
+            (boiler.as_str(), MaintenanceState::Soon, Some(5)),
         ]
     );
     assert_eq!(jobs[2].room_name.as_deref(), Some("Keller"));
@@ -281,7 +281,7 @@ fn jobs_that_come_round_say_when_they_are_due() {
     let done = jobs.last().unwrap();
     assert_eq!(
         (done.id.as_str(), done.state, done.days_left),
-        (filter.as_str(), MaintenanceState::Fine, Some(89))
+        (filter.as_str(), MaintenanceState::Fine, Some(90))
     );
 
     assert!(matches!(
