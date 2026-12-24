@@ -20,7 +20,7 @@ use url::Url;
 use crate::calendar::path_segment;
 use crate::family::now_millis;
 use crate::home::{named, number, text};
-use crate::{Core, CoreError, refusal};
+use crate::{Core, CoreError, Need, refusal};
 
 const LIST: &str = "list";
 const ENTRY: &str = "entry";
@@ -443,6 +443,31 @@ impl Core {
             + 1.0
     }
 
+    /// Adds to the open entry of the same product, or makes a new one.
+    fn gather(&self, space: &str, list: &str, fresh: Fresh<'_>) -> Result<String, CoreError> {
+        let key = normalise(&fresh.name);
+        for entry in self.entries_of(space, list)? {
+            if !entry.open() || normalise(&entry.name) != key {
+                continue;
+            }
+            let Some((total, total_unit)) =
+                added((entry.quantity, &entry.unit), (fresh.quantity, &fresh.unit))
+            else {
+                continue;
+            };
+            let mut fields = vec![("quantity", json!(total))];
+            if total_unit != entry.unit {
+                fields.push(("unit", json!(total_unit)));
+            }
+            if let (None, Some(item)) = (&entry.item, fresh.item) {
+                fields.push(("item", json!(item)));
+            }
+            self.put(space, &entry.id, fields)?;
+            return Ok(entry.id);
+        }
+        self.make_entry(space, list, fresh)
+    }
+
     fn make_entry(&self, space: &str, list: &str, new: Fresh<'_>) -> Result<String, CoreError> {
         let order = Self::next_order(&self.entries_of(space, list)?);
         self.create(
@@ -771,26 +796,20 @@ impl Core {
         };
         let unit = short(&read.unit, 12, "a unit")?;
         let by = short(&person, 80, "a person")?;
-        if row.kind != ListKind::Wishes {
-            let key = normalise(&name);
-            for entry in self.entries_of(&space, &list)? {
-                if !entry.open() || normalise(&entry.name) != key {
-                    continue;
-                }
-                let Some((total, total_unit)) =
-                    added((entry.quantity, &entry.unit), (quantity, &unit))
-                else {
-                    continue;
-                };
-                let mut fields = vec![("quantity", json!(total))];
-                if total_unit != entry.unit {
-                    fields.push(("unit", json!(total_unit)));
-                }
-                self.put(&space, &entry.id, fields)?;
-                return Ok(entry.id);
-            }
+        if row.kind == ListKind::Wishes {
+            return self.make_entry(
+                &space,
+                &list,
+                Fresh {
+                    name,
+                    quantity,
+                    unit,
+                    item: None,
+                    by: &by,
+                },
+            );
         }
-        self.make_entry(
+        self.gather(
             &space,
             &list,
             Fresh {
@@ -801,6 +820,39 @@ impl Core {
                 by: &by,
             },
         )
+    }
+
+    /// Puts what recipes need and the household has not got on a list:
+    /// added to what is open there already, linked to the supply it is
+    /// missing from. Returns how many things were missing.
+    pub fn add_missing(
+        &self,
+        space: String,
+        list: String,
+        needs: Vec<Need>,
+        person: String,
+        today: String,
+    ) -> Result<u32, CoreError> {
+        let row = self.list_row(&space, &list)?;
+        if row.kind == ListKind::Wishes {
+            return Err(invalid("a wishlist is not for cooking"));
+        }
+        let by = short(&person, 80, "a person")?;
+        let missing = self.missing(space.clone(), needs, today)?;
+        for thing in &missing {
+            self.gather(
+                &space,
+                &list,
+                Fresh {
+                    name: named(&thing.name)?,
+                    quantity: thing.quantity,
+                    unit: short(&thing.unit, 12, "a unit")?,
+                    item: thing.item.as_deref(),
+                    by: &by,
+                },
+            )?;
+        }
+        Ok(missing.len() as u32)
     }
 
     /// Ticks an entry off, or takes the tick back.

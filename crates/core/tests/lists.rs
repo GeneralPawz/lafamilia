@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use common::Phone;
 use lafamilia_core::{
-    Core, CoreError, EntryDraft, EntryInfo, ItemDraft, ListDraft, ListInfo, ListKind, shop_sections,
+    Core, CoreError, EntryDraft, EntryInfo, IngredientDraft, ItemDraft, ListDraft, ListInfo,
+    ListKind, Need, RecipeDraft, shop_sections,
 };
 
 const SPACE: &str = "home";
@@ -753,4 +754,78 @@ fn the_same_wish_typed_twice_stays_two_wishes() {
             .unwrap();
     }
     assert_eq!(home.names(&wishes), ["Buch", "Buch"]);
+}
+
+#[test]
+fn what_a_recipe_lacks_joins_what_is_on_the_list_already() {
+    let home = Home::new();
+    let flour = home
+        .core
+        .save_item(
+            SPACE.to_owned(),
+            ItemDraft {
+                id: String::new(),
+                name: "Mehl".to_owned(),
+                unit: "g".to_owned(),
+                quantity: 100.0,
+                minimum: 0.0,
+                best_before: None,
+                barcode: String::new(),
+                note: String::new(),
+                place: None,
+            },
+            TODAY.to_owned(),
+        )
+        .unwrap();
+    let recipe = home
+        .core
+        .save_recipe(
+            SPACE.to_owned(),
+            RecipeDraft {
+                id: String::new(),
+                title: "Pfannkuchen".to_owned(),
+                note: String::new(),
+                servings: 2.0,
+                servings_unit: String::new(),
+                prep_minutes: 5,
+                cook_minutes: 15,
+                tags: Vec::new(),
+                source: String::new(),
+                ingredients: ["200 g Mehl", "300 ml Milch", "1 Prise Salz"]
+                    .map(|line| IngredientDraft {
+                        id: String::new(),
+                        line: line.to_owned(),
+                    })
+                    .to_vec(),
+                steps: vec!["Rühren und backen.".to_owned()],
+            },
+            ROSA.to_owned(),
+        )
+        .unwrap();
+    home.quick("1 l Milch");
+    let needs = vec![Need {
+        recipe,
+        servings: 4.0,
+    }];
+    let count = home
+        .core
+        .add_missing(
+            SPACE.to_owned(),
+            home.shopping.clone(),
+            needs,
+            ROSA.to_owned(),
+            TODAY.to_owned(),
+        )
+        .unwrap();
+    // Salt is always there; milk adds up with what was written before.
+    assert_eq!(count, 2);
+    let open = home.open(&home.shopping);
+    assert_eq!(open.len(), 2);
+    let entry = |name: &str| open.iter().find(|entry| entry.name == name).unwrap();
+    assert_eq!(entry("Mehl").quantity, Some(300.0));
+    assert_eq!(entry("Mehl").item.as_deref(), Some(flour.as_str()));
+    assert_eq!(
+        (entry("Milch").quantity, entry("Milch").unit.as_str()),
+        (Some(1.6), "l")
+    );
 }
