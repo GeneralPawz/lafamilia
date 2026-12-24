@@ -71,7 +71,7 @@ fun View3D(scope: Scope, plan: HomePlan, highlight: String?, modifier: Modifier 
     }
     val context = LocalContext.current
     val tones = Look.tones
-    val scene = remember { HomeScene(context, floatArrayOf(tones.wash.red, tones.wash.green, tones.wash.blue)) }
+    val scene = remember { HomeScene(context) }
     // `null`: every storey.
     var level by rememberSaveable { mutableStateOf<Int?>(null) }
     var shownLevel by remember { mutableStateOf<Int?>(-99) }

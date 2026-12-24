@@ -3,9 +3,11 @@
 //!
 //! A wall is drawn from inside its room only. Looking at a home from
 //! outside, the walls towards the viewer are therefore not there, and the
-//! rooms lie open like a doll's house.
+//! rooms lie open like a doll's house. The tops of all walls are drawn, so
+//! that the rooms stay told apart where a wall is not.
 
-use crate::{OpeningKind, Plan, Room, fit_opening};
+use crate::shapes::{GLASS, blocks};
+use crate::{Furniture, OpeningKind, Plan, Room, fit_opening};
 
 /// The slab between two storeys, in centimetres.
 pub const STOREY_GAP: i32 = 30;
@@ -15,7 +17,11 @@ const WINDOW_SILL: i32 = 90;
 const WINDOW_TOP: i32 = 210;
 
 const WALL: [f32; 4] = [0.88, 0.86, 0.82, 1.0];
-const GLASS: [f32; 4] = [0.55, 0.75, 0.9, 0.35];
+/// The top of a wall, where the home is cut open: it draws the plan's
+/// lines into the model.
+const CUT: [f32; 4] = [0.30, 0.29, 0.33, 1.0];
+/// How wide the cut is, in centimetres, centred on the wall's line.
+const CUT_WIDTH: f64 = 10.0;
 /// What is looked for: a room's floor or a piece of furniture, and the
 /// marker that floats above it.
 pub const HIGHLIGHT: [f32; 4] = [1.0, 0.62, 0.0, 1.0];
@@ -32,18 +38,6 @@ const FLOORS: [[f32; 4]; 6] = [
     [0.60, 0.50, 0.50, 1.0],
     [0.55, 0.58, 0.40, 1.0],
 ];
-
-/// The colour of a piece of furniture, by what it is.
-fn furniture_color(shape: &str) -> [f32; 4] {
-    match shape {
-        "bed" | "single_bed" | "cot" => [0.36, 0.45, 0.66, 1.0],
-        "sofa" | "armchair" => [0.36, 0.55, 0.47, 1.0],
-        "fridge" | "washer" | "stove" | "dishwasher" => [0.85, 0.87, 0.9, 1.0],
-        "tub" | "shower" | "toilet" | "sink" => [0.93, 0.95, 0.97, 1.0],
-        "plant" => [0.25, 0.55, 0.25, 1.0],
-        _ => [0.50, 0.36, 0.24, 1.0],
-    }
-}
 
 /// The triangles of one colour.
 #[derive(Debug, Clone, PartialEq)]
@@ -152,51 +146,63 @@ pub fn model(plan: &Plan, only_level: Option<i32>, highlight: Option<&str>) -> M
             wall_face(&mut model, room, wall, base);
         }
         for furniture in &room.furniture {
-            let corners = furniture.corners();
             let marked = highlight == Some(furniture.id.as_str());
             if marked {
                 let at = (f64::from(furniture.at.x), f64::from(furniture.at.y));
                 marker(&mut model, at, base + f64::from(furniture.height.max(1)));
             }
-            let color = if marked {
-                HIGHLIGHT
-            } else {
-                furniture_color(&furniture.shape)
-            };
-            let part = model.part(color, false);
-            let at = |i: usize, up: i32| {
-                [
-                    metres(corners[i % 4].0),
-                    metres(base + f64::from(up)),
-                    metres(corners[i % 4].1),
-                ]
-            };
-            let top = furniture.height.max(1);
-            part.quad(
-                [at(0, top), at(1, top), at(2, top), at(3, top)],
-                [0.0, 1.0, 0.0],
-            );
-            for side in 0..4 {
-                let (a, b) = (corners[side], corners[(side + 1) % 4]);
-                // Away from the middle of the box.
-                let out = (
-                    (a.0 + b.0) / 2.0 - f64::from(furniture.at.x),
-                    (a.1 + b.1) / 2.0 - f64::from(furniture.at.y),
-                );
-                let length = out.0.hypot(out.1).max(f64::EPSILON);
-                part.quad(
-                    [
-                        at(side, 0),
-                        at(side + 1, 0),
-                        at(side + 1, top),
-                        at(side, top),
-                    ],
-                    [(out.0 / length) as f32, 0.0, (out.1 / length) as f32],
-                );
-            }
+            piece(&mut model, furniture, base, marked);
         }
     }
     model
+}
+
+/// A piece of furniture, block by block; all of it in the signal colour
+/// when it is what is looked for.
+fn piece(model: &mut Model, furniture: &Furniture, base: f64, marked: bool) {
+    let (sin, cos) = f64::from(furniture.turn).to_radians().sin_cos();
+    let (width, depth) = (f64::from(furniture.width), f64::from(furniture.depth));
+    let height = f64::from(furniture.height.max(1));
+    for block in blocks(&furniture.shape) {
+        let at = |x: f64, y: f64, z: f64| {
+            let (x, y) = ((x - 0.5) * width, (y - 0.5) * depth);
+            [
+                metres(f64::from(furniture.at.x) + x * cos - y * sin),
+                metres(base + z * height),
+                metres(f64::from(furniture.at.y) + x * sin + y * cos),
+            ]
+        };
+        let (x, y, z) = (block.x, block.y, block.z);
+        let color = if marked { HIGHLIGHT } else { block.color };
+        let part = model.part(color, false);
+        let ring = |up: f64| {
+            [
+                at(x.0, y.0, up),
+                at(x.1, y.0, up),
+                at(x.1, y.1, up),
+                at(x.0, y.1, up),
+            ]
+        };
+        let (low, high) = (ring(z.0), ring(z.1));
+        part.quad(high, [0.0, 1.0, 0.0]);
+        if z.0 > 0.0 {
+            part.quad(low, [0.0, -1.0, 0.0]);
+        }
+        let turned = |x: f64, y: f64| [(x * cos - y * sin) as f32, 0.0, (x * sin + y * cos) as f32];
+        let outward = [
+            turned(0.0, -1.0),
+            turned(1.0, 0.0),
+            turned(0.0, 1.0),
+            turned(-1.0, 0.0),
+        ];
+        for side in 0..4 {
+            let next = (side + 1) % 4;
+            part.quad(
+                [low[side], low[next], high[next], high[side]],
+                outward[side],
+            );
+        }
+    }
 }
 
 /// A small upright bar that floats above `at`, whose top stands `base`
@@ -313,7 +319,9 @@ fn wall_face(model: &mut Model, room: &Room, wall: usize, base: f64) {
         }
         if kind == OpeningKind::Window {
             model
-                .part(GLASS, true)
+                // Seen from inside only, as its wall is: a pane of a wall
+                // that is not drawn would hang in the air.
+                .part(GLASS, false)
                 .quad(face(from, to, sill, top), normal);
         }
         done = to;
@@ -323,6 +331,23 @@ fn wall_face(model: &mut Model, room: &Room, wall: usize, base: f64) {
             .part(WALL, false)
             .quad(face(done, length, 0.0, height), normal);
     }
+
+    // The cut goes on over doors and windows, and a little past the
+    // corners, where it meets the next wall's.
+    let half = CUT_WIDTH / 2.0;
+    let edge = |along: f64, side: f64| {
+        let [x, y, z] = at(along, height);
+        [x + metres(nx * side), y, z + metres(ny * side)]
+    };
+    model.part(CUT, false).quad(
+        [
+            edge(-half, -half),
+            edge(length + half, -half),
+            edge(length + half, half),
+            edge(-half, half),
+        ],
+        [0.0, 1.0, 0.0],
+    );
 }
 
 #[cfg(test)]
@@ -376,10 +401,14 @@ mod tests {
             None,
             None,
         );
-        assert_eq!(model.parts.len(), 2);
+        // The floor, the walls, and the cut along their tops.
+        assert_eq!(model.parts.len(), 3);
         assert!((area(part(&model, FLOORS[0])) - 12.0).abs() < 1e-3);
         assert!((area(part(&model, WALL)) - 14.0 * 2.5).abs() < 1e-3);
-        assert_eq!(model.bounds(), Some(([0.0, 0.0, 0.0], [4.0, 2.5, 3.0])));
+        assert_eq!(
+            model.bounds(),
+            Some(([-0.05, 0.0, -0.05], [4.05, 2.5, 3.05]))
+        );
     }
 
     #[test]
@@ -434,7 +463,6 @@ mod tests {
         let hole = 1.0 * 2.0 + 1.0 * 1.2;
         assert!((area(part(&model, WALL)) - (35.0 - hole)).abs() < 1e-3);
         assert!((area(part(&model, GLASS)) - 1.2).abs() < 1e-3);
-        assert!(part(&model, GLASS).double_sided);
     }
 
     #[test]
@@ -456,12 +484,18 @@ mod tests {
         assert_eq!(whole.bounds().unwrap().1[1], 2.8 + 2.5);
         let top = model(&plan, Some(1), None);
         assert_eq!(top.bounds().unwrap().0[1], 2.8);
-        let bed = part(&top, furniture_color("bed"));
-        // Turned a quarter: 1.6 m along x, 2 m along z; a top and four sides.
-        assert!((area(bed) - (3.2 + 2.0 * (1.6 + 2.0) * 0.5)).abs() < 1e-3);
-        let xs = bed.positions.iter().map(|p| p[0]);
-        assert!((xs.clone().fold(f32::MAX, f32::min) - 1.2).abs() < 1e-4);
-        assert!((xs.fold(f32::MIN, f32::max) - 2.8).abs() < 1e-4);
+        // Turned a quarter, the bed is 1.6 m along x and 2 m along z, its
+        // head towards the side that the turn put at the right.
+        let wood = blocks("bed")[0].color;
+        let xs = part(&top, wood).positions.iter().map(|p| p[0]);
+        let (left, right) = (
+            xs.clone().fold(f32::MAX, f32::min),
+            xs.fold(f32::MIN, f32::max),
+        );
+        assert!(
+            (left - 1.2).abs() < 1e-3 && (right - 2.816).abs() < 1e-3,
+            "{left} {right}"
+        );
     }
 
     #[test]

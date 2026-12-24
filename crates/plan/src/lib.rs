@@ -12,6 +12,7 @@ mod edit;
 mod glb;
 mod mesh;
 mod outline;
+mod shapes;
 
 pub use edit::{Hit, fit_opening, hit, nearest_wall, snap_corner, snap_room, snap_wall};
 pub use glb::glb;

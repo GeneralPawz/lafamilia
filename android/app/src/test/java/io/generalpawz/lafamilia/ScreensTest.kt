@@ -155,6 +155,15 @@ class ScreensTest {
         compose.onRoot().performTouchInput { click(Offset(width * 0.42f, height * 0.38f)) }
         see("Eigenschaften")
     }
+    /** The model of the 3D view as a file, which any glTF viewer shows: Filament has no place to draw in here. */
+    @Test fun model() {
+        assumeTrue("home-model".contains(System.getProperty("lafamilia.only").orEmpty()))
+        val folder = File(System.getProperty("lafamilia.shots")!!).apply { mkdirs() }
+        val core = demoCore(Stage.Full)
+        File(folder, "home.glb").writeBytes(core.homeModel(SPACE, null, null))
+        File(folder, "home-marked.glb").writeBytes(core.homeModel(SPACE, 0, "seed-item-milk"))
+    }
+
     @Test fun rooms() = shot("home-rooms", route = "home_rooms") { see("Flur") }
     @Test fun roomSheet() = shot("home-room-sheet", route = "home_rooms") { tap("Küche"); see("Deckenhöhe") }
     @Test fun addRoom() = shot("home-room-add", route = "home_rooms") { see("Flur"); described("Neu").performClick(); see("Beginnen mit") }

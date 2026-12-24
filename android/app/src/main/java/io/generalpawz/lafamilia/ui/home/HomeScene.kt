@@ -16,6 +16,7 @@ import com.google.android.filament.IndirectLight
 import com.google.android.filament.LightManager
 import com.google.android.filament.SwapChain
 import com.google.android.filament.ToneMapper
+import com.google.android.filament.View as FilamentView
 import com.google.android.filament.Viewport
 import com.google.android.filament.android.DisplayHelper
 import com.google.android.filament.android.UiHelper
@@ -25,6 +26,7 @@ import com.google.android.filament.gltfio.Gltfio
 import com.google.android.filament.gltfio.ResourceLoader
 import com.google.android.filament.gltfio.UbershaderProvider
 import java.nio.ByteBuffer
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
@@ -34,11 +36,10 @@ import kotlin.math.tan
  * The home in 3D: a [view] that shows the model the core hands over, and a
  * camera that circles it. Everything is given back when the view leaves
  * the screen.
- *
- * [background] is the colour behind the model: red, green and blue from 0 to 1.
+ * What is behind the model shows through.
  */
-internal class HomeScene(context: Context, background: FloatArray) {
-    val view = TextureView(context)
+internal class HomeScene(context: Context) {
+    val view = TextureView(context).apply { isOpaque = false }
 
     private val choreographer = Choreographer.getInstance()
     private val engine: Engine = run {
@@ -90,9 +91,12 @@ internal class HomeScene(context: Context, background: FloatArray) {
         picture.camera = camera
         camera.setExposure(16f, 1f / 125f, 100f)
         picture.colorGrading = grading
+        // The page itself is the background, in exactly its own colour.
+        picture.blendMode = FilamentView.BlendMode.TRANSLUCENT
+        uiHelper.isOpaque = false
         renderer.clearOptions = renderer.clearOptions.apply {
             clear = true
-            clearColor = doubleArrayOf(background[0].toDouble(), background[1].toDouble(), background[2].toDouble(), 1.0)
+            clearColor = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
         }
         picture.ambientOcclusionOptions = picture.ambientOcclusionOptions.apply { enabled = true }
         picture.multiSampleAntiAliasingOptions = picture.multiSampleAntiAliasingOptions.apply { enabled = true }
@@ -174,14 +178,36 @@ internal class HomeScene(context: Context, background: FloatArray) {
                 val box = loaded.boundingBox
                 val (centre, half) = box.center to box.halfExtent
                 if (half.any { it > 0f }) {
-                    target[0] = centre[0]
-                    target[1] = centre[1] - half[1]
-                    target[2] = centre[2]
-                    distance = max(half[0], half[2]).coerceAtLeast(1.5f) * 2.9f + half[1] * 2f
+                    for (axis in 0..2) target[axis] = centre[axis]
+                    distance = distanceFor(half)
                     fitted = true
                 }
             }
         }
+    }
+
+    /**
+     * How far back the camera has to be for a box of these half sizes
+     * around its target to fit the picture, from where it looks now.
+     */
+    private fun distanceFor(half: FloatArray): Float {
+        val up = tan(Math.toRadians(FIELD / 2)).toFloat()
+        val side = up * width / height
+        val (sinA, cosA) = sin(around) to cos(around)
+        val (sinV, cosV) = sin(above) to cos(above)
+        var needed = 1.5f
+        for (corner in 0 until 8) {
+            val x = if (corner and 1 == 0) -half[0] else half[0]
+            val y = if (corner and 2 == 0) -half[1] else half[1]
+            val z = if (corner and 4 == 0) -half[2] else half[2]
+            // The corner as the camera sees it: to the right, up, and nearer.
+            val right = x * cosA - z * sinA
+            val level = x * sinA + z * cosA
+            val nearer = level * cosV + y * sinV
+            val high = y * cosV - level * sinV
+            needed = max(needed, nearer + max(abs(right) / side, abs(high) / up))
+        }
+        return needed * 1.08f
     }
 
     /** Turns the camera around the home and lifts or lowers it, by fractions of the picture. */
