@@ -105,12 +105,33 @@ impl Record {
 
     /// The fields that have a value, by name.
     pub fn live(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.live_at().map(|(name, value, _)| (name, value))
+    }
+
+    /// The fields that have a value, by name, with the stamp of each.
+    pub fn live_at(&self) -> impl Iterator<Item = (&str, &Value, Stamp)> {
         self.fields
             .iter()
             .filter(|(_, field)| {
                 !field.value.is_null() && self.deleted.is_none_or(|deleted| field.stamp > deleted)
             })
-            .map(|(name, field)| (name.as_str(), &field.value))
+            .map(|(name, field)| (name.as_str(), &field.value, field.stamp))
+    }
+
+    /// Every field with its stamp, live or not, and the deletion under the
+    /// empty name. Two records with the same versions hold the same
+    /// operations, so it tells whether something read from a record is
+    /// still current.
+    pub fn versions(&self) -> Vec<(String, Stamp)> {
+        let deleted = self.deleted.map(|stamp| (String::new(), stamp));
+        deleted
+            .into_iter()
+            .chain(
+                self.fields
+                    .iter()
+                    .map(|(name, field)| (name.clone(), field.stamp)),
+            )
+            .collect()
     }
 
     /// Whether nothing of the record is left to show.
@@ -211,6 +232,30 @@ mod tests {
         assert_eq!(record.get("note"), None);
         assert!(record.is_gone());
         assert_eq!(record.latest(), Some(at(11, 1)));
+    }
+
+    #[test]
+    fn versions_list_every_field_and_the_deletion() {
+        let mut record = Record::default();
+        assert!(record.versions().is_empty());
+        record.apply(at(10, 1), &set("title", json!("Old")));
+        record.apply(at(11, 1), &set("note", Value::Null));
+        record.apply(at(12, 1), &Change::Delete);
+        assert!(record.is_gone());
+        assert_eq!(
+            record.versions(),
+            [
+                (String::new(), at(12, 1)),
+                ("note".to_owned(), at(11, 1)),
+                ("title".to_owned(), at(10, 1)),
+            ]
+        );
+        // Only what is live comes with its stamp.
+        record.apply(at(13, 2), &set("title", json!("New")));
+        assert_eq!(
+            record.live_at().collect::<Vec<_>>(),
+            [("title", &json!("New"), at(13, 2))]
+        );
     }
 
     #[test]

@@ -1314,6 +1314,90 @@ fn file(path: &std::path::Path) -> Vec<u8> {
     std::fs::read(path).unwrap_or_default()
 }
 
+/// Every op a phone sent for a vault.
+fn sent_ops(member: &Member, vault: &str) -> Vec<Op> {
+    member
+        .phone
+        .http
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, url, _)| url.ends_with("/v1/sync"))
+        .filter_map(|(_, _, body)| serde_json::from_slice::<SyncRequest>(body).ok())
+        .filter(|request| request.space == vault)
+        .flat_map(|request| request.ops)
+        .collect()
+}
+
+#[tokio::test]
+async fn old_ciphertext_under_a_new_stamp_does_not_open() {
+    let (_family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let vault = rosa.vault(&me, HealthArea::Illness);
+    let record = rosa.write(&vault, "medication", "dose 10");
+    let gone = rosa.write(&vault, "episode", "deleted one");
+    rosa.sync().await;
+    let old = sent_ops(&rosa, &vault.id);
+    rosa.put(&vault, &record, &[("note", "dose 5")]);
+    rosa.core.vault_delete(&vault, &gone).unwrap();
+    rosa.sync().await;
+    assert_eq!(rosa.notes(&vault), set(&["dose 5"]));
+    // The server passes the first operations on again, each with a stamp
+    // a minute later than it was made at.
+    let id = vault.id.clone();
+    rosa.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/sync") {
+            let asked: SyncRequest =
+                serde_json::from_slice(request.body.as_ref().unwrap()).unwrap();
+            if asked.space == id {
+                let mut answer: SyncResponse = serde_json::from_slice(&response.body).unwrap();
+                for op in &old {
+                    let mut op = op.clone();
+                    op.stamp.millis += 60_000;
+                    answer.changes.push(op);
+                }
+                response.body = serde_json::to_vec(&answer).unwrap();
+            }
+        }
+        response
+    });
+    rosa.sync().await;
+    rosa.phone.http.honest();
+    let read = rosa.core.vault_records(&vault).unwrap();
+    assert_eq!(rosa.notes(&vault), set(&[]));
+    assert_eq!(read.unreadable, 2);
+}
+
+#[tokio::test]
+async fn an_edit_that_arrives_late_shows_without_locking() {
+    let (family, one) = Family::start().await;
+    one.set_up().await;
+    let two = family.another_phone(&one).await;
+    two.core.health_refresh().await.unwrap();
+    let HealthState::WaitingForLink { qr, .. } = two.core.health_begin_link().unwrap() else {
+        panic!("a second phone waits for a link");
+    };
+    one.core.health_approve_link(qr).await.unwrap();
+    two.core.health_poll_link().await.unwrap();
+    let me = one.id();
+    let v1 = one.vault(&me, HealthArea::Illness);
+    let v2 = two.vault(&me, HealthArea::Illness);
+    let record = one.core.new_record_id().unwrap();
+    one.put(&v1, &record, &[("note", "dose 10")]);
+    one.sync().await;
+    two.sync().await;
+    // One changes the dose offline; two then changes something else and looks.
+    one.put(&v1, &record, &[("note", "dose 5")]);
+    two.put(&v2, &record, &[("doctor", "Lee")]);
+    assert_eq!(two.notes(&v2), set(&["dose 10"]));
+    two.sync().await;
+    one.sync().await;
+    two.sync().await;
+    assert_eq!(two.notes(&v2), set(&["dose 5"]));
+}
+
 #[tokio::test]
 async fn only_ciphertext_arrives() {
     let (family, rosa, ben) = rosa_and_ben().await;

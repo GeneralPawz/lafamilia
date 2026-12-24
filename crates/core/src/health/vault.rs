@@ -18,7 +18,7 @@ use lafamilia_crypto::{
     EntryPlace, GrantPlace, Identity, PublicKey, VaultKey, Zeroizing, entry_epoch, open_entry,
     seal_entry, seal_grant, seal_previous,
 };
-use lafamilia_sync::{Change, Record};
+use lafamilia_sync::{Change, Record, Stamp};
 use serde_json::Value;
 
 use super::{
@@ -91,6 +91,7 @@ fn open_slot(
     record: &str,
     slot: &str,
     value: &Value,
+    stamp: Stamp,
 ) -> Option<Record> {
     let bytes = URL_SAFE_NO_PAD.decode(value.as_str()?).ok()?;
     let epoch = entry_epoch(&bytes).ok()?;
@@ -102,30 +103,34 @@ fn open_slot(
         epoch,
     };
     let plain = open_entry(key, &place, &bytes).ok()?;
-    serde_json::from_slice::<Record>(&plain).ok()
+    let inner = serde_json::from_slice::<Record>(&plain).ok()?;
+    // The server stamps what it passes on; old content under a new stamp
+    // is not this slot's latest edit.
+    (inner.latest() == Some(stamp)).then_some(inner)
 }
 
 impl Session {
     /// A record as the merge of its slots, and how many slots did not
-    /// open. Reused while the outer record's latest stamp is the same.
+    /// open. Reused while no field of the outer record, nor its deletion,
+    /// has another stamp.
     pub(crate) fn read(
         &mut self,
         vault: &str,
         record: &str,
         outer: &Record,
     ) -> Result<(Record, u32), HealthProblem> {
-        let stamp = outer.latest();
+        let versions = outer.versions();
         let at = (vault.to_owned(), record.to_owned());
         if let Some(cached) = self.cache.get(&at)
-            && cached.stamp == stamp
+            && cached.versions == versions
         {
             return Ok((cached.record.clone(), cached.unreadable));
         }
         let keys = &self.opened(vault)?.keys;
         let mut merged = Record::default();
         let mut unreadable = 0;
-        for (slot, value) in outer.live() {
-            match open_slot(keys, vault, record, slot, value) {
+        for (slot, value, stamp) in outer.live_at() {
+            match open_slot(keys, vault, record, slot, value, stamp) {
                 Some(inner) => merged.merge(&inner),
                 None => unreadable += 1,
             }
@@ -133,7 +138,7 @@ impl Session {
         self.cache.insert(
             at,
             super::Cached {
-                stamp,
+                versions,
                 record: merged.clone(),
                 unreadable,
             },
@@ -147,9 +152,11 @@ impl Session {
             return false;
         };
         outer
-            .live()
-            .find(|(name, _)| *name == slot)
-            .is_none_or(|(_, value)| open_slot(&opened.keys, vault, record, slot, value).is_some())
+            .live_at()
+            .find(|(name, _, _)| *name == slot)
+            .is_none_or(|(_, value, stamp)| {
+                open_slot(&opened.keys, vault, record, slot, value, stamp).is_some()
+            })
     }
 
     /// The key to write a vault with, and its epoch: refused when the vault

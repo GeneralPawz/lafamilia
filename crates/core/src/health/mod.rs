@@ -347,9 +347,9 @@ struct Loaded {
     open: Result<Opened, HealthProblem>,
 }
 
-/// A record as read, with the outer record's latest stamp it was read at.
+/// A record as read, with the versions of the outer record it was read at.
 pub(crate) struct Cached {
-    pub stamp: Option<lafamilia_sync::Stamp>,
+    pub versions: Vec<(String, lafamilia_sync::Stamp)>,
     pub record: Record,
     pub unreadable: u32,
 }
