@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -40,6 +41,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -102,7 +105,19 @@ fun PageTitle(
         verticalAlignment = Alignment.Top,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineLarge, modifier = Modifier.semantics { heading() })
+            BoxWithConstraints {
+                // The longest word fits on a line: "Werkzeugkiste" gets
+                // smaller rather than broken anywhere.
+                val style = MaterialTheme.typography.headlineLarge
+                val measurer = rememberTextMeasurer()
+                val word = remember(title, style) { title.split(' ').maxOf { measurer.measure(it, style, softWrap = false).size.width } }
+                val share = (constraints.maxWidth / (word + 1f)).coerceIn(0.62f, 1f)
+                Text(
+                    title,
+                    style = style.copy(fontSize = style.fontSize * share, lineHeight = style.lineHeight * share, hyphens = Hyphens.Auto),
+                    modifier = Modifier.semantics { heading() },
+                )
+            }
             if (subtitle != null) {
                 Text(
                     subtitle,

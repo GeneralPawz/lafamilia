@@ -87,20 +87,28 @@ done
 # The family's records are in demo/family.json, which the app's screenshots
 # show too. Each has an author (`by`), an age in hours, and its fields; in
 # those, {"$ago": 5} is the time five hours ago in milliseconds and
-# {"$date": 3} the day three days from now, {"$person": "ada"} her id here.
+# {"$date": 3} the day three days from now, {"$person": "ada"} her id here,
+# and {"$photo": "pasta"} the name the server knows demo/photos/pasta.jpg by.
 records="$(dirname "$0")/../demo/family.json"
 now="$(date +%s)"
 people="$(for who in "${!token[@]}"; do api "${token[$who]}" GET /v1/me | jq -c --arg who "$who" '{($who): .person_id}'; done | jq -sc add)"
+photos="{}"
+for file in "$(dirname "$0")"/../demo/photos/*.jpg; do
+  hash="$(sha256sum "$file" | cut -d' ' -f1)"
+  curl -sS --fail-with-body -X PUT -H "Authorization: Bearer $ada" --data-binary "@$file" "$server/v1/spaces/$space/blobs/$hash"
+  photos="$(jq -c --arg name "$(basename "$file" .jpg)" --arg hash "$hash" '.[$name] = $hash' <<<"$photos")"
+done
 for who in "${!token[@]}"; do
   # As operations with the stamps their author's phone would have given
   # them, in portions the server takes.
-  jq -c --arg who "$who" --arg space "$space" --argjson now "$now" --argjson people "$people" '
+  jq -c --arg who "$who" --arg space "$space" --argjson now "$now" --argjson people "$people" --argjson photos "$photos" '
     def hex($digits): . as $n | [range($digits)] | reverse
       | map(($n / pow(16; .) | floor) % 16) | map("0123456789abcdef"[.:. + 1]) | add;
     def device: reduce explode[] as $c (7; (. * 31 + $c) % 4294967296);
     def value: if type == "array" then map(value)
       elif type != "object" then .
       elif has("$person") then $people[.["$person"]]
+      elif has("$photo") then $photos[.["$photo"]]
       elif has("$ago") then ($now - .["$ago"] * 3600) * 1000
       elif has("$date") then $now + .["$date"] * 86400 | strflocaltime("%Y-%m-%d")
       else . end;

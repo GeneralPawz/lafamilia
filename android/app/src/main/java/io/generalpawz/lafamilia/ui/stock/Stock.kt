@@ -20,6 +20,8 @@ import androidx.compose.material.icons.filled.Bathtub
 import androidx.compose.material.icons.filled.Bed
 import androidx.compose.material.icons.filled.Chair
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.DoorSliding
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Inventory2
@@ -31,8 +33,6 @@ import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.DoorSliding
 import androidx.compose.material.icons.filled.TableRestaurant
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ViewInAr
@@ -82,7 +82,6 @@ import io.generalpawz.lafamilia.core.Scanned
 import io.generalpawz.lafamilia.core.placeLabel
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
-import io.generalpawz.lafamilia.ui.moduleOf
 import io.generalpawz.lafamilia.ui.family.CodePicture
 import io.generalpawz.lafamilia.ui.home.RoomShape
 import io.generalpawz.lafamilia.ui.home.homeText
@@ -95,6 +94,7 @@ import io.generalpawz.lafamilia.ui.kit.ListRow
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
+import io.generalpawz.lafamilia.ui.kit.PhotoField
 import io.generalpawz.lafamilia.ui.kit.PickLine
 import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.QuietButton
@@ -103,9 +103,11 @@ import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.Stepper
+import io.generalpawz.lafamilia.ui.kit.Thumbnail
 import io.generalpawz.lafamilia.ui.kit.group
 import io.generalpawz.lafamilia.ui.kit.rememberScanner
 import io.generalpawz.lafamilia.ui.kit.section
+import io.generalpawz.lafamilia.ui.moduleOf
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
@@ -184,6 +186,7 @@ private fun ItemRow(scope: Scope, item: ItemInfo, shape: Shape, showPath: Boolea
         item.name,
         supporting = if (showPath) pathText(item.path) else item.note.lineSequence().firstOrNull(),
         shape = shape,
+        leading = if (item.photo.isNotEmpty()) ({ Thumbnail(scope, item.photo) }) else null,
         below = if (expiry != null || item.low) {
             {
                 FlowRow(
@@ -472,6 +475,7 @@ fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, 
     var bestBefore by rememberSaveable { mutableStateOf(item?.bestBefore) }
     var barcode by rememberSaveable { mutableStateOf(item?.barcode ?: new?.barcode.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(item?.note.orEmpty()) }
+    var photo by rememberSaveable { mutableStateOf(item?.photo.orEmpty()) }
     var place by rememberSaveable { mutableStateOf(item?.place ?: new?.place) }
     var pickingDate by remember { mutableStateOf(false) }
     var pickingPlace by remember { mutableStateOf(false) }
@@ -490,7 +494,7 @@ fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, 
         canSave = name.isNotBlank() && amount != null && amount >= 0 && least != null && least >= 0,
         onSave = {
             onDismiss()
-            val draft = ItemDraft(item?.id.orEmpty(), name, unit, amount ?: 0.0, least ?: 0.0, bestBefore, barcode, note, place, item?.photo.orEmpty())
+            val draft = ItemDraft(item?.id.orEmpty(), name, unit, amount ?: 0.0, least ?: 0.0, bestBefore, barcode, note, place, photo)
             scope.model.change(onDone = {
                 // A thing made elsewhere: show where it went.
                 if (item == null && scope.state.moduleOf(scope.nav.section) != "inventory") scope.nav.open("inventory_places", place)
@@ -505,6 +509,8 @@ fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, 
         above = above,
     ) {
         Field(name, { name = it }, stringResource(R.string.stock_name), enabled = canEdit, first = item == null && canEdit)
+        // A photo that is there comes first; the way to a new one is further down.
+        if (photo.isNotEmpty()) PhotoField(scope, photo, { photo = it })
         Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
             Field(quantity, { quantity = it }, stringResource(R.string.stock_quantity), Modifier.weight(1f), enabled = canEdit, keyboard = KeyboardType.Decimal)
             Field(unit, { unit = it.take(12) }, stringResource(R.string.stock_unit), Modifier.weight(1f), enabled = canEdit)
@@ -531,6 +537,7 @@ fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, 
                 },
             )
             Field(note, { note = it }, stringResource(R.string.stock_note), enabled = canEdit, lines = 2)
+            if (photo.isEmpty()) PhotoField(scope, photo, { photo = it })
         } else {
             QuietButton(stringResource(R.string.stock_more), { more = true })
         }

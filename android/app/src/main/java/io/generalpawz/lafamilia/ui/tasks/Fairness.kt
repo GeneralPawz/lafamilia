@@ -2,6 +2,7 @@ package io.generalpawz.lafamilia.ui.tasks
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Autorenew
 import androidx.compose.material.icons.filled.BeachAccess
@@ -34,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.AwayInfo
@@ -53,14 +56,16 @@ import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.Field
 import io.generalpawz.lafamilia.ui.kit.ListRow
 import io.generalpawz.lafamilia.ui.kit.Look
+import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
+import io.generalpawz.lafamilia.ui.kit.PhotoViewer
 import io.generalpawz.lafamilia.ui.kit.PickLine
 import io.generalpawz.lafamilia.ui.kit.QuietButton
-import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.Stepper
+import io.generalpawz.lafamilia.ui.kit.Thumbnail
 import io.generalpawz.lafamilia.ui.kit.group
 import io.generalpawz.lafamilia.ui.kit.personTones
 import io.generalpawz.lafamilia.ui.kit.section
@@ -221,12 +226,22 @@ private fun AwaySheet(scope: Scope, onDismiss: () -> Unit) {
 fun LazyListScope.checks(scope: Scope, checks: List<CheckInfo>) = group(checks, key = { it.done }) { check, shape ->
     val confirmed = stringResource(R.string.tasks_confirmed, check.name)
     val refused = stringResource(R.string.tasks_refused, check.name)
+    var viewing by remember { mutableStateOf(false) }
+    if (viewing) PhotoViewer(scope, check.photo, onDismiss = { viewing = false })
     ListRow(
         check.name,
         supporting = "${scope.firstName(check.by)} · ${ago(check.at)}" +
             if (check.points > 0u) " · " + pluralStringResource(R.plurals.tasks_points, check.points.toInt(), check.points.toString()) else "",
         shape = shape,
         leading = { Avatar(scope.member(check.by)?.name.orEmpty(), check.by) },
+        trailing = if (check.photo.isNotEmpty()) {
+            {
+                val look = stringResource(R.string.shell_photo_open)
+                Box(Modifier.clip(RoundedCornerShape(14.dp)).clickable(role = Role.Button, onClickLabel = look) { viewing = true }) { Thumbnail(scope, check.photo, 60.dp) }
+            }
+        } else {
+            null
+        },
         below = if (scope.isParent) {
             {
                 Row(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {

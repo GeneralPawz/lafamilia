@@ -13,6 +13,7 @@ import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
@@ -21,6 +22,7 @@ import androidx.compose.ui.test.longClick
 import androidx.test.core.app.ActivityScenario
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import io.generalpawz.lafamilia.ui.kit.PHOTO_WAITS
 import java.io.File
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
@@ -54,6 +56,7 @@ class ScreensTest {
         ActivityScenario.launch<MainActivity>(start).use {
             compose.waitForIdle()
             act()
+            compose.waitUntil(10_000) { compose.onAllNodesWithTag(PHOTO_WAITS, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
             compose.waitForIdle()
             captureScreenRoboImage(File(System.getProperty("lafamilia.shots")!!, "$name.png").path)
         }
@@ -186,6 +189,9 @@ class ScreensTest {
     @Test fun places() = shot("stock-home", route = "inventory_places") { see("Küche") }
     @Test fun fridge() = shot("stock-fridge", route = "inventory_places/seed-thing-fridge") { see("Milch") }
     @Test fun fridgeNight() = shot("stock-fridge-night", route = "inventory_places/seed-thing-fridge", night = true) { see("Milch") }
+    @Test fun itemPhoto() = shot("stock-item-photo", route = "inventory_places/seed-box-tools") { tap("Akkuschrauber"); see("Akku lädt") }
+    @Test fun tools() = shot("stock-tools", route = "inventory_places/seed-box-tools") { see("Akkuschrauber") }
+    @Test fun documentPhoto() = shot("family-document-photo", route = "family_documents") { tap("Personalausweis Ada"); see("Läuft ab") }
     @Test fun item() = shot("stock-item-sheet", route = "inventory_places/seed-thing-fridge") { tap("Milch"); see("Mindestbestand") }
     @Test fun search() = shot("stock-search", route = "inventory_search") {
         see("Was suchst du")

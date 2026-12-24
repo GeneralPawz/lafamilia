@@ -221,6 +221,11 @@ remove = "Remove from the household"
 remove_question = "Remove {name}?"
 remove_text = "What the household shares disappears from {name}'s phone with the next sync. What {name} entered stays."
 last_admin = "The household needs somebody who manages it. Give another person this role first."
+close = "Close"
+photo_take = "Take a photo"
+photo_choose = "Choose a photo"
+photo_open = "Look at the photo"
+photo_remove = "Remove the photo"
 events = "Events"
 
 [home]
@@ -401,6 +406,7 @@ more = "Minimum stock, barcode, note"
 new_box = "New box"
 
 [tasks]
+do_photo = "Done, with a photo"
 kind = "Task"
 new = "New task"
 edit = "Change task"

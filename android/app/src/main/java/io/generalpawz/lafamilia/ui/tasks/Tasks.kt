@@ -21,12 +21,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddTask
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Autorenew
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.SkipNext
@@ -91,6 +92,7 @@ import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.Stepper
 import io.generalpawz.lafamilia.ui.kit.SwitchLine
 import io.generalpawz.lafamilia.ui.kit.group
+import io.generalpawz.lafamilia.ui.kit.rememberPhotoSource
 import io.generalpawz.lafamilia.ui.kit.section
 import io.generalpawz.lafamilia.ui.loaded
 import io.generalpawz.lafamilia.ui.member
@@ -291,6 +293,11 @@ fun TaskSheet(scope: Scope, id: String, onDismiss: () -> Unit) {
     val doneText = stringResource(R.string.tasks_done, task.name)
     val skippedText = stringResource(R.string.tasks_skipped, task.name)
     val canDo = scope.canEdit && done == null && task.state !in setOf(TaskState.DONE, TaskState.PAUSED, TaskState.WAITING)
+    val proof = rememberPhotoSource { bytes ->
+        val photo = scope.model.read { core, space -> core.addPhoto(space, bytes) } ?: return@rememberPhotoSource
+        onDismiss()
+        scope.model.change(doneText) { core, space -> core.completeTaskWith(space, task.id, scope.account.personId, today(), photo) }
+    }
     Sheet(
         task.name,
         onDismiss,
@@ -344,6 +351,7 @@ fun TaskSheet(scope: Scope, id: String, onDismiss: () -> Unit) {
                         scope.model.change { core, space -> core.reopenTask(space, done.id) }
                     }, icon = Icons.AutoMirrored.Filled.Undo)
                 }
+                if (canDo) SideButton(stringResource(R.string.tasks_do_photo), proof.camera, icon = Icons.Filled.PhotoCamera)
                 if (canDo && task.repeat != RepeatRule.Never) {
                     SideButton(stringResource(R.string.tasks_skip), {
                         onDismiss()

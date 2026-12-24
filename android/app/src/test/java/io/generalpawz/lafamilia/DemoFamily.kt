@@ -30,6 +30,8 @@ private class DemoServer(private val household: Boolean) : Transport {
     override suspend fun send(request: HttpRequest): HttpResponse {
         if (!online) throw TransportException.Failed("no network")
         val path = URI(request.url).path
+        // Every photo has arrived already.
+        if ("/blobs/" in path) return HttpResponse(200u, emptyList(), ByteArray(0))
         val answer = when (path) {
             "/.well-known/oauth-authorization-server" -> """
                 {"issuer":"$SERVER","authorization_endpoint":"$SERVER/v1/auth/app/authorize",
@@ -107,12 +109,20 @@ private fun fill(core: Core) {
     for (i in 0 until records.length()) {
         val record = records.getJSONObject(i)
         val fields = record.getJSONObject("fields")
-        val all = fields.keys().asSequence().joinToString(",", "{", "}") { "${JSONObject.quote(it)}:${json(fields.get(it), now)}" }
+        val all = fields.keys().asSequence().joinToString(",", "{", "}") {
+            val value = fields.get(it)
+            val filled = if (value is JSONObject && value.has("\$photo")) JSONObject.quote(photo(core, value.getString("\$photo"))) else json(value, now)
+            "${JSONObject.quote(it)}:$filled"
+        }
         core.setFields(SPACE, record.getString("id"), all)
     }
     // The edits are the server's too: nothing waits.
     runBlocking { core.sync() }
 }
+
+/** Keeps a picture of `demo/photos` as the family's own and tells its name. */
+private fun photo(core: Core, name: String): String =
+    core.addPhoto(SPACE, File(System.getProperty("lafamilia.demo")!!).resolveSibling("photos/$name.jpg").readBytes())
 
 /** A value of the demo file as JSON, with its times and people filled in. */
 private fun json(value: Any, now: Long): String = when {

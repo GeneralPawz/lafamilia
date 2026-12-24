@@ -3,6 +3,7 @@ package io.generalpawz.lafamilia.ui.kitchen
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -11,12 +12,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
@@ -48,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -75,8 +79,12 @@ import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.MainButton
 import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
+import io.generalpawz.lafamilia.ui.kit.Photo
+import io.generalpawz.lafamilia.ui.kit.PhotoField
+import io.generalpawz.lafamilia.ui.kit.PhotoViewer
 import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.ProgressRing
+import io.generalpawz.lafamilia.ui.kit.Radius
 import io.generalpawz.lafamilia.ui.kit.RoundButton
 import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
@@ -113,7 +121,11 @@ private fun RecipeRow(scope: Scope, card: RecipeCard, shape: androidx.compose.ui
         shape = shape,
         leading = {
             ProgressRing(share, size = 48.dp, color = if (share >= 1f) Look.states.good.text else Look.tones.accent) {
-                Text(card.title.trim().take(1).uppercase(), fontFamily = TitleFace, style = MaterialTheme.typography.titleLarge)
+                if (card.photo.isNotEmpty()) {
+                    Photo(scope, card.photo, Modifier.size(34.dp).clip(CircleShape), longest = 160)
+                } else {
+                    Text(card.title.trim().take(1).uppercase(), fontFamily = TitleFace, style = MaterialTheme.typography.titleLarge)
+                }
             }
         },
         trailing = {
@@ -272,6 +284,7 @@ private fun RecipePage(scope: Scope, id: String) {
     val recipe = scope.loaded(id, servings) { core, space -> core.recipe(space, id, servings, today()) } ?: return
     var editing by remember { mutableStateOf<RecipeDraft?>(null) }
     var planning by remember { mutableStateOf(false) }
+    var viewing by remember { mutableStateOf(false) }
     val coroutines = rememberCoroutineScope()
     val listName = stringResource(R.string.nav_lists_shopping)
     val added = stringResource(R.string.kitchen_added_missing)
@@ -293,6 +306,20 @@ private fun RecipePage(scope: Scope, id: String) {
             }
         },
     ) {
+        if (recipe.photo.isNotEmpty()) {
+            item(key = "photo") {
+                val look = stringResource(R.string.shell_photo_open)
+                Photo(
+                    scope, recipe.photo,
+                    Modifier
+                        .padding(bottom = Space.m)
+                        .fillMaxWidth()
+                        .height(210.dp)
+                        .clip(RoundedCornerShape(Radius.card))
+                        .clickable(role = Role.Button, onClickLabel = look) { viewing = true },
+                )
+            }
+        }
         item(key = "facts") {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                 val minutes = recipe.prepMinutes + recipe.cookMinutes
@@ -354,6 +381,7 @@ private fun RecipePage(scope: Scope, id: String) {
             }
         }
     }
+    if (viewing) PhotoViewer(scope, recipe.photo, onDismiss = { viewing = false })
     editing?.let { RecipeSheet(scope, it, above = null, onDismiss = { editing = null }) }
     if (planning) MealSheet(scope, null, today(), recipe = id, title = recipe.title, servings = recipe.servings, above = null, onDismiss = { planning = false })
 }
@@ -370,6 +398,7 @@ fun RecipeSheet(scope: Scope, draft: RecipeDraft?, above: (@Composable () -> Uni
     var steps by rememberSaveable { mutableStateOf(draft?.steps?.joinToString("\n\n").orEmpty()) }
     var tags by rememberSaveable { mutableStateOf(draft?.tags?.joinToString(", ").orEmpty()) }
     var note by rememberSaveable { mutableStateOf(draft?.note.orEmpty()) }
+    var photo by rememberSaveable { mutableStateOf(draft?.photo.orEmpty()) }
     val deleted = stringResource(R.string.shell_deleted, draft?.title.orEmpty())
     Sheet(
         stringResource(if (new) R.string.kitchen_recipe_new else R.string.kitchen_recipe_edit),
@@ -386,8 +415,7 @@ fun RecipeSheet(scope: Scope, draft: RecipeDraft?, above: (@Composable () -> Uni
                 prep.toUIntOrNull() ?: 0u, cook.toUIntOrNull() ?: 0u,
                 tags.split(',').map { it.trim() }.filter { it.isNotEmpty() }, draft?.source.orEmpty(), lines,
                 steps.split(Regex("\n\\s*\n")).map { it.trim() }.filter { it.isNotEmpty() },
-                // No screen for photos yet: an edit keeps the one it found.
-                draft?.photo.orEmpty(),
+                photo,
             )
             var made: String? = null
             scope.model.change(onDone = { if (new) scope.nav.open("kitchen_recipes", made) }) { core, space -> made = core.saveRecipe(space, saved, scope.account.personId) }
@@ -402,6 +430,7 @@ fun RecipeSheet(scope: Scope, draft: RecipeDraft?, above: (@Composable () -> Uni
         above = above,
     ) {
         Field(title, { title = it }, stringResource(R.string.kitchen_recipe_title), first = draft == null)
+        PhotoField(scope, photo, { photo = it })
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.kitchen_for), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
             Stepper(

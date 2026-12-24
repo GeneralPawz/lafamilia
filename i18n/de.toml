@@ -220,6 +220,11 @@ remove = "Aus dem Haushalt entfernen"
 remove_question = "{name} entfernen?"
 remove_text = "Was der Haushalt teilt, verschwindet beim nächsten Abgleich von {name}s Handy. Was {name} eingetragen hat, bleibt."
 last_admin = "Der Haushalt braucht jemanden, der ihn verwaltet. Gib zuerst einer anderen Person diese Rolle."
+close = "Schließen"
+photo_take = "Fotografieren"
+photo_choose = "Foto wählen"
+photo_open = "Foto groß ansehen"
+photo_remove = "Foto entfernen"
 events = "Termine"
 
 [home]
@@ -400,6 +405,7 @@ more = "Mindestbestand, Barcode, Notiz"
 new_box = "Neue Kiste"
 
 [tasks]
+do_photo = "Mit Foto erledigen"
 kind = "Aufgabe"
 new = "Neue Aufgabe"
 edit = "Aufgabe ändern"

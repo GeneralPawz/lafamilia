@@ -87,12 +87,14 @@ import io.generalpawz.lafamilia.ui.kit.ListRow
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
+import io.generalpawz.lafamilia.ui.kit.PhotoField
 import io.generalpawz.lafamilia.ui.kit.PickLine
 import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.RoundButton
 import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.kit.Thumbnail
 import io.generalpawz.lafamilia.ui.kit.group
 import io.generalpawz.lafamilia.ui.kit.section
 import io.generalpawz.lafamilia.ui.loaded
@@ -299,7 +301,7 @@ fun Documents(scope: Scope) {
                 document.name,
                 supporting = listOf(folksText(context, "document", document.kind), if (document.placePath.isEmpty()) "" else pathText(document.placePath)).filter { it.isNotEmpty() }.joinToString(" · "),
                 shape = shape,
-                leading = { Badge(documentIcon(document.kind)) },
+                leading = { if (document.photo.isNotEmpty()) Thumbnail(scope, document.photo, 42.dp) else Badge(documentIcon(document.kind)) },
                 below = if (document.daysLeft != null) {
                     { Row(Modifier.padding(top = Space.s)) { DocumentPill(document) } }
                 } else {
@@ -327,6 +329,7 @@ fun DocumentSheet(scope: Scope, document: DocumentInfo?, above: (@Composable () 
     var ahead by rememberSaveable { mutableIntStateOf(document?.remindDays?.toInt() ?: 60) }
     var place by rememberSaveable { mutableStateOf(document?.place?.ifEmpty { null }) }
     var note by rememberSaveable { mutableStateOf(document?.note.orEmpty()) }
+    var photo by rememberSaveable { mutableStateOf(document?.photo.orEmpty()) }
     var picking by remember { mutableStateOf<String?>(null) }
     val path = rememberPath(scope, place)
     val deleted = stringResource(R.string.shell_deleted, document?.name.orEmpty())
@@ -337,7 +340,7 @@ fun DocumentSheet(scope: Scope, document: DocumentInfo?, above: (@Composable () 
         canSave = name.isNotBlank(),
         onSave = {
             onDismiss()
-            val draft = DocumentDraft(document?.id.orEmpty(), name, kind, who, number, until.orEmpty(), ahead.toUInt(), place.orEmpty(), note, document?.photo.orEmpty())
+            val draft = DocumentDraft(document?.id.orEmpty(), name, kind, who, number, until.orEmpty(), ahead.toUInt(), place.orEmpty(), note, photo)
             scope.model.change(onDone = { if (document == null && scope.nav.section != "family_documents") scope.nav.open("family_documents") }) { core, space -> core.saveDocument(space, draft) }
         },
         onDelete = document?.takeIf { scope.canEdit }?.let {
@@ -349,6 +352,7 @@ fun DocumentSheet(scope: Scope, document: DocumentInfo?, above: (@Composable () 
         above = above,
     ) {
         Field(name, { name = it }, stringResource(R.string.folks_document_name), first = document == null)
+        PhotoField(scope, photo, { photo = it })
         Choices(null) { for (each in remember { documentTypes() }) Choice(folksText(context, "document", each), kind == each, { kind = each }, icon = documentIcon(each)) }
         WhoPicker(scope, stringResource(R.string.folks_whose), who, stringResource(R.string.calendar_everybody), { who = it })
         PickLine(Icons.Filled.Event, stringResource(R.string.folks_runs_out), until?.let { dayText(it) }, { picking = "day" }, onClear = { until = null })
