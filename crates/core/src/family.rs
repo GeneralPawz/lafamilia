@@ -12,9 +12,11 @@ use lafamilia_api::{
     SpaceKind, SyncRequest, SyncResponse, family_paths, tokens,
 };
 use lafamilia_sync::Change;
+use lafamilia_sync::Op;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use crate::platform::{HttpHeader, HttpRequest};
 use crate::{Core, CoreError, parse, refusal};
 
 pub(crate) const KEY_HOUSEHOLDS: &str = "households";
@@ -133,6 +135,15 @@ pub struct SyncSummary {
     pub sent: u32,
     /// Records that changed here through what others did.
     pub received: u32,
+    /// Edits of this phone that the server refused for good (a guest's, or
+    /// ones it cannot take); they are gone, and the records show what the
+    /// server has.
+    pub rejected: u32,
+}
+
+/// Answers that say "not this, and asking again will not change it".
+fn refuses_for_good(status: u16) -> bool {
+    matches!(status, 400 | 403 | 413 | 422)
 }
 
 pub(crate) fn now_millis() -> u64 {
@@ -309,6 +320,36 @@ impl Core {
         self.local.waiting()
     }
 
+    /// The request that opens the server's stream of "something changed"
+    /// events (`GET /v1/live`, Server-Sent Events), with an access token
+    /// that is good for a while, renewed if need be. The platform only
+    /// opens it, keeps it open, reads its events and calls [`Core::sync`]
+    /// on each (and after every reconnect, for what was missed meanwhile).
+    /// When the stream ends, ask for a new request: the token it carried
+    /// has run out by then.
+    pub async fn live_request(&self) -> Result<HttpRequest, CoreError> {
+        let url = format!("{}{}", self.server()?.url, family_paths::LIVE);
+        let token = self.access_token(None).await?;
+        let header = |name: &str, value: String| HttpHeader {
+            name: name.to_owned(),
+            value,
+        };
+        Ok(HttpRequest {
+            method: "GET".to_owned(),
+            url,
+            headers: vec![
+                header("Accept", "text/event-stream".to_owned()),
+                header("Cache-Control", "no-store".to_owned()),
+                header(
+                    "User-Agent",
+                    format!("{}/{}", self.config.client_id, self.config.app_version),
+                ),
+                header("Authorization", format!("Bearer {token}")),
+            ],
+            body: None,
+        })
+    }
+
     /// Sends what waits and takes in what others have done, for every
     /// space the person belongs to.
     pub async fn sync(&self) -> Result<SyncSummary, CoreError> {
@@ -316,6 +357,7 @@ impl Core {
         let mut summary = SyncSummary {
             sent: 0,
             received: 0,
+            rejected: 0,
         };
         for household in self.refresh_households().await? {
             for space in std::iter::once(household.shared_space).chain(household.personal_space) {
@@ -329,26 +371,126 @@ impl Core {
 impl Core {
     async fn sync_space(&self, space: &str, summary: &mut SyncSummary) -> Result<(), CoreError> {
         loop {
-            let (ops, last) = self.local.outbox(space, BATCH)?;
-            let sent = ops.len() as u32;
+            let (rows, last) = self.local.outbox(space, BATCH)?;
+            let sent = rows.len() as u32;
             let request = SyncRequest {
                 space: space.to_owned(),
                 cursor: self.local.cursor(space)?,
-                ops,
+                ops: rows.iter().map(|(_, op)| op.clone()).collect(),
+            };
+            match self
+                .call::<_, SyncResponse>("POST", family_paths::SYNC, Some(&request))
+                .await
+            {
+                Ok(answer) => {
+                    // The answer repeats this phone's own operations; merging
+                    // them again changes nothing, so only what others did is
+                    // counted.
+                    summary.received += self.local.receive(
+                        space,
+                        &answer.changes,
+                        answer.cursor,
+                        last,
+                        now_millis(),
+                    )?;
+                    summary.sent += sent;
+                    if !answer.more && sent < BATCH as u32 {
+                        return Ok(());
+                    }
+                }
+                // The server refuses the whole request when one operation,
+                // or the person's role, is not acceptable. Found out which,
+                // or the outbox would be stuck behind it for good.
+                Err(CoreError::Server { status, .. })
+                    if refuses_for_good(status) && !rows.is_empty() =>
+                {
+                    self.sort_out(space, rows, summary).await?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
+    /// Sends a refused batch in halves until each operation is known to be
+    /// taken or refused alone. What is refused is dropped from the outbox
+    /// and from the records, which are rebuilt from the server's answer and
+    /// what still waits.
+    async fn sort_out(
+        &self,
+        space: &str,
+        mut rows: Vec<(i64, Op)>,
+        summary: &mut SyncSummary,
+    ) -> Result<(), CoreError> {
+        let mut refused = Vec::new();
+        // Chunks still to try, the next one last.
+        let mut pending = Vec::new();
+        if rows.len() == 1 {
+            refused.push(rows[0].0);
+        } else {
+            let second = rows.split_off(rows.len() / 2);
+            pending.push(second);
+            pending.push(rows);
+        }
+        while let Some(chunk) = pending.pop() {
+            let request = SyncRequest {
+                space: space.to_owned(),
+                cursor: self.local.cursor(space)?,
+                ops: chunk.iter().map(|(_, op)| op.clone()).collect(),
+            };
+            match self
+                .call::<_, SyncResponse>("POST", family_paths::SYNC, Some(&request))
+                .await
+            {
+                Ok(answer) => {
+                    let numbers: Vec<i64> = chunk.iter().map(|(n, _)| *n).collect();
+                    summary.received += self.local.receive_rows(
+                        space,
+                        &answer.changes,
+                        answer.cursor,
+                        &numbers,
+                        now_millis(),
+                    )?;
+                    summary.sent += chunk.len() as u32;
+                }
+                Err(CoreError::Server { status, .. }) if refuses_for_good(status) => {
+                    if let [(n, _)] = chunk.as_slice() {
+                        refused.push(*n);
+                    } else {
+                        let mut first = chunk;
+                        let second = first.split_off(first.len() / 2);
+                        pending.push(second);
+                        pending.push(first);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        if refused.is_empty() {
+            return Ok(());
+        }
+        // Read the space from its start: what the server holds is the truth
+        // the refused edits must give way to.
+        let mut everything = Vec::new();
+        let mut cursor = 0;
+        loop {
+            let request = SyncRequest {
+                space: space.to_owned(),
+                cursor,
+                ops: Vec::new(),
             };
             let answer: SyncResponse = self
                 .call("POST", family_paths::SYNC, Some(&request))
                 .await?;
-            // The answer repeats this phone's own operations; merging them
-            // again changes nothing, so only what others did is counted.
-            summary.received +=
-                self.local
-                    .receive(space, &answer.changes, answer.cursor, last, now_millis())?;
-            summary.sent += sent;
-            if !answer.more && sent < BATCH as u32 {
-                return Ok(());
+            everything.extend(answer.changes);
+            cursor = answer.cursor;
+            if !answer.more {
+                break;
             }
         }
+        self.local
+            .restore(space, &refused, &everything, cursor, now_millis())?;
+        summary.rejected += refused.len() as u32;
+        Ok(())
     }
 
     /// Joins the household of an invitation that came with the server's

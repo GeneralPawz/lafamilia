@@ -264,6 +264,33 @@ fn held(conn: &Connection, space: &str, record: &str) -> rusqlite::Result<BTreeM
         .collect())
 }
 
+/// Merges what the server sent into a space and moves its cursor on.
+/// Returns how many records changed.
+fn take_in(
+    conn: &Connection,
+    space: &str,
+    changes: &[Op],
+    cursor: u64,
+    now_millis: u64,
+) -> rusqlite::Result<u32> {
+    let mut clock = clock(conn)?;
+    let mut changed = 0;
+    for op in changes {
+        // What others did is in this phone's past from now on.
+        let _ = clock.observe(op.stamp, now_millis);
+        if merge_into(conn, space, &op.record, op.stamp, &op.change)? {
+            changed += 1;
+        }
+    }
+    kv_set(conn, KEY_CLOCK, &clock.tick(now_millis).to_string())?;
+    conn.execute(
+        "INSERT INTO cursors (space, cursor) VALUES (?1, ?2)
+         ON CONFLICT (space) DO UPDATE SET cursor = excluded.cursor",
+        rusqlite::params![space, cursor.min(i64::MAX as u64) as i64],
+    )?;
+    Ok(changed)
+}
+
 /// The records, the outbox and the cursors.
 impl Local {
     /// Makes an edit: the record changes at once, and the operation waits
@@ -361,9 +388,9 @@ impl Local {
         })
     }
 
-    /// The oldest waiting operations of a space, with the number of the
-    /// last one.
-    pub fn outbox(&self, space: &str, limit: usize) -> Result<(Vec<Op>, i64), CoreError> {
+    /// The oldest waiting operations of a space, each with its number in
+    /// the outbox, and the number of the last row.
+    pub fn outbox(&self, space: &str, limit: usize) -> Result<(Vec<(i64, Op)>, i64), CoreError> {
         self.with(|conn| {
             let rows = conn
                 .prepare("SELECT n, body FROM outbox WHERE space = ?1 ORDER BY n LIMIT ?2")?
@@ -374,7 +401,7 @@ impl Local {
             let last = rows.last().map_or(0, |(n, _)| *n);
             Ok((
                 rows.iter()
-                    .filter_map(|(_, body)| serde_json::from_str(body).ok())
+                    .filter_map(|(n, body)| Some((*n, serde_json::from_str(body).ok()?)))
                     .collect(),
                 last,
             ))
@@ -411,27 +438,69 @@ impl Local {
     ) -> Result<u32, CoreError> {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let mut clock = clock(&tx)?;
-            let mut changed = 0;
-            for op in changes {
-                // What others did is in this phone's past from now on.
-                let _ = clock.observe(op.stamp, now_millis);
-                if merge_into(&tx, space, &op.record, op.stamp, &op.change)? {
-                    changed += 1;
-                }
-            }
-            kv_set(&tx, KEY_CLOCK, &clock.tick(now_millis).to_string())?;
-            tx.execute(
-                "INSERT INTO cursors (space, cursor) VALUES (?1, ?2)
-                 ON CONFLICT (space) DO UPDATE SET cursor = excluded.cursor",
-                rusqlite::params![space, cursor.min(i64::MAX as u64) as i64],
-            )?;
+            let changed = take_in(&tx, space, changes, cursor, now_millis)?;
             tx.execute(
                 "DELETE FROM outbox WHERE space = ?1 AND n <= ?2",
                 rusqlite::params![space, sent_up_to],
             )?;
             tx.commit()?;
             Ok(changed)
+        })
+    }
+
+    /// Like [`Local::receive`], for a part of the outbox: only the rows
+    /// numbered in `sent` leave it. The others stay, whether or not the
+    /// server has seen them.
+    pub fn receive_rows(
+        &self,
+        space: &str,
+        changes: &[Op],
+        cursor: u64,
+        sent: &[i64],
+        now_millis: u64,
+    ) -> Result<u32, CoreError> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let changed = take_in(&tx, space, changes, cursor, now_millis)?;
+            for n in sent {
+                tx.execute("DELETE FROM outbox WHERE n = ?1", [n])?;
+            }
+            tx.commit()?;
+            Ok(changed)
+        })
+    }
+
+    /// Takes edits the server refused out of the outbox and makes the
+    /// space's records what the server holds plus what still waits: the
+    /// refused edits are gone from them. `everything` is the space as the
+    /// server has it, read from the start, and `cursor` where that read
+    /// ended. All or nothing, so an interruption repeats the whole step.
+    pub fn restore(
+        &self,
+        space: &str,
+        refused: &[i64],
+        everything: &[Op],
+        cursor: u64,
+        now_millis: u64,
+    ) -> Result<(), CoreError> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            for n in refused {
+                tx.execute("DELETE FROM outbox WHERE n = ?1", [n])?;
+            }
+            tx.execute("DELETE FROM records WHERE space = ?1", [space])?;
+            // The cursor is set by `take_in`, to the end of the read.
+            take_in(&tx, space, everything, cursor, now_millis)?;
+            let waiting = tx
+                .prepare("SELECT body FROM outbox WHERE space = ?1 ORDER BY n")?
+                .query_map([space], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for body in waiting {
+                if let Ok(op) = serde_json::from_str::<Op>(&body) {
+                    merge_into(&tx, space, &op.record, op.stamp, &op.change)?;
+                }
+            }
+            tx.commit()
         })
     }
 
