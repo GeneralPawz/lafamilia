@@ -806,10 +806,9 @@ mod tests {
     #[test]
     fn a_restore_gives_the_data_another_generation() {
         let source = data_folder("hunter2");
-        let before = crate::store::generation(
-            &db::open_existing(&source.path().join(DB_FILE)).unwrap(),
-        )
-        .unwrap();
+        let before =
+            crate::store::generation(&db::open_existing(&source.path().join(DB_FILE)).unwrap())
+                .unwrap();
         let archive = archive_of(source.path());
         let target = tempfile::tempdir().unwrap();
         restore(target.path(), &archive[..], false, 1_700_000_100).unwrap();

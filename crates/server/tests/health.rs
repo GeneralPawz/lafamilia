@@ -2157,15 +2157,22 @@ async fn an_admin_may_remove_the_only_keeper_and_the_vaults_stay_for_when_they_r
     let count = |server: &TestServer| {
         let db = server.state.db.clone();
         async move {
-            db.call(|conn| conn.query_row("SELECT count(*) FROM vaults", [], |row| row.get::<_, i64>(0)))
-                .await
-                .unwrap()
+            db.call(|conn| {
+                conn.query_row("SELECT count(*) FROM vaults", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+            })
+            .await
+            .unwrap()
         }
     };
     assert_eq!(count(&world.server).await, 1);
     // The keeper comes back and has the vault again.
     let again = world.joined("bea", "Bea", Role::Adult).await;
-    assert_eq!(again.phone.vault_ids().await, std::slice::from_ref(&maxs.id));
+    assert_eq!(
+        again.phone.vault_ids().await,
+        std::slice::from_ref(&maxs.id)
+    );
 }
 
 /// N13: somebody who is not a child may always make their own vaults, also

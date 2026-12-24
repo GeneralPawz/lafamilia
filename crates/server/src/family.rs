@@ -641,7 +641,12 @@ pub async fn remove_member(
     let leave_vaults = match query.get("leave_vaults").map(String::as_str) {
         None | Some("false") => false,
         Some("true") => true,
-        Some(_) => return Err(bad_request("invalid_query", "leave_vaults is true or false")),
+        Some(_) => {
+            return Err(bad_request(
+                "invalid_query",
+                "leave_vaults is true or false",
+            ));
+        }
     };
     let person = caller.person.id;
     let grant = caller.grant_id;

@@ -396,8 +396,15 @@ pub async fn create(
             "a vault's id is 32 lowercase hex characters",
         ));
     }
-    if new.vaults.iter().any(|v| v.grants.is_empty() || v.epochs.is_empty()) {
-        return Err(bad_request("invalid_grant", "a vault needs a roster and a grant"));
+    if new
+        .vaults
+        .iter()
+        .any(|v| v.grants.is_empty() || v.epochs.is_empty())
+    {
+        return Err(bad_request(
+            "invalid_grant",
+            "a vault needs a roster and a grant",
+        ));
     }
     let now = state.clock.now();
     let person = caller.person.id;
