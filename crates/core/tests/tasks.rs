@@ -167,13 +167,6 @@ fn missed_weeks_do_not_pile_up_and_a_late_completion_counts_for_the_due_day() {
     assert_eq!(last.id, done);
     assert_eq!(last.day.as_deref(), Some("2026-12-22"));
     assert_eq!(after.done_today.unwrap().id, done);
-    // Nothing is open any more, so a second completion is refused.
-    assert!(matches!(
-        house
-            .core
-            .complete_task(space(), task, "ann".to_owned(), day("2026-12-24")),
-        Err(CoreError::Invalid { .. })
-    ));
 }
 
 #[test]
@@ -220,13 +213,22 @@ fn a_repeat_without_a_day_starts_today() {
 #[test]
 fn nothing_is_completed_that_is_not_open() {
     let house = House::new();
-    let soon = house.save(weekly("Später", "2026-12-30"));
+    let finished = house.save(TaskDraft {
+        day: Some("2026-12-21".to_owned()),
+        ..draft("Einmalig")
+    });
+    house.complete(&finished, "ann", "2026-12-21");
+    let waiting = house.save(TaskDraft {
+        check: true,
+        ..weekly("Zur Kontrolle", "2026-12-21")
+    });
+    house.complete(&waiting, "ann", "2026-12-21");
     let paused = house.save(daily("Pausiert", "2026-12-21"));
     house
         .core
         .pause_task(space(), paused.clone(), Some("2027-01-05".to_owned()))
         .unwrap();
-    for task in [&soon, &paused] {
+    for task in [&finished, &waiting, &paused] {
         assert!(matches!(
             house
                 .core
@@ -865,24 +867,96 @@ fn routines_show_on_their_weekdays_for_their_people() {
 }
 
 #[test]
-fn deleting_a_task_takes_its_steps_and_completions_along() {
+fn deleting_a_task_takes_its_steps_and_what_was_worth_nothing_but_not_the_points() {
     let house = House::new();
     let task = house.save(TaskDraft {
         points: 5,
         steps: vec![step("", "Eins")],
+        who: people(&["ann"]),
         ..daily("Weg damit", "2026-12-21")
     });
     house.complete(&task, "ann", "2026-12-21");
+    house
+        .core
+        .skip_task(space(), task.clone(), "ann".to_owned(), day("2026-12-22"))
+        .unwrap();
     assert_eq!(house.balance("ann"), 5);
+    assert_eq!(house.kind_count("done"), 2);
     house.core.delete_task(space(), task.clone()).unwrap();
     assert_eq!(house.kind_count("task"), 0);
     assert_eq!(house.kind_count("step"), 0);
-    assert_eq!(house.kind_count("done"), 0);
-    assert_eq!(house.balance("ann"), 0);
+    assert_eq!(
+        house.kind_count("done"),
+        1,
+        "only the skip is worth nothing"
+    );
+    assert_eq!(house.balance("ann"), 5);
+    let rewards = house
+        .core
+        .rewards(space(), vec!["ann".to_owned()], day("2026-12-24"))
+        .unwrap();
+    assert_eq!(rewards[0].week, 5);
+    assert_eq!(rewards[0].entries[0].text, "Weg damit");
+    let effort = house
+        .core
+        .effort(space(), vec!["ann".to_owned()], day("2026-12-24"))
+        .unwrap();
+    assert_eq!((effort[0].points, effort[0].tasks), (5, 1));
+    assert!(
+        house
+            .core
+            .tasks(space(), day("2026-12-24"))
+            .unwrap()
+            .is_empty()
+    );
     assert!(matches!(
         house.core.task(space(), task, day("2026-12-24")),
         Err(CoreError::Invalid { .. })
     ));
+}
+
+#[test]
+fn a_deleted_task_keeps_one_completion_a_day_and_loses_what_waits_or_was_refused() {
+    let house = House::new();
+    let checked = house.save(TaskDraft {
+        points: 10,
+        check: true,
+        ..daily("Zimmer", "2026-12-21")
+    });
+    let confirmed = house.complete(&checked, "ann", "2026-12-21");
+    house
+        .core
+        .check_task(space(), confirmed, "mama".to_owned(), true)
+        .unwrap();
+    let refused = house.complete(&checked, "ann", "2026-12-22");
+    house
+        .core
+        .check_task(space(), refused, "mama".to_owned(), false)
+        .unwrap();
+    house.complete(&checked, "ann", "2026-12-23");
+    assert_eq!(house.core.to_check(space()).unwrap().len(), 1);
+    // Two phones, the same day.
+    let twice = house.save(TaskDraft {
+        points: 4,
+        ..daily("Zweimal", "2026-12-21")
+    });
+    house.complete(&twice, "ann", "2026-12-21");
+    house
+        .core
+        .reopen_task(space(), house.info(&twice, "2026-12-21").last.unwrap().id)
+        .unwrap();
+    house.complete(&twice, "ben", "2026-12-21");
+    house.complete(&twice, "ben", "2026-12-21");
+    let unpaid = house.save(daily("Ohne Punkte", "2026-12-21"));
+    house.complete(&unpaid, "ann", "2026-12-21");
+    for task in [checked, twice, unpaid] {
+        house.core.delete_task(space(), task).unwrap();
+    }
+    // Kept: the confirmed one, and the two of "Zweimal" (made for two days).
+    assert_eq!(house.kind_count("done"), 3);
+    assert!(house.core.to_check(space()).unwrap().is_empty());
+    assert_eq!(house.balance("ann"), 10);
+    assert_eq!(house.balance("ben"), 4 + 4);
 }
 
 #[test]
@@ -913,6 +987,7 @@ fn the_last_cleaning_of_a_room_is_the_latest_completion_of_its_tasks() {
     let cleaned = house.core.cleaned(space()).unwrap();
     assert_eq!(cleaned.len(), 1);
     assert_eq!(cleaned[0].room, house.kitchen);
+    assert_eq!(cleaned[0].by, "ben");
     assert_eq!(
         cleaned[0].at,
         house.info(&in_kitchen, "2026-12-22").last.unwrap().at
@@ -1109,4 +1184,98 @@ fn tasks_are_listed_by_what_is_due_first() {
             "Erledigt"
         ]
     );
+}
+
+#[test]
+fn a_task_may_be_done_early_for_its_next_day() {
+    let house = House::new();
+    let task = house.save(TaskDraft {
+        points: 3,
+        steps: vec![step("", "Eins")],
+        ..weekly("Bad putzen", "2026-12-28")
+    });
+    let before = house.info(&task, "2026-12-24");
+    assert_eq!(before.state, TaskState::Upcoming);
+    // Steps of an upcoming task can be ticked.
+    house
+        .core
+        .set_step(space(), before.steps[0].id.clone(), true, day("2026-12-24"))
+        .unwrap();
+    assert!(house.info(&task, "2026-12-24").steps[0].done);
+    let done = house.complete(&task, "ann", "2026-12-24");
+    let after = house.info(&task, "2026-12-24");
+    assert_eq!(after.state, TaskState::Upcoming);
+    assert_eq!(after.due.as_deref(), Some("2027-01-04"));
+    let last = after.last.unwrap();
+    assert_eq!((last.id, last.day.as_deref()), (done, Some("2026-12-28")));
+    assert!(!after.steps[0].done, "the steps start again");
+    assert_eq!(house.balance("ann"), 3);
+    // On the day itself there is nothing to do any more.
+    assert_eq!(house.state(&task, "2026-12-28"), TaskState::Upcoming);
+}
+
+#[test]
+fn skipping_early_counts_for_the_next_day_and_earns_nothing() {
+    let house = House::new();
+    let task = house.save(TaskDraft {
+        points: 3,
+        ..weekly("Garage", "2026-12-28")
+    });
+    house
+        .core
+        .skip_task(space(), task.clone(), "ann".to_owned(), day("2026-12-24"))
+        .unwrap();
+    let info = house.info(&task, "2026-12-24");
+    assert_eq!(info.due.as_deref(), Some("2027-01-04"));
+    assert!(info.last.unwrap().skipped);
+    assert_eq!(house.balance("ann"), 0);
+}
+
+#[test]
+fn doing_an_after_done_task_early_restarts_the_count_from_today() {
+    let house = House::new();
+    let task = house.save(TaskDraft {
+        day: Some("2026-12-01".to_owned()),
+        repeat: RepeatRule::AfterDone { days: 10 },
+        ..draft("Fenster")
+    });
+    house.complete(&task, "ann", "2026-12-05");
+    assert_eq!(
+        house.info(&task, "2026-12-06").due.as_deref(),
+        Some("2026-12-15")
+    );
+    house.complete(&task, "ann", "2026-12-08");
+    let info = house.info(&task, "2026-12-08");
+    assert_eq!(info.due.as_deref(), Some("2026-12-18"));
+    assert_eq!(info.last.unwrap().day.as_deref(), Some("2026-12-08"));
+}
+
+#[test]
+fn a_task_done_is_not_done_again() {
+    let house = House::new();
+    let task = house.save(TaskDraft {
+        day: Some("2026-12-21".to_owned()),
+        ..draft("Einmalig")
+    });
+    house.complete(&task, "ann", "2026-12-21");
+    assert!(matches!(
+        house
+            .core
+            .complete_task(space(), task, "ann".to_owned(), day("2026-12-22")),
+        Err(CoreError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn a_completion_remembers_the_name_the_task_had() {
+    let house = House::new();
+    let task = house.save(daily("Alter Name", "2026-12-21"));
+    house.complete(&task, "ann", "2026-12-21");
+    let records = house.core.records(space()).unwrap();
+    let done = records
+        .iter()
+        .map(|r| serde_json::from_str::<Value>(&r.fields_json).unwrap())
+        .find(|fields| fields["kind"] == "done")
+        .unwrap();
+    assert_eq!(done["name"], "Alter Name");
 }

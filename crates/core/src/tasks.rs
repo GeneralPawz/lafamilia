@@ -16,8 +16,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lafamilia_model::{
-    Completion, Day, Repeat, Schedule, Standing, Status, Time, counted, last_doer, status, turn,
-    upcoming, within,
+    Completion, Day, DoneRecord, MAX_POINTS, Repeat, Standing, Status, TaskRecord, Time, counted,
+    last_doer, status, turn, upcoming, within,
 };
 use lafamilia_sync::Record;
 use serde_json::{Value, json};
@@ -43,7 +43,6 @@ const ICONS: &[&str] = &[
     "morning", "noon", "evening", "school", "sport", "weekend", "star",
 ];
 
-const MAX_POINTS: u32 = 100;
 const MAX_STEPS: usize = 40;
 const MAX_PEOPLE: usize = 20;
 const MAX_PAYOUT: i32 = 100_000;
@@ -310,12 +309,15 @@ pub struct RoutineDraft {
     pub steps: Vec<StepDraft>,
 }
 
-/// When a room was last cleaned: the latest completion of a task of the room.
+/// When a room was last cleaned, and by whom: the latest completion of a
+/// task of the room.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RoomCleaned {
     pub room: String,
     pub at: i64,
+    /// Who did it.
+    pub by: String,
 }
 
 /// The icons a routine can have.
@@ -440,10 +442,6 @@ fn time_field(record: &Record, field: &str) -> Option<String> {
     Some(time.to_string())
 }
 
-fn count(record: &Record, field: &str) -> u32 {
-    number(record, field).map_or(0, |value| value.clamp(0.0, f64::from(u32::MAX)) as u32)
-}
-
 /// Only what differs from the record: others' edits to the rest stand.
 fn differing<'a>(record: &Record, fields: Vec<(&'a str, Value)>) -> Vec<(&'a str, Value)> {
     fields
@@ -467,50 +465,15 @@ fn tick_id(step: &str, person: &str, day: Day) -> String {
         .collect()
 }
 
-/// What of the day a millisecond count falls on, in UTC. Only for records
-/// that did not say which day they were made on.
-fn day_of_millis(at: i64) -> Day {
-    Day::from_epoch_days(at.div_euclid(86_400_000)).unwrap_or(Day::MIN)
-}
-
-struct TaskRec {
-    id: String,
-    name: String,
-    note: String,
-    room: Option<String>,
-    time: Option<String>,
-    schedule: Schedule,
-    who: Vec<String>,
-    rotates: bool,
-    points: u32,
-    check: bool,
-}
-
-impl TaskRec {
-    fn read(id: &str, record: &Record) -> Self {
-        Self {
-            id: id.to_owned(),
-            name: text(record, "name").unwrap_or_default(),
-            note: text(record, "note").unwrap_or_default(),
-            room: text(record, "room").filter(|room| !room.is_empty()),
-            time: time_field(record, "time"),
-            schedule: Schedule {
-                day: day_field(record, "day"),
-                repeat: record
-                    .get("repeat")
-                    .and_then(Repeat::from_value)
-                    .unwrap_or_default(),
-                paused_until: day_field(record, "paused_until"),
-            },
-            who: strings(record, "who"),
-            rotates: flag(record, "rotates"),
-            points: count(record, "points").min(MAX_POINTS),
-            check: flag(record, "check"),
-        }
-    }
-
-    fn rotating(&self) -> bool {
-        self.rotates && self.who.len() > 1
+/// A completion as the list shows it.
+fn done_info(done: &DoneRecord, check: bool) -> DoneInfo {
+    DoneInfo {
+        id: done.id.clone(),
+        by: done.by.clone(),
+        at: done.at,
+        day: done.day.map(|day| day.to_string()),
+        skipped: done.skipped,
+        waiting: done.pending(check),
     }
 }
 
@@ -519,66 +482,6 @@ struct StepRec {
     name: String,
     order: i64,
     done_for: String,
-}
-
-struct DoneRec {
-    id: String,
-    task: String,
-    by: String,
-    at: i64,
-    day: Option<Day>,
-    /// The day it was made on, by the phone's calendar.
-    on: Day,
-    points: u32,
-    skipped: bool,
-    checked_by: String,
-    refused: bool,
-}
-
-impl DoneRec {
-    fn read(id: &str, record: &Record) -> Option<Self> {
-        let at = number(record, "at").map_or(0, |at| at as i64);
-        Some(Self {
-            id: id.to_owned(),
-            task: text(record, "task").filter(|task| !task.is_empty())?,
-            by: text(record, "by").unwrap_or_default(),
-            at,
-            day: day_field(record, "day"),
-            on: day_field(record, "on").unwrap_or_else(|| day_of_millis(at)),
-            points: count(record, "points"),
-            skipped: flag(record, "skipped"),
-            checked_by: text(record, "checked_by").unwrap_or_default(),
-            refused: flag(record, "refused"),
-        })
-    }
-
-    /// Waits for an adult to confirm it.
-    fn pending(&self, check: bool) -> bool {
-        check && !self.skipped && !self.refused && self.checked_by.is_empty()
-    }
-
-    fn completion(&self, check: bool) -> Completion {
-        Completion {
-            id: self.id.clone(),
-            by: self.by.clone(),
-            at: self.at,
-            day: self.day,
-            skipped: self.skipped,
-            refused: self.refused,
-            pending: self.pending(check),
-        }
-    }
-
-    fn info(&self, check: bool) -> DoneInfo {
-        DoneInfo {
-            id: self.id.clone(),
-            by: self.by.clone(),
-            at: self.at,
-            day: self.day.map(|day| day.to_string()),
-            skipped: self.skipped,
-            waiting: self.pending(check),
-        }
-    }
 }
 
 struct AwayRec {
@@ -613,8 +516,8 @@ impl Data {
 }
 
 struct Entry {
-    task: TaskRec,
-    dones: Vec<DoneRec>,
+    task: TaskRecord,
+    dones: Vec<DoneRecord>,
     completions: Vec<Completion>,
     status: Status,
     turn: Option<String>,
@@ -622,7 +525,7 @@ struct Entry {
 }
 
 impl Entry {
-    fn newest(&self, keep: impl Fn(&DoneRec) -> bool) -> Option<&DoneRec> {
+    fn newest(&self, keep: impl Fn(&DoneRecord) -> bool) -> Option<&DoneRecord> {
         self.dones
             .iter()
             .filter(|done| !done.refused && keep(done))
@@ -651,8 +554,7 @@ fn order_key(entry: &Entry) -> (u8, Day, String, String, String) {
         entry
             .task
             .time
-            .clone()
-            .unwrap_or_else(|| NO_TIME.to_owned()),
+            .map_or_else(|| NO_TIME.to_owned(), |time| time.to_string()),
         name,
         id,
     )
@@ -665,6 +567,14 @@ struct Board {
     aways: Vec<AwayRec>,
     /// In list order.
     entries: Vec<Entry>,
+    /// The completions of tasks that are deleted, by task.
+    gone: Vec<Gone>,
+}
+
+/// What is left of a deleted task: the completions that earned something.
+struct Gone {
+    dones: Vec<DoneRecord>,
+    completions: Vec<Completion>,
 }
 
 impl Board {
@@ -674,25 +584,8 @@ impl Board {
             .iter()
             .map(|(id, record)| (id.clone(), text(record, "name").unwrap_or_default()))
             .collect();
-        let aways: Vec<AwayRec> = data
-            .aways
-            .iter()
-            .filter_map(|(_, record)| {
-                Some(AwayRec {
-                    person: text(record, "person")?,
-                    from: day_field(record, "from")?,
-                    to: day_field(record, "to")?,
-                })
-            })
-            .collect();
-        let mut dones: HashMap<String, Vec<DoneRec>> = HashMap::new();
-        for done in data
-            .dones
-            .iter()
-            .filter_map(|(id, record)| DoneRec::read(id, record))
-        {
-            dones.entry(done.task.clone()).or_default().push(done);
-        }
+        let aways = Self::read_aways(data);
+        let mut dones = Self::read_dones(data);
         let mut steps: HashMap<String, Vec<StepRec>> = HashMap::new();
         for (id, record) in &data.steps {
             let Some(task) = text(record, "task") else {
@@ -708,8 +601,8 @@ impl Board {
         let mut entries: Vec<Entry> = data
             .tasks
             .iter()
-            .map(|(id, record)| {
-                let task = TaskRec::read(id, record);
+            .filter_map(|(id, record)| {
+                let task = TaskRecord::read(id, record)?;
                 let dones = dones.remove(id).unwrap_or_default();
                 let completions: Vec<Completion> = dones
                     .iter()
@@ -734,16 +627,52 @@ impl Board {
                     })
                     .map(str::to_owned);
                 }
-                entry
+                Some(entry)
             })
             .collect();
         entries.sort_by_cached_key(order_key);
+        // What no task claims any more is of a deleted task; whether it is
+        // confirmed is not known, so it counts as it was made.
+        let gone = dones
+            .into_values()
+            .map(|dones| Gone {
+                completions: dones.iter().map(|done| done.completion(false)).collect(),
+                dones,
+            })
+            .collect();
         Self {
             today,
             rooms,
             aways,
             entries,
+            gone,
         }
+    }
+
+    fn read_aways(data: &Data) -> Vec<AwayRec> {
+        data.aways
+            .iter()
+            .filter_map(|(_, record)| {
+                Some(AwayRec {
+                    person: text(record, "person")?,
+                    from: day_field(record, "from")?,
+                    to: day_field(record, "to")?,
+                })
+            })
+            .collect()
+    }
+
+    /// The completions, by task.
+    fn read_dones(data: &Data) -> HashMap<String, Vec<DoneRecord>> {
+        let mut dones: HashMap<String, Vec<DoneRecord>> = HashMap::new();
+        for done in data
+            .dones
+            .iter()
+            .filter_map(|(id, record)| DoneRecord::read(id, record))
+        {
+            dones.entry(done.task.clone()).or_default().push(done);
+        }
+        dones
     }
 
     fn away_in(aways: &[AwayRec], person: &str, day: Day) -> bool {
@@ -776,7 +705,7 @@ impl Board {
                 .as_ref()
                 .and_then(|room| self.rooms.get(room).cloned()),
             day: task.schedule.day.map(|day| day.to_string()),
-            time: task.time.clone(),
+            time: task.time.map(|time| time.to_string()),
             repeat: task.schedule.repeat.clone().into(),
             who: task.who.clone(),
             rotates: task.rotates,
@@ -803,10 +732,12 @@ impl Board {
                 .days_left
                 .map(|days| days.clamp(-99_999, 99_999) as i32),
             state: entry.status.state.into(),
-            last: entry.newest(|_| true).map(|done| done.info(task.check)),
+            last: entry
+                .newest(|_| true)
+                .map(|done| done_info(done, task.check)),
             done_today: entry
                 .newest(|done| done.on == self.today)
-                .map(|done| done.info(task.check)),
+                .map(|done| done_info(done, task.check)),
         }
     }
 
@@ -832,6 +763,21 @@ impl Board {
                         on: done.on,
                         points: done.points,
                         task: entry.task.name.clone(),
+                    });
+                }
+            }
+        }
+        for gone in &self.gone {
+            let counting = counted(&gone.completions);
+            for done in &gone.dones {
+                if counting.contains(done.id.as_str()) {
+                    earned.push(Earned {
+                        done: done.id.clone(),
+                        by: done.by.clone(),
+                        at: done.at,
+                        on: done.on,
+                        points: done.points,
+                        task: done.name.clone(),
                     });
                 }
             }
@@ -969,7 +915,9 @@ impl Core {
         let person = person_of(person)?;
         let board = self.board(space, today)?;
         let entry = board.entry(task)?;
-        if !entry.status.open {
+        // What is upcoming may be done early; it counts for its next day.
+        let early = entry.status.state == Standing::Upcoming && entry.status.counts_for.is_some();
+        if !entry.status.open && !early {
             return Err(invalid("nothing is open for this task"));
         }
         self.create(
@@ -977,6 +925,7 @@ impl Core {
             DONE,
             vec![
                 ("task", json!(task)),
+                ("name", json!(entry.task.name)),
                 ("by", json!(person)),
                 ("at", json!(now_millis())),
                 (
@@ -1135,24 +1084,38 @@ impl Core {
         Ok(id)
     }
 
-    /// Deletes a task with its steps and completions, and the points they
-    /// earned.
+    /// Deletes a task with its steps, and its completions that are worth
+    /// nothing: skipped or refused ones, those of 0 points and those that
+    /// still wait for an adult. What earned points stays, so that deleting
+    /// a task does not take away what was earned.
     pub fn delete_task(&self, space: String, id: String) -> Result<(), CoreError> {
         let data = self.load(&space)?;
-        if !data.tasks.iter().any(|(found, _)| *found == id) {
-            return Err(no_such(TASK));
-        }
-        for (child, _) in
-            Data::children(&data.steps, "task", &id).chain(Data::children(&data.dones, "task", &id))
-        {
+        let (_, record) = data
+            .tasks
+            .iter()
+            .find(|(found, _)| *found == id)
+            .ok_or_else(|| no_such(TASK))?;
+        let check = TaskRecord::read(&id, record).is_some_and(|task| task.check);
+        for (child, _) in Data::children(&data.steps, "task", &id) {
             self.remove(&space, child)?;
+        }
+        for (child, record) in Data::children(&data.dones, "task", &id) {
+            let worthless = DoneRecord::read(child, record).is_none_or(|done| {
+                done.skipped || done.refused || done.points == 0 || done.pending(check)
+            });
+            if worthless {
+                self.remove(&space, child)?;
+            }
         }
         self.remove(&space, &id)
     }
 
     /// Does the task for the occurrence that is open and returns the id of
     /// the completion. Anybody may do anybody's task; `person` is who did
-    /// it. Refused when nothing is open: it is not due yet, paused or done.
+    /// it. An upcoming task may be done early: it counts for its next due
+    /// day, and one that repeats after it was done starts counting from
+    /// today. Refused for a task that is done, waits for a check or is
+    /// paused.
     pub fn complete_task(
         &self,
         space: String,
@@ -1163,8 +1126,8 @@ impl Core {
         self.finish(&space, &id, &person, &today, false)
     }
 
-    /// Takes the open occurrence off the list without doing it: it counts
-    /// as done for the next due day, and earns nothing.
+    /// Takes the open (or, early, the upcoming) occurrence off the list
+    /// without doing it: it counts as done for that day, and earns nothing.
     pub fn skip_task(
         &self,
         space: String,
@@ -1369,12 +1332,12 @@ impl Core {
             .iter()
             .find(|(id, _)| *id == done)
             .ok_or_else(|| no_such(DONE))?;
-        let made = DoneRec::read(&done, record).ok_or_else(|| no_such(DONE))?;
+        let made = DoneRecord::read(&done, record).ok_or_else(|| no_such(DONE))?;
         let task = data
             .tasks
             .iter()
             .find(|(id, _)| *id == made.task)
-            .map(|(id, record)| TaskRec::read(id, record))
+            .and_then(|(id, record)| TaskRecord::read(id, record))
             .ok_or_else(|| no_such(TASK))?;
         if !made.pending(task.check) {
             return Err(invalid("this completion does not wait for a check"));
@@ -1486,11 +1449,11 @@ impl Core {
         )
     }
 
-    /// When each room was last cleaned: the latest completion of a task of
-    /// the room, a skipped or refused one apart.
+    /// When each room was last cleaned, and by whom: the latest completion of
+    /// a task of the room, a skipped or refused one apart.
     pub fn cleaned(&self, space: String) -> Result<Vec<RoomCleaned>, CoreError> {
         let board = Board::new(&self.load(&space)?, Day::MIN);
-        let mut latest: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut latest: BTreeMap<&str, (i64, &str, &str)> = BTreeMap::new();
         for entry in &board.entries {
             let Some(room) = entry
                 .task
@@ -1501,15 +1464,17 @@ impl Core {
                 continue;
             };
             if let Some(done) = entry.newest(|done| !done.skipped) {
-                let at = latest.entry(room).or_insert(done.at);
-                *at = (*at).max(done.at);
+                let newest = (done.at, done.id.as_str(), done.by.as_str());
+                let held = latest.entry(room).or_insert(newest);
+                *held = (*held).max(newest);
             }
         }
         Ok(latest
             .into_iter()
-            .map(|(room, at)| RoomCleaned {
+            .map(|(room, (at, _, by))| RoomCleaned {
                 room: room.to_owned(),
                 at,
+                by: by.to_owned(),
             })
             .collect())
     }

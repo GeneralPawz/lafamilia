@@ -77,7 +77,9 @@ pub struct Status {
     pub days_left: Option<i64>,
     /// Whether a completion is wanted now.
     pub open: bool,
-    /// The day a completion made now counts for; `None` without a day.
+    /// The day a completion made now counts for; `None` without a day. Also
+    /// set for an upcoming chore, which may be done early: it counts for the
+    /// next due day (for one after which the count restarts: for today).
     pub counts_for: Option<Day>,
     /// The occurrence that steps are ticked for: it changes when the chore
     /// is done, so the steps of a repeating chore start again by themselves.
@@ -139,13 +141,15 @@ pub fn status(schedule: &Schedule, completions: &[Completion], today: Day) -> St
         (None, None) if pending => (Standing::Waiting, false),
         (None, None) => (Standing::Done, false),
     };
-    let counts = is_open.then(|| counts_for(&series, last, today)).flatten();
+    let counts = (is_open || state == Standing::Upcoming)
+        .then(|| counts_for(&series, last, today))
+        .flatten();
     let due = open.map(|open| open.day).or(next);
     Status {
         state,
         due,
         days_left: due.map(|due| due.days_since(today)),
-        open: counts.is_some(),
+        open: is_open && counts.is_some(),
         counts_for: counts,
         occurrence: due.or(schedule.day),
     }
@@ -281,6 +285,10 @@ mod tests {
         }
     }
 
+    fn done_for(id: &str, day: &str) -> Completion {
+        done(id, "x", 1, Some(day))
+    }
+
     fn weekly(start: &str) -> Schedule {
         Schedule {
             day: Some(d(start)),
@@ -308,6 +316,43 @@ mod tests {
         assert_eq!(now.counts_for, Some(d("2026-12-21")));
         let late = status(&schedule, &[], d("2026-12-23"));
         assert_eq!((late.state, late.days_left), (Standing::Overdue, Some(-2)));
+    }
+
+    #[test]
+    fn an_upcoming_chore_counts_for_its_next_day_but_is_not_open() {
+        let early = status(&weekly("2026-12-21"), &[], d("2026-12-19"));
+        assert!(!early.open);
+        assert_eq!(early.counts_for, Some(d("2026-12-21")));
+        // Done on the 21st, the next one is the 28th.
+        let counted = [done_for("a", "2026-12-21")];
+        let next = status(&weekly("2026-12-21"), &counted, d("2026-12-22"));
+        assert_eq!(next.counts_for, Some(d("2026-12-28")));
+        // Counted from the day it is done: early means from today.
+        let after = Schedule {
+            day: Some(d("2026-12-21")),
+            repeat: Repeat::AfterDone { days: 3 },
+            paused_until: None,
+        };
+        let finished = [done_for("a", "2026-12-21")];
+        let waiting = status(&after, &finished, d("2026-12-22"));
+        assert_eq!(waiting.state, Standing::Upcoming);
+        assert_eq!(waiting.counts_for, Some(d("2026-12-22")));
+        // Nothing may be done for what is finished, waits or is paused.
+        let once = Schedule {
+            day: Some(d("2026-12-21")),
+            ..Schedule::default()
+        };
+        let over = status(
+            &once,
+            &[done("a", "x", 1, Some("2026-12-21"))],
+            d("2026-12-19"),
+        );
+        assert_eq!((over.state, over.counts_for), (Standing::Done, None));
+        let paused = Schedule {
+            paused_until: Some(d("2027-01-01")),
+            ..weekly("2026-12-21")
+        };
+        assert_eq!(status(&paused, &[], d("2026-12-19")).counts_for, None);
     }
 
     #[test]

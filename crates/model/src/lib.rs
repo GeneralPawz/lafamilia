@@ -18,6 +18,7 @@ mod ics;
 mod quick;
 mod repeat;
 mod task;
+mod taskrec;
 
 pub use calendar::{
     ALL_DAY_REMIND_HOUR, Alarm, BIRTHDAY, BirthdayRecord, Born, EVENT, EventRecord,
@@ -33,3 +34,4 @@ pub use task::{
     Completion, Schedule, Standing, Status, counted, last_counted, last_doer, status, turn,
     upcoming, within,
 };
+pub use taskrec::{DONE, DoneRecord, MAX_POINTS, TASK, TaskDay, TaskRecord, task_days};
