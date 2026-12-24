@@ -178,6 +178,14 @@ class ScreensTest {
     @Test fun routine() = shot("tasks-routine-steps", route = "tasks_my_day") { tap("Abendrunde"); see("Haustür") }
     @Test fun rewards() = shot("tasks-rewards", route = "tasks_rewards") { see("Katherine") }
     @Test fun agenda() = shot("calendar-agenda", route = "calendar_agenda") { see("Zahnarzt") }
+    @Test fun outside() = shot("calendar-outside", route = "calendar_feeds") { see("Müllabfuhr") }
+    @Test fun outsideNew() = shot("calendar-outside-new", route = "calendar_feeds") {
+        tap("Kalender hinzu")
+        see("Adresse des")
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("webcal://abfall.example.org/lindenstrasse.ics")
+        tap("Nachsehen")
+        see("Restmüll")
+    }
     @Test fun week() = shot("calendar-week", route = "calendar_week") { see("Zahnarzt") }
     @Test fun month() = shot("calendar-month", route = "calendar_month") { see("Zahnarzt") }
     @Test fun monthNight() = shot("calendar-month-night", route = "calendar_month", night = true) { see("Zahnarzt") }

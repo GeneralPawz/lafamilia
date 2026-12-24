@@ -92,6 +92,9 @@ import java.time.format.FormatStyle
 /** One thing that wants a look, and the screen that shows it. */
 private class Hint(val section: String, val module: String, val icon: ImageVector, val text: String)
 
+/** What Today shows as events: tasks and upkeep have places of their own. */
+private val OfTheDay = setOf(AgendaKind.EVENT, AgendaKind.BIRTHDAY, AgendaKind.OUTSIDE)
+
 /** The day of the person who holds the phone. */
 @Composable
 fun Today(scope: Scope) {
@@ -120,8 +123,8 @@ fun Today(scope: Scope) {
     val day = scope.loaded { core, space -> core.myDay(space, scope.account.personId, today()) }
     val now = LocalDate.now()
     val events = scope.agenda(now, now.plusDays(1))
-    val todays = events?.firstOrNull { it.day == today() }?.entries.orEmpty().filter { it.kind == AgendaKind.EVENT || it.kind == AgendaKind.BIRTHDAY }
-    val tomorrows = events?.firstOrNull { it.day == now.plusDays(1).toString() }?.entries.orEmpty().filter { it.kind == AgendaKind.EVENT || it.kind == AgendaKind.BIRTHDAY }
+    val todays = events?.firstOrNull { it.day == today() }?.entries.orEmpty().filter { it.kind in OfTheDay }
+    val tomorrows = events?.firstOrNull { it.day == now.plusDays(1).toString() }?.entries.orEmpty().filter { it.kind in OfTheDay }
     // What is due; what can wait for whenever stays with the tasks.
     val meals = scope.loaded { core, space -> core.meals(space, today(), today()).filter { !it.done } }.orEmpty()
     var openMeal by remember { mutableStateOf<MealInfo?>(null) }

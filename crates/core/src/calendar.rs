@@ -85,6 +85,10 @@ pub struct AgendaEntry {
     /// For a birthday: the age turned, when the year is known.
     pub age: Option<u32>,
     pub done: bool,
+    /// For an entry of a calendar from outside: that calendar's name and
+    /// picture (one of `outside_icons`). Empty for all others.
+    pub source: String,
+    pub icon: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -345,6 +349,8 @@ fn agenda_entry(kind: AgendaKind, id: &str, title: &str, day: Day) -> AgendaEntr
         repeats: false,
         age: None,
         done: false,
+        source: String::new(),
+        icon: String::new(),
     }
 }
 
@@ -661,6 +667,8 @@ impl Core {
                 );
                 entry.place = occurrence.place;
                 entry.who = sub.who.clone();
+                entry.source.clone_from(&sub.name);
+                entry.icon.clone_from(&sub.icon);
                 entry.series_day = format!("{}:{day}", occurrence.uid);
                 entry.repeats = occurrence.repeats;
                 spread(&mut days, entry, &occurrence.shown, from, to);

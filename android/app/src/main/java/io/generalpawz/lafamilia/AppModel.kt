@@ -240,6 +240,15 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Changes what the household follows out there: saved first, then fetched, which may take a moment. */
+    fun follow(block: suspend (Core, String) -> Unit) {
+        viewModelScope.launch {
+            read(block)
+            show()
+            sync()
+        }
+    }
+
     /** Asks the core something about the household's records; `null` when it failed, and the screen says why. */
     suspend fun <T> read(block: suspend (Core, String) -> T): T? {
         val space = _state.value.household?.sharedSpace ?: return null
@@ -337,6 +346,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         try {
             core.sync()
             _state.update { it.copy(online = true) }
+            // Others' calendars, when it is time: about twice a day.
+            _state.value.household?.sharedSpace?.let { core.refreshOutsideCalendars(it, false) }
         } catch (e: CoreException.Offline) {
             _state.update { it.copy(online = false) }
         } finally {

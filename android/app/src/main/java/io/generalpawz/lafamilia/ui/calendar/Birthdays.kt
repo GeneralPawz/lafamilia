@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.EventAvailable
 import androidx.compose.material.icons.filled.RssFeed
@@ -31,9 +32,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardType
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.BirthdayInfo
 import io.generalpawz.lafamilia.core.FeedInfo
+import io.generalpawz.lafamilia.core.OutsideInfo
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.WhoPicker
@@ -42,6 +45,8 @@ import io.generalpawz.lafamilia.ui.family.CodePicture
 import io.generalpawz.lafamilia.ui.firstName
 import io.generalpawz.lafamilia.ui.kit.Avatar
 import io.generalpawz.lafamilia.ui.kit.Badge
+import io.generalpawz.lafamilia.ui.kit.Choice
+import io.generalpawz.lafamilia.ui.kit.Choices
 import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.Field
 import io.generalpawz.lafamilia.ui.kit.ListRow
@@ -56,15 +61,13 @@ import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.SwitchLine
 import io.generalpawz.lafamilia.ui.kit.group
+import io.generalpawz.lafamilia.ui.kit.section
 import io.generalpawz.lafamilia.ui.loaded
 import io.generalpawz.lafamilia.ui.member
 import java.time.LocalDate
 import java.time.format.TextStyle
 import java.util.Locale
 import kotlinx.coroutines.launch
-import androidx.compose.ui.text.input.KeyboardType
-import io.generalpawz.lafamilia.ui.kit.Choice
-import io.generalpawz.lafamilia.ui.kit.Choices
 
 /** Whose birthday is next. */
 @Composable
@@ -167,19 +170,28 @@ fun Feeds(scope: Scope) {
     var making by remember { mutableStateOf(false) }
     val coroutines = rememberCoroutineScope()
     LaunchedEffect(turn) { feeds = scope.model.read { core, space -> core.calendarFeeds(space) } }
-    Page(stringResource(R.string.nav_calendar_feeds), subtitle = stringResource(R.string.calendar_feeds_text)) {
-        val shown = feeds ?: return@Page
-        if (shown.isEmpty()) {
-            item(key = "empty") {
-                Empty(
-                    Icons.Outlined.RssFeed,
-                    stringResource(R.string.calendar_feeds_none_title),
-                    stringResource(R.string.calendar_feeds_none),
-                    action = stringResource(R.string.calendar_feed_new).takeIf { scope.canEdit },
-                    onAction = { making = true },
-                )
-            }
+    val outside = scope.loaded { core, space -> core.outsideCalendars(space) }
+    var following by remember { mutableStateOf<OutsideInfo?>(null) }
+    var follow by remember { mutableStateOf(false) }
+    val incoming = stringResource(R.string.calendar_outside)
+    val outgoing = stringResource(R.string.calendar_feeds_out)
+    Page(stringResource(R.string.nav_calendar_feeds)) {
+        section(incoming)
+        if (outside != null && outside.isEmpty()) {
+            item(key = "outside-text") { Text(stringResource(R.string.calendar_outside_text), style = MaterialTheme.typography.bodyLarge, color = Look.tones.inkSoft, modifier = Modifier.padding(bottom = Space.s)) }
         }
+        outsideCalendars(scope, outside.orEmpty()) { following = it }
+        if (scope.canEdit) {
+            item(key = "outside-new") { SideButton(stringResource(R.string.calendar_outside_new), { follow = true }, wide = true, icon = Icons.Filled.Add, modifier = Modifier.padding(top = Space.s)) }
+        }
+        section(outgoing)
+        item(key = "out-text") {
+            Text(
+                stringResource(if (feeds.isNullOrEmpty()) R.string.calendar_feeds_none else R.string.calendar_feeds_text), style = MaterialTheme.typography.bodyLarge, color = Look.tones.inkSoft,
+                modifier = Modifier.padding(bottom = Space.s),
+            )
+        }
+        val shown = feeds ?: return@Page
         group(shown, key = { it.id }) { feed, shape ->
             ListRow(
                 feed.name,
@@ -199,7 +211,7 @@ fun Feeds(scope: Scope) {
                 },
             )
         }
-        if (shown.isNotEmpty() && scope.canEdit) {
+        if (scope.canEdit) {
             item(key = "new") { SideButton(stringResource(R.string.calendar_feed_new), { making = true }, wide = true, modifier = Modifier.padding(top = Space.m)) }
         }
     }
@@ -227,6 +239,8 @@ fun Feeds(scope: Scope) {
         }
     }
     made?.let { feed -> FeedSheet(feed, onDismiss = { made = null }) }
+    if (follow) OutsideSheet(scope, null, onDismiss = { follow = false })
+    following?.let { OutsideSheet(scope, it, onDismiss = { following = null }) }
 }
 
 /** A new link, shown once: to open in a calendar app here, to send, or to scan with a computer's camera. */

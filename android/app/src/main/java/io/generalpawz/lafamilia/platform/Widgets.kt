@@ -165,7 +165,7 @@ class TodayWidget : GlanceAppWidget() {
             val clock = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
             val now = System.currentTimeMillis()
             val events = core.agenda(space, today(), today(), today(), ZoneId.systemDefault().id).firstOrNull()?.entries.orEmpty()
-                .filter { (it.kind == AgendaKind.EVENT || it.kind == AgendaKind.BIRTHDAY) && (it.allDay || it.endMs > now) }
+                .filter { (it.kind == AgendaKind.EVENT || it.kind == AgendaKind.BIRTHDAY || it.kind == AgendaKind.OUTSIDE) && (it.allDay || it.endMs > now) }
                 .map { entry ->
                     val time = entry.starts?.let { LocalTime.parse(it).format(clock) } ?: context.getString(R.string.calendar_all_day)
                     Line("${entry.id}${entry.seriesDay}", entry.title, listOf(time, entry.place).filter { it.isNotEmpty() }.joinToString(" · "), if (entry.kind == AgendaKind.BIRTHDAY) "health" else "calendar", false)

@@ -72,20 +72,22 @@ import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.People
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.dayText
+import io.generalpawz.lafamilia.ui.kit.BelowLists
 import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.PageTitle
-import io.generalpawz.lafamilia.ui.kit.BelowLists
+import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.Radius
 import io.generalpawz.lafamilia.ui.kit.RoundButton
+import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.TitleFace
 import io.generalpawz.lafamilia.ui.kit.Tones
 import io.generalpawz.lafamilia.ui.kit.personTones
 import io.generalpawz.lafamilia.ui.kit.section
-import io.generalpawz.lafamilia.ui.longDay
 import io.generalpawz.lafamilia.ui.loaded
+import io.generalpawz.lafamilia.ui.longDay
 import io.generalpawz.lafamilia.ui.tasks.TaskSheet
 import io.generalpawz.lafamilia.ui.timeText
 import io.generalpawz.lafamilia.ui.weekdayText
@@ -136,12 +138,13 @@ fun entryTones(entry: AgendaEntry): Tones = when (entry.kind) {
     AgendaKind.EVENT -> entry.who.singleOrNull()?.let { personTones(it) } ?: Look.of("calendar")
 }
 
-private fun entryIcon(kind: AgendaKind): ImageVector? = when (kind) {
+private fun entryIcon(entry: AgendaEntry): ImageVector? = when (entry.kind) {
     AgendaKind.TASK -> Icons.Filled.TaskAlt
     AgendaKind.MAINTENANCE -> Icons.Filled.Build
     AgendaKind.BIRTHDAY -> Icons.Filled.Cake
     AgendaKind.DOCUMENT -> Icons.Filled.Description
-    AgendaKind.EVENT, AgendaKind.MEDICATION, AgendaKind.OUTSIDE -> null
+    AgendaKind.OUTSIDE -> outsideIcon(entry.icon)
+    AgendaKind.EVENT, AgendaKind.MEDICATION -> null
 }
 
 /** What was tapped in a calendar, shown in a sheet over it. */
@@ -169,8 +172,12 @@ fun OpenedSheet(scope: Scope, opened: Opened?, onDismiss: () -> Unit) {
             onDismiss()
             scope.nav.open("health_illness")
         }
-        // A calendar of others is read only: there is nothing to open yet.
-        AgendaKind.OUTSIDE -> LaunchedEffect(entry) { onDismiss() }
+        AgendaKind.OUTSIDE -> Sheet(entry.title, onDismiss) {
+            Text("${longDay(LocalDate.parse(entry.firstDay))}\n${whenText(entry)}", style = MaterialTheme.typography.bodyLarge)
+            if (entry.place.isNotEmpty()) Text(entry.place, style = MaterialTheme.typography.bodyLarge)
+            People(scope, entry.who, size = 36.dp)
+            Pill(stringResource(R.string.calendar_outside_from, entry.source), icon = outsideIcon(entry.icon))
+        }
     }
 }
 
@@ -210,7 +217,7 @@ fun EntryCard(scope: Scope, entry: AgendaEntry, modifier: Modifier = Modifier, o
         Box(Modifier.width(6.dp).fillMaxHeight().background(tones.accent))
         Column(Modifier.weight(1f).padding(horizontal = Space.m, vertical = 10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                entryIcon(entry.kind)?.let { Icon(it, contentDescription = null, tint = if (past) Look.tones.inkSoft else tones.onSoft, modifier = Modifier.padding(end = 6.dp).size(17.dp)) }
+                entryIcon(entry)?.let { Icon(it, contentDescription = null, tint = if (past) Look.tones.inkSoft else tones.onSoft, modifier = Modifier.padding(end = 6.dp).size(17.dp)) }
                 Text(
                     entry.title,
                     style = MaterialTheme.typography.titleMedium,

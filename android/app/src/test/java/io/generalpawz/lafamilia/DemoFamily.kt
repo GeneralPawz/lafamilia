@@ -11,6 +11,7 @@ import io.generalpawz.lafamilia.core.HttpHeader
 import io.generalpawz.lafamilia.core.HttpRequest
 import io.generalpawz.lafamilia.core.HttpResponse
 import io.generalpawz.lafamilia.core.MedicationDraft
+import io.generalpawz.lafamilia.core.OutsideDraft
 import io.generalpawz.lafamilia.core.PlainHttp
 import io.generalpawz.lafamilia.core.RepeatRule
 import io.generalpawz.lafamilia.core.SecureStore
@@ -79,6 +80,8 @@ private class DemoServer(private val household: Boolean) : Transport {
     override suspend fun send(request: HttpRequest): HttpResponse {
         if (!online) throw TransportException.Failed("no network")
         val path = URI(request.url).path
+        // The web outside the family: one waste calendar.
+        if (request.url.startsWith("https://abfall.example.org/")) return HttpResponse(200u, listOf(HttpHeader("content-type", "text/calendar")), WASTE.toByteArray())
         // Every photo has arrived already.
         if ("/blobs/" in path) return HttpResponse(200u, emptyList(), ByteArray(0))
         if (path.startsWith("/v1/keys") || path.startsWith("/v1/vaults")) {
@@ -100,6 +103,7 @@ private class DemoServer(private val household: Boolean) : Transport {
             "/v1/households" -> if (household) HOUSEHOLDS else """{"households":[]}"""
             "/v1/households/h1/invitations" ->
                 """{"invitations":[{"id":"i1","role":"guest","created_ms":${now()},"expires_ms":${now() + 6 * 86_400_000L},"created_by":"ada","created_by_name":"Ada Lovelace"}]}"""
+            "/v1/spaces/$SPACE/feeds" -> """{"feeds":[]}"""
             "/v1/sync" -> {
                 val asked = JSONObject(String(request.body!!))
                 """{"changes":[],"cursor":${asked.getLong("cursor")},"more":false}"""
@@ -169,13 +173,27 @@ private fun fill(core: Core) {
         }
         core.setFields(SPACE, record.getString("id"), all)
     }
+    core.saveOutsideCalendar(SPACE, OutsideDraft("", "Müllabfuhr Erfurt", "webcal://abfall.example.org/lindenstrasse.ics", "waste", emptyList(), listOf(900u), false))
     // The edits are the server's too: nothing waits.
-    runBlocking { core.sync() }
+    runBlocking {
+        core.sync()
+        core.refreshOutsideCalendars(SPACE, true)
+    }
 }
 
 /** Keeps a picture of `demo/photos` as the family's own and tells its name. */
 private fun photo(core: Core, name: String): String =
     core.addPhoto(SPACE, File(System.getProperty("lafamilia.demo")!!).resolveSibling("photos/$name.jpg").readBytes())
+
+/** A waste calendar as towns publish them. */
+private val WASTE: String = buildString {
+    append("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nX-WR-CALNAME:Abfallkalender Lindenstraße\r\n")
+    for ((name, first, every) in listOf(Triple("Restmüll", 1L, 14), Triple("Gelber Sack", 4L, 14), Triple("Papier", 8L, 28), Triple("Bioabfall", 1L, 7))) {
+        val day = LocalDate.now().plusDays(first).toString().replace("-", "")
+        append("BEGIN:VEVENT\r\nUID:$name\r\nSUMMARY:$name\r\nDTSTART;VALUE=DATE:$day\r\nRRULE:FREQ=DAILY;INTERVAL=$every;COUNT=40\r\nEND:VEVENT\r\n")
+    }
+    append("END:VCALENDAR\r\n")
+}
 
 /** A value of the demo file as JSON, with its times and people filled in. */
 private fun json(value: Any, now: Long): String = when {

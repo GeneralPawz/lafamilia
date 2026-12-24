@@ -210,9 +210,9 @@ pub struct OutsidePreview {
 #[derive(Debug, Clone)]
 pub(crate) struct Subscription {
     pub id: String,
-    name: String,
+    pub(crate) name: String,
     url: String,
-    icon: String,
+    pub(crate) icon: String,
     pub who: Vec<String>,
     remind: Vec<u32>,
     pub hidden: bool,
