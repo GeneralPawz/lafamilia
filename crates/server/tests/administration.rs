@@ -694,3 +694,37 @@ async fn an_expired_invitation_is_no_longer_open() {
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn an_invitation_stops_working_when_its_maker_is_no_longer_an_admin() {
+    let (mut family, rosa) = Family::start().await;
+    let household = family.household(&rosa).await;
+    let mallory = family.join(&rosa, &household, "mallory", Role::Admin).await;
+    let kept = mallory.invite(&household.id, Role::Admin).await.unwrap();
+    assert_eq!(
+        rosa.open_invitations(&household.id)
+            .await
+            .unwrap()
+            .invitations
+            .len(),
+        1
+    );
+    rosa.set_role(&household.id, &mallory.person, Role::Guest)
+        .await
+        .unwrap();
+
+    // It is left out of the list and answered like an unknown one.
+    assert!(
+        rosa.open_invitations(&household.id)
+            .await
+            .unwrap()
+            .invitations
+            .is_empty()
+    );
+    let friend = family.device("friend", "Friend").await;
+    assert_eq!(
+        friend.accept(&kept.code).await.unwrap_err(),
+        (400, "invalid_invitation".to_owned())
+    );
+    assert!(friend.households().await.is_empty());
+}

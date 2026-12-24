@@ -343,11 +343,16 @@ pub async fn accept(
         .call(move |conn| {
             let tx = conn.transaction()?;
             // Taking the code and checking it are one statement, so two
-            // people cannot both get in on it.
+            // people cannot both get in on it. An invitation is the word of
+            // its maker, so it counts only while they are an admin here.
             let taken: Option<(String, String)> = tx
                 .query_row(
                     "UPDATE invitations SET used_by = ?1
                      WHERE digest = ?2 AND used_by IS NULL AND expires_at > ?3
+                       AND EXISTS (SELECT 1 FROM members m
+                                   WHERE m.household_id = invitations.household_id
+                                     AND m.person_id = invitations.created_by
+                                     AND m.role = 'admin')
                      RETURNING household_id, role",
                     params![person, digest, now],
                     |row| Ok((row.get(0)?, row.get(1)?)),
@@ -759,6 +764,9 @@ pub async fn invitations(
                     "SELECT i.id, i.role, i.created_at, i.expires_at, i.created_by, p.name
                      FROM invitations i JOIN people p ON p.id = i.created_by
                      WHERE i.household_id = ?1 AND i.used_by IS NULL AND i.expires_at > ?2
+                       AND EXISTS (SELECT 1 FROM members m
+                                   WHERE m.household_id = i.household_id
+                                     AND m.person_id = i.created_by AND m.role = 'admin')
                      ORDER BY i.created_at, i.rowid",
                 )?
                 .query_map(params![household, now], |row| {

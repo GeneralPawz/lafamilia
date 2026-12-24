@@ -33,6 +33,10 @@ or gone from the household) stops working; it works again only if they are
 allowed again. Removing a member deletes the links they made in the household
 for good.
 
+An invitation counts only while the member who made it is an admin of the
+household. If they are demoted, their open invitations are no longer listed
+and the codes are refused like unknown ones.
+
 ## Leaving and being removed
 
 - The member's personal space of that household is deleted. What they wrote
