@@ -369,7 +369,7 @@ private fun MemberSheet(scope: Scope, member: MemberInfo, onDismiss: () -> Unit)
             save = stringResource(R.string.shell_remove),
             onSave = {
                 onDismiss()
-                scope.model.administer { core, here -> core.removeMember(here.id, member.personId) }
+                scope.model.administer { core, here -> core.removeMember(here.id, member.personId, false) }
             },
         ) { Text(stringResource(R.string.shell_remove_text, name), style = MaterialTheme.typography.bodyLarge) }
         return

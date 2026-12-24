@@ -298,11 +298,11 @@ impl Fresh {
         next
     }
 
-    /// What `POST /v1/vaults` takes: only for a vault at epoch 1.
+    /// What `POST /v1/vaults` takes: the vault with the chain it has.
     fn new_vault(&self) -> NewVault {
         NewVault {
             id: self.id.clone(),
-            first: self.epochs[0].clone(),
+            epochs: self.epochs.clone(),
             grants: self.grants.clone(),
         }
     }
@@ -2110,6 +2110,143 @@ async fn an_own_vault_never_blocks_leaving_a_household() {
         std::slice::from_ref(&vault.id)
     );
     assert!(world.grace.phone.vaults().await.is_empty());
+}
+
+/// N14: an admin who must remove the only keeper of a child's vaults may say
+/// so; the vaults stay, and are reached again when the keeper comes back.
+#[tokio::test]
+async fn an_admin_may_remove_the_only_keeper_and_the_vaults_stay_for_when_they_return() {
+    let world = World::start().await;
+    let (rosa, bea) = (&world.rosa, &world.bea);
+    let hid = &world.household.id;
+    let max = world.managed_member("Max").await;
+    let maxs = fresh(&max.person_id, bea, &[]);
+    make(bea, &max.person_id, 0, vec![&maxs]).await.ok();
+    let path = member_path(hid, &bea.id);
+    // Without the flag the removal is refused, as before.
+    assert_eq!(
+        rosa.phone.delete(&path).await.refused(),
+        (409, "vaults_left_behind".to_owned())
+    );
+    // Only an admin may say it, and only as `true` or `false`.
+    assert_eq!(
+        bea.phone
+            .delete(&format!("{path}?leave_vaults=true"))
+            .await
+            .refused()
+            .0,
+        403
+    );
+    assert_eq!(
+        rosa.phone
+            .delete(&format!("{path}?leave_vaults=yes"))
+            .await
+            .refused()
+            .0,
+        400
+    );
+    assert_eq!(
+        rosa.phone
+            .delete(&format!("{path}?leave_vaults=true"))
+            .await
+            .status,
+        204
+    );
+    // Nobody reaches the vault now, and nothing of it is deleted.
+    assert!(bea.phone.vaults().await.is_empty());
+    let count = |server: &TestServer| {
+        let db = server.state.db.clone();
+        async move {
+            db.call(|conn| conn.query_row("SELECT count(*) FROM vaults", [], |row| row.get::<_, i64>(0)))
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(count(&world.server).await, 1);
+    // The keeper comes back and has the vault again.
+    let again = world.joined("bea", "Bea", Role::Adult).await;
+    assert_eq!(again.phone.vault_ids().await, std::slice::from_ref(&maxs.id));
+}
+
+/// N13: somebody who is not a child may always make their own vaults, also
+/// when a guardian made some in their name while they were one.
+#[tokio::test]
+async fn an_adult_who_was_a_child_for_a_moment_can_still_make_their_own_vaults() {
+    let world = World::start().await;
+    let (rosa, grace) = (&world.rosa, &world.grace);
+    let path = member_path(&world.household.id, &grace.id);
+    let role = |role: Role| {
+        let path = path.clone();
+        async move {
+            rosa.phone.post(&path, &ChangeRole { role }).await.ok();
+        }
+    };
+    role(Role::Child).await;
+    let theirs = kept(&grace.id, rosa, &[], &[]);
+    make(rosa, &grace.id, 0, vec![&theirs]).await.ok();
+    role(Role::Adult).await;
+    // The vault is Rosa's to keep: it does not count for Grace.
+    let own = fresh(&grace.id, grace, &[]);
+    assert_eq!(
+        make(grace, &grace.id, 1, vec![&own]).await.refused(),
+        (409, "vaults_exist".to_owned())
+    );
+    assert_eq!(make(grace, &grace.id, 0, vec![&own]).await.status, 201);
+    assert_eq!(grace.phone.vault_ids().await, std::slice::from_ref(&own.id));
+    // A second try knows of her own now, and of no more than those.
+    let more = fresh(&grace.id, grace, &[]);
+    assert_eq!(
+        make(grace, &grace.id, 0, vec![&more]).await.refused(),
+        (409, "vaults_exist".to_owned())
+    );
+    assert_eq!(make(grace, &grace.id, 1, vec![&more]).await.status, 201);
+}
+
+/// N9: a vault the server lost is made again under its id with the chain its
+/// keeper holds, and then every epoch of it is there.
+#[tokio::test]
+async fn a_vault_is_made_again_with_the_chain_the_keeper_holds() {
+    let world = World::start().await;
+    let (grace, bea) = (&world.grace, &world.bea);
+    let one = fresh(&grace.id, grace, &[]);
+    let two = one.next(grace, &[keeper(grace), reader(bea)]);
+    let three = two.next(grace, &[keeper(grace)]);
+    assert_eq!(make(grace, &grace.id, 0, vec![&three]).await.status, 201);
+    let listed = grace.phone.vaults().await;
+    assert_eq!(listed[0].epochs, three.epochs);
+    assert_eq!(listed[0].epochs.len(), 3);
+    // The chain still has to be one: a gap is refused.
+    let mut broken = three.clone();
+    broken.id = hex_id();
+    broken.epochs.remove(1);
+    assert_eq!(
+        make(grace, &grace.id, 1, vec![&broken]).await.refused().0,
+        400
+    );
+    // The reader of epoch 2 holds no key of epoch 3.
+    assert!(bea.phone.vaults().await.is_empty());
+}
+
+/// N11: every answer of a sync names the server's data, and a restore gives
+/// it another name.
+#[tokio::test]
+async fn a_restore_gives_the_servers_data_another_name() {
+    let world = World::start().await;
+    let rosa = &world.rosa;
+    let space = &world.household.spaces[0].id;
+    let first: SyncResponse = rosa.phone.sync(space, 0, vec![]).await.json();
+    assert_eq!(first.generation.len(), 32);
+    let again: SyncResponse = rosa.phone.sync(space, 0, vec![]).await.json();
+    assert_eq!(again.generation, first.generation);
+    world
+        .server
+        .state
+        .db
+        .call(|conn| lafamilia_server::store::renew_generation(conn).map(drop))
+        .await
+        .unwrap();
+    let now: SyncResponse = rosa.phone.sync(space, 0, vec![]).await.json();
+    assert_ne!(now.generation, first.generation);
 }
 
 // --- links -------------------------------------------------------------------

@@ -390,13 +390,20 @@ impl Core {
     }
 
     /// Removes a member. An admin may; the last admin cannot be removed
-    /// while others are left (`last_admin`, 409).
+    /// while others are left (`last_admin`, 409). Somebody who alone keeps a
+    /// child's health vaults stays (`vaults_left_behind`, 409), unless an
+    /// admin says `leave_vaults`: the vaults are then not deleted, and are
+    /// reached again if that person comes back.
     pub async fn remove_member(
         &self,
         household_id: String,
         person_id: String,
+        leave_vaults: bool,
     ) -> Result<Vec<HouseholdInfo>, CoreError> {
-        let path = member_path(&household_id, &person_id)?;
+        let mut path = member_path(&household_id, &person_id)?;
+        if leave_vaults {
+            path.push_str("?leave_vaults=true");
+        }
         self.call_empty("DELETE", &path).await?;
         self.refresh_households().await
     }
@@ -411,7 +418,8 @@ impl Core {
         let Some(account) = self.local.get::<crate::Account>(crate::KEY_ACCOUNT)? else {
             return Err(CoreError::SignInRequired);
         };
-        self.remove_member(household_id, account.person_id).await
+        self.remove_member(household_id, account.person_id, false)
+            .await
     }
 
     /// The invitations of a household that can still be used. An admin sees

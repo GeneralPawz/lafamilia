@@ -426,7 +426,7 @@ impl Core {
             });
             made.push(NewVault {
                 id,
-                first: signed.epoch,
+                epochs: vec![signed.epoch],
                 grants: signed.grants,
             });
         }

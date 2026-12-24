@@ -122,9 +122,11 @@ pub struct NewVaults {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewVault {
     pub id: String,
-    /// Epoch 1, signed by the person making the vault.
-    pub first: VaultEpoch,
-    /// One for each member the roster says was given the key.
+    /// The rosters from epoch 1 on, signed. A new vault has one, signed by
+    /// the person making it; a vault made again after the server lost it
+    /// has the whole chain its keeper still holds.
+    pub epochs: Vec<VaultEpoch>,
+    /// One for each member the last roster says was given the key.
     pub grants: Vec<NewGrant>,
 }
 

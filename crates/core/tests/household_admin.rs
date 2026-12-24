@@ -160,7 +160,7 @@ async fn the_last_admin_is_told_why_they_cannot_leave() {
     assert_eq!(server_refusal(refused), (409, "last_admin".to_owned()));
     let refused = rosa
         .core
-        .remove_member(id, rosa.person("Rosa"))
+        .remove_member(id, rosa.person("Rosa"), false)
         .await
         .unwrap_err();
     assert_eq!(server_refusal(refused), (409, "last_admin".to_owned()));
@@ -231,7 +231,7 @@ async fn a_removed_member_loses_the_familys_data_on_the_phone_with_unsent_edits(
     assert_eq!(grace.core.waiting_edits().unwrap(), 1);
 
     rosa.core
-        .remove_member(household.id.clone(), rosa.person("Grace"))
+        .remove_member(household.id.clone(), rosa.person("Grace"), false)
         .await
         .unwrap();
     // Out of reach, nothing is known yet: nothing is removed.
@@ -303,7 +303,7 @@ async fn an_id_that_is_not_a_path_is_refused_before_anything_is_sent() {
     for bad in ["", "a/b", "x?y", "../me"] {
         let refused = rosa
             .core
-            .remove_member(id.clone(), bad.to_owned())
+            .remove_member(id.clone(), bad.to_owned(), false)
             .await
             .unwrap_err();
         assert!(matches!(refused, CoreError::Invalid { .. }), "{bad}");

@@ -237,10 +237,20 @@ fn check_epochs<'a>(
             )));
         }
     }
-    // Who is new among the keepers of each roster that arrives.
-    let before = chain.rosters.len() - new.len();
+    // Who is new among the keepers of each roster that arrives. A vault made
+    // again with the chain its keeper holds is judged by its last roster
+    // alone: the earlier ones were allowed when they were made.
+    let again = stored.is_empty() && new.len() > 1;
+    let before = if again {
+        chain.rosters.len() - 1
+    } else {
+        chain.rosters.len() - new.len()
+    };
     for index in before..chain.rosters.len() {
-        let earlier = index.checked_sub(1).map(|i| &chain.rosters[i]);
+        let earlier = index
+            .checked_sub(1)
+            .filter(|_| !again)
+            .map(|i| &chain.rosters[i]);
         for member in chain.rosters[index].members.iter().filter(|m| m.manages) {
             let kept = earlier
                 .and_then(|r| r.member(&member.person))
@@ -365,11 +375,16 @@ fn has_keys(conn: &Connection, person: &str) -> rusqlite::Result<bool> {
 }
 
 /// `POST /v1/vaults`: a keeper makes a batch of vaults for the subject, each
-/// with its first roster and the grants that open it.
+/// with its rosters and the grants that open it. A vault is new, with one
+/// roster, or made again after the server lost it, with the chain its keeper
+/// holds.
 ///
 /// The first vaults of a person are made by somebody the role rules allow to
 /// keep them. Once the person has vaults, only somebody who keeps one of them
 /// makes more; anybody else the roles would have allowed is told they exist.
+/// Somebody who is not a child may always make their own: vaults of theirs
+/// that they do not keep (a guardian made them while they were a child) do
+/// not count.
 pub async fn create(
     State(state): State<AppState>,
     caller: Caller,
@@ -381,8 +396,8 @@ pub async fn create(
             "a vault's id is 32 lowercase hex characters",
         ));
     }
-    if new.vaults.iter().any(|v| v.grants.is_empty()) {
-        return Err(bad_request("invalid_grant", "a vault needs a grant"));
+    if new.vaults.iter().any(|v| v.grants.is_empty() || v.epochs.is_empty()) {
+        return Err(bad_request("invalid_grant", "a vault needs a roster and a grant"));
     }
     let now = state.clock.now();
     let person = caller.person.id;
@@ -392,18 +407,30 @@ pub async fn create(
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
-            let have: i64 = tx.query_row(
+            let child: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM members WHERE person_id = ?1 AND role = 'child')",
+                [&new.person_id],
+                |row| row.get(0),
+            )?;
+            let own = !child && new.person_id == person;
+            let kept_by = |who: &str| -> rusqlite::Result<i64> {
+                tx.query_row(
+                    "SELECT count(*) FROM vaults v JOIN vault_holders h ON h.vault_id = v.id
+                     WHERE v.person_id = ?1 AND h.person_id = ?2 AND h.manages = 1",
+                    [&new.person_id, who],
+                    |row| row.get(0),
+                )
+            };
+            let all: i64 = tx.query_row(
                 "SELECT count(*) FROM vaults WHERE person_id = ?1",
                 [&new.person_id],
                 |row| row.get(0),
             )?;
-            let keeps: bool = tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM vaults v JOIN vault_holders h ON h.vault_id = v.id
-                                WHERE v.person_id = ?1 AND h.person_id = ?2 AND h.manages = 1)",
-                [&new.person_id, &person],
-                |row| row.get(0),
-            )?;
-            if have == 0 || !keeps {
+            let mine = kept_by(&person)?;
+            // What the caller must know about: for one's own vaults, those
+            // one keeps; for a child's, all of them.
+            let have = if own { mine } else { all };
+            if have == 0 || mine == 0 {
                 if !may_keep(&tx, &new.person_id, &person)? {
                     return Ok(Err(not_found("person")));
                 }
@@ -420,7 +447,7 @@ pub async fn create(
                     "the person has other vaults than the caller knows",
                 )));
             }
-            if have as usize + new.vaults.len() > MAX_VAULTS_PER_PERSON {
+            if all as usize + new.vaults.len() > MAX_VAULTS_PER_PERSON {
                 return Ok(Err(bad_request("too_many_vaults", "a person has at most 8 vaults")));
             }
             if !has_keys(&tx, &person)? {
@@ -434,29 +461,29 @@ pub async fn create(
                 if added == 0 {
                     return Ok(Err(conflict("vaults_exist", "a vault with this id exists")));
                 }
-                let first = std::slice::from_ref(&vault.first);
                 let holders = match check_epochs(
                     &tx,
                     &vault.id,
                     &new.person_id,
                     &person,
                     &[],
-                    first,
+                    &vault.epochs,
                     &vault.grants,
                 )? {
                     Ok(holders) => holders,
                     Err(error) => return Ok(Err(error)),
                 };
-                // The first roster is the caller's own.
-                let signed_by_caller = Roster::parse(&vault.first.roster)
-                    .is_ok_and(|roster| roster.signer == person);
+                // A new vault's roster is the caller's own.
+                let signed_by_caller = vault.epochs.len() > 1
+                    || Roster::parse(&vault.epochs[0].roster)
+                        .is_ok_and(|roster| roster.signer == person);
                 if !signed_by_caller {
                     return Ok(Err(bad_request(
                         "invalid_roster",
                         "the first roster is signed by the person making the vault",
                     )));
                 }
-                store_epochs(&tx, &vault.id, 1, first, &holders)?;
+                store_epochs(&tx, &vault.id, 1, &vault.epochs, &holders)?;
             }
             tx.commit()?;
             Ok(Ok(()))

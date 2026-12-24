@@ -54,6 +54,27 @@ pub fn meta_delete(conn: &Connection, key: &str) -> Result<()> {
     Ok(())
 }
 
+/// Names the server's data, so that a device can tell that it was restored
+/// from a backup (see `SyncResponse::generation`). Made when first asked for.
+pub fn generation(conn: &Connection) -> Result<String> {
+    if let Some(known) = meta_get(conn, GENERATION)? {
+        return Ok(known);
+    }
+    renew_generation(conn)
+}
+
+/// Gives the data a new name: a restore does, because what a device sent
+/// since the backup is gone and sequence numbers may be used again.
+pub fn renew_generation(conn: &Connection) -> Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).expect("the system has no source of randomness");
+    let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    meta_set(conn, GENERATION, &name)?;
+    Ok(name)
+}
+
+const GENERATION: &str = "generation";
+
 // --- people -----------------------------------------------------------------
 
 fn person_from_row(row: &rusqlite::Row<'_>) -> Result<Person> {

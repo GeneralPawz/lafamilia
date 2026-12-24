@@ -371,6 +371,11 @@ pub struct SyncResponse {
     /// does not say.
     #[serde(default)]
     pub now_ms: u64,
+    /// Names the server's data: it changes when the server is restored from
+    /// a backup, which may have lost what the device had sent and may use
+    /// sequence numbers again. Empty: an older server, which does not say.
+    #[serde(default)]
+    pub generation: String,
 }
 
 #[cfg(test)]

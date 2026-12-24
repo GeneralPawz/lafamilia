@@ -8,8 +8,10 @@
 //! invitations; anybody may leave. The household always keeps an admin
 //! while it has members.
 
+use std::collections::HashMap;
+
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use lafamilia_api::{
     AcceptInvitation, ChangeRole, Household, Households, Invitation, Member, NewHousehold,
@@ -24,6 +26,7 @@ use crate::auth::Caller;
 use crate::blobs;
 use crate::error::ApiError;
 use crate::secrets;
+use crate::store;
 use crate::vaults;
 
 /// How long an invitation waits to be used.
@@ -481,6 +484,7 @@ pub async fn sync(
     if stored {
         state.live.changed(&space_id, &grant);
     }
+    let generation = state.db.call(|conn| store::generation(conn)).await?;
 
     let more = outcome.len() > MAX_OPS;
     let mut response = SyncResponse {
@@ -488,6 +492,7 @@ pub async fn sync(
         cursor: request.cursor,
         more,
         now_ms: now_millis,
+        generation,
     };
     for (seq, body) in outcome.into_iter().take(MAX_OPS) {
         response
@@ -622,11 +627,22 @@ pub async fn set_role(
 /// invitations they made here; what they wrote into the shared space stays.
 /// The last admin cannot go while others are left, and when the last member
 /// goes the household and its spaces are deleted.
+///
+/// Somebody who alone keeps a child's health vaults is not removed, or the
+/// vaults would be left with nobody to open them. An admin may say
+/// `?leave_vaults=true`: the member goes, and the vaults stay as they are,
+/// unreachable until a keeper shares a household with the child again.
 pub async fn remove_member(
     State(state): State<AppState>,
     caller: Caller,
     Path((household, member)): Path<(String, String)>,
+    Query(query): Query<HashMap<String, String>>,
 ) -> Result<StatusCode, ApiError> {
+    let leave_vaults = match query.get("leave_vaults").map(String::as_str) {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return Err(bad_request("invalid_query", "leave_vaults is true or false")),
+    };
     let person = caller.person.id;
     let grant = caller.grant_id;
     let (id, gone) = (household.clone(), member.clone());
@@ -640,6 +656,11 @@ pub async fn remove_member(
             if member != person && role != Role::Admin {
                 return Ok(Err(forbidden(
                     "only an admin of the household removes others",
+                )));
+            }
+            if leave_vaults && role != Role::Admin {
+                return Ok(Err(forbidden(
+                    "only an admin of the household leaves vaults behind",
                 )));
             }
             let Some(target) = role_of(&tx, &household, &member)? else {
@@ -689,7 +710,7 @@ pub async fn remove_member(
                     params![household, member],
                 )?;
             }
-            if vaults::vaults_left_behind(&tx)? > stranded {
+            if !leave_vaults && vaults::vaults_left_behind(&tx)? > stranded {
                 // Dropping the transaction takes the removal back.
                 return Ok(Err(ApiError::new(
                     StatusCode::CONFLICT,

@@ -2076,7 +2076,7 @@ async fn a_managed_child_cannot_be_removed_while_their_vaults_exist() {
     rosa.write(&vault, "intake", "x");
     rosa.sync().await;
     assert!(matches!(
-        rosa.core.remove_member(house.clone(), tom.clone()).await,
+        rosa.core.remove_member(house.clone(), tom.clone(), false).await,
         Err(CoreError::Server { status: 409, code, .. }) if code == "vaults_left_behind"
     ));
     rosa.sync().await;
@@ -2094,7 +2094,7 @@ async fn a_managed_child_cannot_be_removed_while_their_vaults_exist() {
             .await
             .unwrap();
     }
-    rosa.core.remove_member(house, tom).await.unwrap();
+    rosa.core.remove_member(house, tom, false).await.unwrap();
 }
 
 #[tokio::test]

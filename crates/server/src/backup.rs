@@ -544,6 +544,9 @@ pub fn restore<R: Read>(
             )
         )))?;
     }
+    // What devices sent since this backup is gone from it: they are told by
+    // a new name of the data, and send their own edits again.
+    crate::store::renew_generation(&db::open_existing(&data_dir.join(DB_FILE))?)?;
     Ok(Restored {
         manifest,
         moved_aside: aside,
@@ -798,6 +801,23 @@ mod tests {
         restore(target.path(), &archive[..], false, 1_700_000_100).unwrap();
         assert!(target.path().join("blobs/space-1/top").exists());
         assert!(!target.path().join("blobs/.tmp").exists());
+    }
+
+    #[test]
+    fn a_restore_gives_the_data_another_generation() {
+        let source = data_folder("hunter2");
+        let before = crate::store::generation(
+            &db::open_existing(&source.path().join(DB_FILE)).unwrap(),
+        )
+        .unwrap();
+        let archive = archive_of(source.path());
+        let target = tempfile::tempdir().unwrap();
+        restore(target.path(), &archive[..], false, 1_700_000_100).unwrap();
+        let after =
+            crate::store::generation(&db::open_existing(&target.path().join(DB_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(after.len(), 32);
+        assert_ne!(after, before);
     }
 
     #[test]
