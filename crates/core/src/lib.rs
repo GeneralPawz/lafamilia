@@ -18,6 +18,7 @@ uniffi::setup_scaffolding!();
 
 mod calendar;
 mod family;
+mod folks;
 mod home;
 mod kitchen;
 mod lists;
@@ -50,6 +51,10 @@ pub use crate::calendar::{
 };
 pub use crate::family::{
     HouseholdInfo, InvitationInfo, MemberInfo, MemberRole, RecordView, SyncSummary,
+};
+pub use crate::folks::{
+    ActivityInfo, ActivityKind, ContactDraft, ContactInfo, DocumentDraft, DocumentInfo,
+    DocumentState, PhoneInfo, PhoneNumber, contact_groups, document_types,
 };
 pub use crate::home::{
     DraggedOutline, FurnitureInfo, HomePlan, OpeningInfo, OpeningSpot, OpeningType, PlanHit,

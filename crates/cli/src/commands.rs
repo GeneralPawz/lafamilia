@@ -671,6 +671,7 @@ pub async fn event_list(ctx: &Ctx, days: u32) -> Result<Out, Fail> {
         AgendaKind::Birthday => "birthday",
         AgendaKind::Task => "task",
         AgendaKind::Maintenance => "maintenance",
+        AgendaKind::Document => "document",
     };
     let mut lines = Vec::new();
     for day in &agenda {

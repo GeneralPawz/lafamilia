@@ -31,6 +31,8 @@ const MAX_REMINDERS_LISTED: usize = 200;
 const MAX_WHO: usize = 64;
 /// The hour at which a task without a time reminds, on its due day.
 const TASK_REMIND_HOUR: u8 = 8;
+/// The hour at which a document reminds that it runs out.
+const DOCUMENT_REMIND_HOUR: u8 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -39,6 +41,8 @@ pub enum AgendaKind {
     Birthday,
     Task,
     Maintenance,
+    /// A paper that runs out.
+    Document,
 }
 
 /// One thing on one day.
@@ -469,6 +473,70 @@ impl Core {
         self.create(space, EVENT, event_fields(&event, &who, &remind))
     }
 
+    /// The documents that run out on the days `from..=to`, on the day they do.
+    fn document_entries(
+        &self,
+        space: &str,
+        from: Day,
+        to: Day,
+    ) -> Result<Vec<AgendaEntry>, CoreError> {
+        Ok(self
+            .documents_due(space)?
+            .into_iter()
+            .filter(|due| due.valid_until >= from && due.valid_until <= to)
+            .map(|due| {
+                let mut entry =
+                    agenda_entry(AgendaKind::Document, &due.id, &due.name, due.valid_until);
+                entry.who = due.who;
+                entry
+            })
+            .collect())
+    }
+
+    /// The reminders of documents running out, at 09:00 `remind_days` before
+    /// the last day and on it, for `person` when it concerns them.
+    fn document_reminders(
+        &self,
+        space: &str,
+        person: &str,
+        from_ms: i64,
+        to_ms: i64,
+        zone: &str,
+    ) -> Result<Vec<Reminder>, CoreError> {
+        let morning = Time::new(DOCUMENT_REMIND_HOUR, 0).expect("09:00 is a time");
+        let mut reminders = Vec::new();
+        for due in self.documents_due(space)? {
+            if !(due.who.is_empty() || due.who.iter().any(|who| who == person)) {
+                continue;
+            }
+            let mut offsets = vec![0, i64::from(due.remind_days)];
+            offsets.dedup();
+            for ahead in offsets {
+                let Some(at_ms) = due
+                    .valid_until
+                    .plus_days(-ahead)
+                    .and_then(|day| local_ms(day, morning, zone))
+                else {
+                    continue;
+                };
+                if at_ms < from_ms || at_ms >= to_ms {
+                    continue;
+                }
+                reminders.push(Reminder {
+                    key: format!("document:{}:{}:{}", due.id, due.valid_until, ahead),
+                    at_ms,
+                    kind: AgendaKind::Document,
+                    id: due.id.clone(),
+                    title: due.name.clone(),
+                    place: String::new(),
+                    start_ms: ms_of(due.valid_until),
+                    all_day: true,
+                });
+            }
+        }
+        Ok(reminders)
+    }
+
     fn maintenance_entries(
         &self,
         space: &str,
@@ -554,6 +622,7 @@ impl Core {
         for entry in self
             .maintenance_entries(&space, from, to, today)?
             .into_iter()
+            .chain(self.document_entries(&space, from, to)?)
             .chain(self.task_entries(&space, from, to, today, zone)?)
         {
             if let Ok(day) = entry.first_day.parse::<Day>() {
@@ -828,6 +897,7 @@ impl Core {
                 all_day: alarm.all_day,
             })
             .chain(self.task_reminders(&space, &person, from_ms, to_ms, zone)?)
+            .chain(self.document_reminders(&space, &person, from_ms, to_ms, zone)?)
             .collect();
         reminders.sort_by(|a, b| (a.at_ms, &a.key).cmp(&(b.at_ms, &b.key)));
         reminders.truncate(MAX_REMINDERS_LISTED);
