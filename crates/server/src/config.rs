@@ -62,6 +62,8 @@ pub struct RawConfig {
     /// The reverse proxies whose `X-Forwarded-For` is believed: addresses or
     /// networks. Without it, this machine only.
     pub trusted_proxies: Option<Vec<String>>,
+    /// What a household may keep in photos, in megabytes. Without it, 2048.
+    pub blob_quota_mb: Option<u64>,
     #[serde(default)]
     pub sessions: RawSessions,
     #[serde(default)]
@@ -110,6 +112,8 @@ pub struct Config {
     pub allow_http: bool,
     pub extra_ca_file: Option<PathBuf>,
     pub trusted_proxies: Vec<Cidr>,
+    /// What a household may keep in photos, in bytes.
+    pub blob_quota_bytes: u64,
     pub sessions: Sessions,
     pub providers: Vec<ProviderConfig>,
     pub clients: Vec<ClientConfig>,
@@ -210,6 +214,11 @@ impl Config {
         if let Some(v) = env("LAFAMILIA_ALLOW_HTTP") {
             raw.allow_http = matches!(v.as_str(), "1" | "true" | "yes");
         }
+        if let Some(v) = env("LAFAMILIA_BLOB_QUOTA_MB") {
+            raw.blob_quota_mb = Some(v.trim().parse().map_err(|_| {
+                ConfigError::Invalid(format!("LAFAMILIA_BLOB_QUOTA_MB is not a number: {v}"))
+            })?);
+        }
         if let Some(v) = env("LAFAMILIA_TRUSTED_PROXIES") {
             raw.trusted_proxies = Some(v.split(',').map(|part| part.trim().to_owned()).collect());
         }
@@ -241,6 +250,9 @@ impl Config {
                 .map_err(ConfigError::Invalid)?,
             None => default_trusted(),
         };
+
+        let blob_quota_mb = within("blob_quota_mb", raw.blob_quota_mb, 1, 100_000_000)?
+            .map_or(lafamilia_api::DEFAULT_BLOB_QUOTA_MB, |mb| mb as u64);
 
         let defaults = Sessions::default();
         let sessions = Sessions {
@@ -361,6 +373,7 @@ impl Config {
             allow_http: raw.allow_http,
             extra_ca_file: raw.extra_ca_file,
             trusted_proxies,
+            blob_quota_bytes: blob_quota_mb * 1024 * 1024,
             sessions,
             providers,
             clients,
@@ -542,6 +555,17 @@ mod tests {
         assert_eq!(config.listen.port(), 8787);
         assert_eq!(config.sessions, Sessions::default());
         assert!(config.client("lafamilia-android").is_some());
+    }
+
+    #[test]
+    fn the_photo_quota_defaults_to_two_gigabytes_and_is_checked() {
+        let config = Config::from_raw(raw(BASE), &no_env).unwrap();
+        assert_eq!(config.blob_quota_bytes, 2048 * 1024 * 1024);
+        let set = format!("{BASE}blob_quota_mb = 10\n");
+        let config = Config::from_raw(raw(&set), &no_env).unwrap();
+        assert_eq!(config.blob_quota_bytes, 10 * 1024 * 1024);
+        let zero = format!("{BASE}blob_quota_mb = 0\n");
+        assert!(Config::from_raw(raw(&zero), &no_env).is_err());
     }
 
     #[test]

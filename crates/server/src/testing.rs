@@ -334,6 +334,26 @@ impl TestServer {
         trusted_proxies: Option<&[&str]>,
         clients: &[RawClient],
     ) -> Self {
+        Self::start_with(providers, trusted_proxies, clients, None).await
+    }
+
+    /// Like [`TestServer::start`], with `blob_quota_mb` given: the room a
+    /// household has for photos.
+    pub async fn start_with_quota(providers: &[(&str, &TestProvider)], quota_mb: u64) -> Self {
+        Self::start_with(providers, None, &[], Some(quota_mb)).await
+    }
+
+    /// The server's data folder.
+    pub fn data_dir(&self) -> &std::path::Path {
+        self._data.path()
+    }
+
+    async fn start_with(
+        providers: &[(&str, &TestProvider)],
+        trusted_proxies: Option<&[&str]>,
+        clients: &[RawClient],
+        quota_mb: Option<u64>,
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a free port");
@@ -352,6 +372,7 @@ impl TestServer {
                 .map(|(id, provider)| provider.as_config(id))
                 .collect(),
             oauth_clients: clients.to_vec(),
+            blob_quota_mb: quota_mb,
             ..RawConfig::default()
         };
         let config = Config::from_raw(raw, &|_| None).expect("a configuration");

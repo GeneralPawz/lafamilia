@@ -309,6 +309,26 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX vault_ops_by_record ON vault_ops(vault_id, record, field);
     ",
+    // 9: photos.
+    "
+    -- A photo of a space: the file is `blobs/<space>/<aa>/<hash>` in the data
+    -- folder, named by the SHA-256 of its bytes. `unreferenced_since` is the
+    -- first clean-up that found no live record mentioning it; a mention
+    -- clears it.
+    CREATE TABLE blobs (
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        hash TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        media_type TEXT NOT NULL,
+        author_id TEXT REFERENCES people(id) ON DELETE SET NULL,
+        created_at INTEGER NOT NULL,
+        unreferenced_since INTEGER,
+        PRIMARY KEY (space_id, hash)
+    ) STRICT;
+
+    -- Finding what a record said over time, for the clean-up of photos.
+    CREATE INDEX changes_by_record ON changes(space_id, record);
+    ",
 ];
 
 /// The schema version this server writes and understands.

@@ -7,6 +7,7 @@
 pub mod admin;
 pub mod auth;
 pub mod backup;
+pub mod blobs;
 pub mod config;
 pub mod db;
 mod error;
@@ -34,7 +35,7 @@ use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use lafamilia_api::{
-    API_VERSION, ServerMeta, family_paths, feed_paths, health_paths, paths, wish_paths,
+    API_VERSION, ServerMeta, blob_paths, family_paths, feed_paths, health_paths, paths, wish_paths,
 };
 
 use crate::config::{Config, ProviderConfig};
@@ -93,6 +94,7 @@ impl AppState {
             reason,
         };
         std::fs::create_dir_all(&config.data_dir).map_err(|e| fail(e.to_string()))?;
+        blobs::prepare(&config.data_dir).map_err(|e| fail(e.to_string()))?;
         let db = Db::open(&config.data_dir.join("lafamilia.db"))?;
         let key = ServerKey::load_or_create(&config.data_dir)?;
         let extra_ca = match &config.extra_ca_file {
@@ -150,9 +152,16 @@ impl AppState {
     pub async fn clean_up(&self) -> Result<store::Purged, DbError> {
         let now = self.clock.now();
         let sessions = self.config.sessions;
-        self.db
+        let mut purged = self
+            .db
             .call(move |conn| store::purge_expired(conn, now, &sessions))
-            .await
+            .await?;
+        let data_dir = self.config.data_dir.clone();
+        purged.blobs = self
+            .db
+            .call(move |conn| blobs::collect_garbage(conn, &data_dir, now))
+            .await?;
+        Ok(purged)
     }
 
     /// Cleans up now and then every hour, for as long as the server runs.
@@ -293,6 +302,14 @@ pub fn router(state: AppState) -> Router {
             post(vaults::rotate),
         )
         .route(family_paths::SYNC, post(family::sync))
+        .route(
+            &format!(
+                "{}/{{space}}{}/{{hash}}",
+                blob_paths::SPACES,
+                blob_paths::BLOBS_SUFFIX
+            ),
+            get(blobs::get).head(blobs::head).put(blobs::put),
+        )
         .route(family_paths::LIVE, get(live::stream))
         .route(
             &format!(

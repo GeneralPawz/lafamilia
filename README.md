@@ -61,6 +61,11 @@ The server binary also takes commands beside `serve`: `backup`, `restore`,
 server's key; it is not encrypted, so encrypt it (age, restic) before it
 leaves the machine.
 
+Photos (of recipes, things, documents and chores done) are files in the data
+folder, under `blobs/`, and count against a household's room: `blob_quota_mb`
+(or `LAFAMILIA_BLOB_QUOTA_MB`), 2048 by default. Back up the whole folder,
+not the database alone. See [ADR 9](docs/adr/0009-photos-as-content-addressed-files.md).
+
 From source: `cargo run -p lafamilia-server -- serve`, with the same
 `LAFAMILIA_*` variables or a configuration file (`--config`); see
 [from source](docs/self-hosting.md#from-source).

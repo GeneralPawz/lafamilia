@@ -759,6 +759,8 @@ pub struct Purged {
     pub grants: usize,
     pub invitations: usize,
     pub key_links: usize,
+    /// Photos no record mentioned for 30 days.
+    pub blobs: usize,
 }
 
 /// Deletes what has run out, in one transaction. A grant goes when it was
@@ -785,6 +787,7 @@ pub fn purge_expired(conn: &mut Connection, now: i64, sessions: &Sessions) -> Re
             [now],
         )?,
         key_links: tx.execute("DELETE FROM key_links WHERE expires_at <= ?1", [now])?,
+        blobs: 0,
     };
     tx.commit()?;
     Ok(purged)

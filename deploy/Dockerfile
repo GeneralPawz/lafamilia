@@ -19,10 +19,10 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 
 FROM debian:trixie-slim
 RUN useradd --system --uid 10001 --user-group --home-dir /data --shell /usr/sbin/nologin lafamilia \
-    && install --directory --owner lafamilia --group lafamilia --mode 0700 /data
+    && install --directory --owner lafamilia --group lafamilia --mode 0700 /data /data/blobs
 COPY --from=build /usr/local/bin/lafamilia-server /usr/local/bin/lafamilia-server
 USER lafamilia
-# Everything the server keeps (database, keys) is in /data.
+# Everything the server keeps (database, keys, photos) is in /data.
 ENV LAFAMILIA_DATA_DIR=/data \
     LAFAMILIA_LISTEN=0.0.0.0:8787
 VOLUME /data
