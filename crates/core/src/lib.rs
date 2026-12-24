@@ -531,7 +531,9 @@ impl Core {
         if known.is_some_and(|known| known.url != server.url) {
             let mut tokens = self.tokens.lock().await;
             self.clear_session(&mut tokens, Ending::Involuntary)?;
-            self.local.forget_generation()?;
+            // The name of the server's data stays: a server restored at a
+            // new address must still be noticed as another state of the
+            // vaults whose cursors the phone keeps.
         }
         self.local.set(KEY_SERVER, &server)?;
         // A scanned invitation waits until somebody is signed in.

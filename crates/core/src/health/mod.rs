@@ -103,7 +103,7 @@ pub enum HealthState {
 
 /// What a vault is for. The server cannot tell: the area is inside the
 /// grant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum HealthArea {
     Fitness,
@@ -454,10 +454,15 @@ pub(crate) fn server_key<'a>(keys: &'a Keys, person: &str) -> Option<&'a str> {
         .map(|member| member.public_key.as_str())
 }
 
-/// A vault as this phone holds it: the last listing it accepted, and what
-/// is wrong with the server's present one.
+/// A vault as this phone holds it: the last state of it that really opened
+/// here, the newest listing that is not open yet, and what is wrong with the
+/// server's present one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Kept {
+    /// The last listing that was accepted and, once `area` is known, opened:
+    /// the chain, the grant and the boxes that gave the keys. A listing that
+    /// does not open never replaces it, so that a server that garbles a
+    /// grant, or withholds the one of a new epoch, costs the phone nothing.
     pub vault: Vault,
     /// Whether the chain was accepted. An entry that was not is never
     /// opened.
@@ -469,6 +474,17 @@ pub(crate) struct Kept {
     /// Already repaired from there.
     #[serde(default)]
     pub tried: Option<u32>,
+    /// What the vault is for, from the grant that opened it. The phone's own
+    /// store holds it, the server never learns it. Known once `vault` has
+    /// opened; it is what tells a made-up second vault of the same area from
+    /// the first, also while the first does not open.
+    #[serde(default)]
+    pub area: Option<HealthArea>,
+    /// The newest accepted listing of the vault, while it has not opened: the
+    /// phone was locked when it came, or its grant or boxes do not open. An
+    /// unlocked phone tries it, and it replaces `vault` only if it opens.
+    #[serde(default)]
+    pub listed: Option<Vault>,
 }
 
 impl Kept {
@@ -479,6 +495,17 @@ impl Kept {
             problem: None,
             behind: None,
             tried: None,
+            area: None,
+            listed: None,
+        }
+    }
+
+    /// An entry this phone made itself: its grant opens, and the area is
+    /// the one it was made for.
+    pub(crate) fn made(vault: Vault, area: Option<HealthArea>) -> Self {
+        Self {
+            area,
+            ..Self::accepted(vault)
         }
     }
 }
@@ -537,16 +564,11 @@ struct Loaded {
     /// first one accepted is the vault, a second one is not trusted. A
     /// server that lists a made-up vault beside a true one gets nowhere.
     duplicate: bool,
-}
-
-/// Whether two entries of a vault carry the same rosters: they can differ in
-/// the grant and the boxes, which the server hands out and nobody signs.
-fn same_rosters(a: &Vault, b: &Vault) -> bool {
-    a.epochs.len() == b.epochs.len()
-        && a.epochs
-            .iter()
-            .zip(&b.epochs)
-            .all(|(x, y)| x.roster == y.roster && x.signature == y.signature)
+    /// This person signed one of its rosters.
+    own: bool,
+    /// The newer listing that was tried in this session and did not open,
+    /// and why, so that it is not tried again at every step.
+    failed: Option<(Vault, HealthProblem)>,
 }
 
 /// A record as read, with the versions of the outer record it was read at.
@@ -573,56 +595,111 @@ impl Session {
         }
     }
 
-    /// Opens the grants of the kept vaults that were not opened before. An
-    /// entry whose rosters are those of one already open, but whose grant or
-    /// boxes do not open, or open fewer epochs, is replaced by the one that
-    /// opened: a listing that only lost them must not cost the key.
+    /// Opens the grants of the kept vaults that were not opened before, and
+    /// tries the newer listings that wait. A listing replaces what opened
+    /// only if it opens here, and the keys that opened before stay: a server
+    /// that garbles a grant or a box, or withholds the grant of a new epoch,
+    /// must not cost the key. What does not open is shown as a problem of the
+    /// vault, and tried again when the listing changes.
     pub(crate) fn load(&mut self, stored: &mut Stored) {
         self.loaded
             .retain(|id, _| stored.kept.iter().any(|kept| kept.vault.id == *id));
+        let (me, own_key) = (stored.person.clone(), stored.pins.key.clone());
         for kept in &mut stored.kept {
-            let held = self.loaded.get(&kept.vault.id);
-            if held.is_some_and(|l| l.from == kept.vault && l.trusted == kept.trusted) {
-                continue;
-            }
-            let open = if kept.trusted {
-                self.open_vault(&kept.vault, &stored.person)
-            } else {
-                Err(kept.problem.unwrap_or(HealthProblem::Untrusted))
-            };
-            let worse = |before: &Opened| match &open {
-                Err(_) => true,
-                Ok(now) => now.keys.len() < before.keys.len(),
-            };
-            if let Some(held) = held
-                && kept.trusted
-                && held.trusted
-                && same_rosters(&held.from, &kept.vault)
-                && let Ok(before) = &held.open
-                && worse(before)
-            {
-                kept.vault = held.from.clone();
-                continue;
-            }
-            self.cache.retain(|(id, _), _| *id != kept.vault.id);
-            self.loaded.insert(
-                kept.vault.id.clone(),
-                Loaded {
-                    from: kept.vault.clone(),
-                    trusted: kept.trusted,
-                    open,
-                    duplicate: false,
-                },
-            );
-        }
-        let mut first = HashSet::new();
-        for kept in &stored.kept {
-            if let Some(loaded) = self.loaded.get_mut(&kept.vault.id) {
-                loaded.duplicate = match &loaded.open {
-                    Ok(open) => !first.insert((kept.vault.person_id.clone(), open.area)),
-                    Err(_) => false,
+            let id = kept.vault.id.clone();
+            let held = self.loaded.get(&id);
+            if !held.is_some_and(|l| l.from == kept.vault && l.trusted == kept.trusted) {
+                let open = if kept.trusted {
+                    self.open_vault(&kept.vault, &me)
+                } else {
+                    Err(kept.problem.unwrap_or(HealthProblem::Untrusted))
                 };
+                self.cache.retain(|(vault, _), _| *vault != id);
+                self.loaded.insert(
+                    id.clone(),
+                    Loaded {
+                        from: kept.vault.clone(),
+                        trusted: kept.trusted,
+                        open,
+                        duplicate: false,
+                        own: trust::read(&kept.vault)
+                            .is_ok_and(|chain| trust::signed_by(&chain, &me, &own_key)),
+                        failed: None,
+                    },
+                );
             }
+            let Some(listed) = kept.listed.clone().filter(|_| kept.trusted) else {
+                continue;
+            };
+            let failed = self
+                .loaded
+                .get(&id)
+                .and_then(|l| l.failed.as_ref())
+                .filter(|(vault, _)| *vault == listed)
+                .map(|(_, found)| *found);
+            if let Some(found) = failed {
+                kept.problem = Some(found);
+                continue;
+            }
+            match self.open_vault(&listed, &me) {
+                Ok(mut open) => {
+                    // The keys that opened before stay, whatever the new
+                    // boxes give: the chain is the same, so they still fit.
+                    if let Some(Ok(before)) = self.loaded.get(&id).map(|l| &l.open) {
+                        for (epoch, key) in &before.keys {
+                            open.keys.entry(*epoch).or_insert_with(|| key.clone());
+                        }
+                    }
+                    self.cache.retain(|(vault, _), _| *vault != id);
+                    kept.vault = listed.clone();
+                    kept.listed = None;
+                    kept.problem = None;
+                    kept.behind = None;
+                    kept.tried = None;
+                    self.loaded.insert(
+                        id,
+                        Loaded {
+                            from: listed,
+                            trusted: true,
+                            open: Ok(open),
+                            duplicate: false,
+                            own: trust::read(&kept.vault)
+                                .is_ok_and(|chain| trust::signed_by(&chain, &me, &own_key)),
+                            failed: None,
+                        },
+                    );
+                }
+                Err(found) => {
+                    kept.problem = Some(found);
+                    if let Some(loaded) = self.loaded.get_mut(&id) {
+                        loaded.failed = Some((listed, found));
+                    }
+                }
+            }
+        }
+        // Of the vaults of one person and area the first is the vault: one
+        // this person signed comes first, so that a made-up vault listed
+        // earlier cannot be it; then the order they were accepted in. The
+        // area of one that does not open now is the one it had.
+        let mut order: Vec<usize> = (0..stored.kept.len()).collect();
+        order.sort_by_key(|at| {
+            !self
+                .loaded
+                .get(&stored.kept[*at].vault.id)
+                .is_some_and(|loaded| loaded.own)
+        });
+        let mut first = HashSet::new();
+        for at in order {
+            let kept = &mut stored.kept[at];
+            let Some(loaded) = self.loaded.get_mut(&kept.vault.id) else {
+                continue;
+            };
+            if let Ok(open) = &loaded.open {
+                kept.area = Some(open.area);
+            }
+            loaded.duplicate = kept
+                .area
+                .is_some_and(|area| !first.insert((kept.vault.person_id.clone(), area)));
         }
     }
 

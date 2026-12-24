@@ -323,11 +323,18 @@ fn queue(
     Ok(())
 }
 
-/// Puts the operations of this device that the records of `space` (every
-/// space if none) are made of in the outbox again, with their old stamps,
-/// unless they wait there already. A server that lost what the device sent
-/// gets it back; one that has it takes it again and changes nothing.
-fn requeue_own_in(conn: &Connection, space: Option<&str>) -> rusqlite::Result<u32> {
+/// Puts the operations that the records of `space` (every space if none)
+/// are made of in the outbox again, with their old stamps, unless they wait
+/// there already. Of a household's space those of this device: a server that
+/// lost what the device sent gets it back. Of a vault, those of every device:
+/// a phone that took over the person's keys holds what the replaced phones
+/// wrote, and the server that lost it has no other source. One that has an
+/// operation takes it again and changes nothing.
+fn requeue_own_in(
+    conn: &Connection,
+    space: Option<&str>,
+    vaults: &HashSet<String>,
+) -> rusqlite::Result<u32> {
     let device = clock(conn)?.device();
     let rows = conn
         .prepare(
@@ -358,7 +365,12 @@ fn requeue_own_in(conn: &Connection, space: Option<&str>) -> rusqlite::Result<u3
         let Ok(record) = serde_json::from_str::<Record>(&body) else {
             continue;
         };
-        for (stamp, change) in record.ops_of(device) {
+        let ops = if vaults.contains(&space) {
+            record.all_ops()
+        } else {
+            record.ops_of(device)
+        };
+        for (stamp, change) in ops {
             if !waiting.insert((space.clone(), id.clone(), stamp.to_string())) {
                 continue;
             }
@@ -1051,6 +1063,7 @@ impl Local {
         if generation.is_empty() {
             return Ok(false);
         }
+        let vaults: HashSet<String> = self.vault_spaces().into_iter().collect();
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             let known = kv_get(&tx, KEY_GENERATION)?;
@@ -1060,7 +1073,7 @@ impl Local {
             kv_set(&tx, KEY_GENERATION, generation)?;
             if known.is_some() {
                 tx.execute("DELETE FROM cursors", [])?;
-                requeue_own_in(&tx, None)?;
+                requeue_own_in(&tx, None, &vaults)?;
             }
             tx.commit()?;
             Ok(known.is_some())
@@ -1076,9 +1089,10 @@ impl Local {
     /// [`Local::note_generation`]): for a vault that was made on the server
     /// anew. Returns how many operations were queued.
     pub fn requeue_own(&self, space: &str) -> Result<u32, CoreError> {
+        let vaults: HashSet<String> = self.vault_spaces().into_iter().collect();
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let queued = requeue_own_in(&tx, Some(space))?;
+            let queued = requeue_own_in(&tx, Some(space), &vaults)?;
             tx.commit()?;
             Ok(queued)
         })

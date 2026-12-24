@@ -190,6 +190,21 @@ impl Record {
         ops
     }
 
+    /// The operations of every device that the record is made of, by stamp.
+    pub fn all_ops(&self) -> Vec<(Stamp, Change)> {
+        let devices: std::collections::BTreeSet<u64> = self
+            .versions()
+            .into_iter()
+            .map(|(_, stamp)| stamp.device)
+            .collect();
+        let mut ops: Vec<(Stamp, Change)> = devices
+            .into_iter()
+            .flat_map(|device| self.ops_of(device))
+            .collect();
+        ops.sort_by_key(|(stamp, _)| *stamp);
+        ops
+    }
+
     /// The latest stamp the record has seen.
     pub fn latest(&self) -> Option<Stamp> {
         self.fields

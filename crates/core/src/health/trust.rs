@@ -87,8 +87,9 @@ pub(crate) fn signed_by(chain: &Chain, person: &str, key: &str) -> bool {
 ///    must match the pin of that person; with no pin the key is pinned,
 ///    unverified.
 /// 6. Every roster the phone has not vetted (those after the remembered
-///    epoch, or after the last one this person signed) must be signed with
-///    the key pinned for its signer: a person who started over, or a key
+///    epoch, after the last one this person signed, or after the last one
+///    signed with a key pinned now) must be signed with the key pinned for
+///    its signer: a person who started over, or a key
 ///    that was replaced, no longer signs (`KeyChanged`).
 ///
 /// On acceptance the memory of the vault is written, and members that a
@@ -115,7 +116,20 @@ pub(crate) fn judge(vault: &Vault, pins: &mut Pins) -> Result<Chain, HealthProbl
         .iter()
         .rposition(|roster| roster.signer == pins.person && signer_key(roster) == pins.key)
         .map_or(0, |at| at + 1);
-    check_signers(&chain, vetted.max(mine), pins)?;
+    // A roster signed with a key that is pinned now vouches for the ones
+    // before it: whoever was added by that key's owner was checked by them.
+    // Otherwise a guardian who started over could never be added again,
+    // since the first roster carries the key she had.
+    let vouched = chain
+        .rosters
+        .iter()
+        .rposition(|roster| {
+            pins.pins
+                .get(&roster.signer)
+                .is_some_and(|pin| pin.key == signer_key(roster))
+        })
+        .map_or(0, |at| at + 1);
+    check_signers(&chain, vetted.max(mine).max(vouched), pins)?;
     remember(&chain, vault, pins);
     Ok(chain)
 }
@@ -351,10 +365,10 @@ pub(crate) fn take_listing(
         let vault = with_held_parts(before.as_ref(), vault);
         let kept = match judge(&vault, &mut stored.pins) {
             Ok(_) => {
-                if before.is_some_and(|kept| kept.problem.is_some()) {
+                if before.as_ref().is_some_and(|kept| kept.problem.is_some()) {
                     effects.push(Effect::ResetCursor(id.clone()));
                 }
-                Kept::accepted(vault)
+                accepted(before, vault)
             }
             Err(problem) => refused(before, vault, problem),
         };
@@ -366,6 +380,7 @@ pub(crate) fn take_listing(
                 id,
                 Kept {
                     problem: Some(HealthProblem::Missing),
+                    listed: None,
                     ..kept
                 },
             );
@@ -380,6 +395,22 @@ pub(crate) fn take_listing(
         .filter_map(|id| next.remove(&id))
         .collect();
     effects
+}
+
+/// What is kept of a vault the phone accepted. If the phone held a state of
+/// it that opened, the listing waits beside it until it opens too (see
+/// `Kept::listed`); the same state again clears what was wrong.
+fn accepted(before: Option<Kept>, vault: Vault) -> Kept {
+    match before {
+        Some(held) if held.trusted && held.area.is_some() => Kept {
+            listed: (held.vault != vault).then_some(vault),
+            problem: None,
+            behind: None,
+            tried: None,
+            ..held
+        },
+        _ => Kept::accepted(vault),
+    }
 }
 
 /// What is kept of a vault the phone refused: the entry it had, with the
@@ -401,6 +432,7 @@ fn refused(before: Option<Kept>, vault: Vault, problem: HealthProblem) -> Kept {
                 problem: Some(problem),
                 behind,
                 tried,
+                listed: None,
                 ..kept
             }
         }
@@ -410,6 +442,8 @@ fn refused(before: Option<Kept>, vault: Vault, problem: HealthProblem) -> Kept {
             problem: Some(problem),
             behind: None,
             tried: None,
+            area: None,
+            listed: None,
         },
     }
 }

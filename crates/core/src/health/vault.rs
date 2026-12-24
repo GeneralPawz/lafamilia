@@ -348,10 +348,10 @@ impl Core {
         })?;
         self.post_empty(health_paths::VAULTS, &body).await?;
         self.health_step(|_, stored| {
-            for entry in entries {
+            for (entry, area) in entries {
                 trust::judge(&entry, &mut stored.pins).map_err(problem)?;
                 stored.kept.retain(|kept| kept.vault.id != entry.id);
-                stored.kept.push(Kept::accepted(entry));
+                stored.kept.push(Kept::made(entry, Some(area)));
             }
             Ok(())
         })?;
@@ -366,7 +366,7 @@ impl Core {
         guardians: &[String],
         areas: &[HealthArea],
         own: bool,
-    ) -> Result<(NewVaults, Vec<Vault>), CoreError> {
+    ) -> Result<(NewVaults, Vec<(Vault, HealthArea)>), CoreError> {
         let me = stored.person.clone();
         let known = known_count(stored, subject, own);
         let mut keepers = vec![(me.clone(), *session.identity.public())];
@@ -401,16 +401,19 @@ impl Core {
                 members: members.clone(),
             };
             let signed = sign_epoch(&session.identity, &roster, &key, area, None)?;
-            entries.push(Vault {
-                id: id.clone(),
-                person_id: subject.to_owned(),
-                epochs: vec![signed.epoch.clone()],
-                grant: signed
-                    .grants
-                    .iter()
-                    .find(|grant| grant.person_id == me)
-                    .map(|grant| grant.sealed.clone()),
-            });
+            entries.push((
+                Vault {
+                    id: id.clone(),
+                    person_id: subject.to_owned(),
+                    epochs: vec![signed.epoch.clone()],
+                    grant: signed
+                        .grants
+                        .iter()
+                        .find(|grant| grant.person_id == me)
+                        .map(|grant| grant.sealed.clone()),
+                },
+                area,
+            ));
             made.push(NewVault {
                 id,
                 epochs: vec![signed.epoch],
@@ -487,10 +490,12 @@ impl Core {
         }
         self.health_step(|_, stored| {
             trust::judge(&advance.entry, &mut stored.pins).map_err(problem)?;
-            let kept = Kept::accepted(advance.entry.clone());
             match stored.kept.iter_mut().find(|k| k.vault.id == vault) {
-                Some(held) => *held = kept,
-                None => stored.kept.push(kept),
+                // What the phone made opens: its area stays.
+                Some(held) => {
+                    *held = Kept::made(advance.entry.clone(), held.area);
+                }
+                None => stored.kept.push(Kept::accepted(advance.entry.clone())),
             }
             Ok(())
         })?;
@@ -597,6 +602,13 @@ impl Core {
             }
             member.given = member.person == me
                 || self.is_given(stored, &kept.vault.person_id, &member.person, &member.key)?;
+            // Who is not given the new key keeps nothing: the roster must not
+            // let somebody who left the household, or whose key is not
+            // believed, sign the next one. They are added again once they
+            // are given keys.
+            if member.person != me && !member.given {
+                member.manages = false;
+            }
         }
         let key = VaultKey::generate().map_err(crypto)?;
         let boxed = seal_previous(&key, old, id, epoch).map_err(crypto)?;
