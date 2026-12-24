@@ -234,13 +234,13 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
         section == "inventory_scan" -> Scan(scope)
         section == "inventory_expiring" -> Expiring(scope)
         section == "inventory_low_stock" -> LowStock(scope)
-        section.startsWith("health_") -> HealthDoor(scope, stringResource(R.string.nav_health)) { recoveryConfirmed ->
+        section.startsWith("health_") -> HealthDoor(scope, stringResource(R.string.nav_health)) { open ->
             when {
                 section == "health_fitness" -> Fitness(scope)
                 section == "health_illness" -> Illness(scope, at = argument)
                 section == "health_cycle" -> Cycle(scope)
-                argument == "privacy" -> Privacy(scope)
-                else -> HealthOverview(scope, recoveryConfirmed)
+                argument == "privacy" -> Privacy(scope, open.readersChecked)
+                else -> HealthOverview(scope, open)
             }
         }
         else -> Coming(section)
@@ -388,8 +388,9 @@ fun shellProblem(state: UiState): String? = when (val error = state.error) {
             HealthProblem.KEY_MISMATCH -> R.string.health_problem_mismatch
             HealthProblem.LINK_EXPIRED -> R.string.health_problem_link
             HealthProblem.NOT_ALLOWED -> R.string.health_problem_not_allowed
-            HealthProblem.WENT_BACK, HealthProblem.MISSING -> R.string.health_problem_back
-            HealthProblem.UNTRUSTED -> R.string.health_problem_mismatch
+            HealthProblem.WENT_BACK -> R.string.health_problem_back
+            HealthProblem.MISSING -> R.string.health_problem_missing
+            HealthProblem.UNTRUSTED -> R.string.health_problem_untrusted
             HealthProblem.LOCKED, HealthProblem.UNREADABLE -> R.string.health_problem_unreadable
             HealthProblem.NOT_SET_UP, HealthProblem.ALREADY_SET_UP, HealthProblem.NO_KEYS -> R.string.health_problem_keys
         },
@@ -398,6 +399,7 @@ fun shellProblem(state: UiState): String? = when (val error = state.error) {
         "invalid_invitation" -> stringResource(R.string.shell_invitation_failed)
         "forbidden" -> stringResource(R.string.shell_not_allowed)
         "last_admin" -> stringResource(R.string.shell_last_admin)
+        "vaults_left_behind" -> stringResource(R.string.health_left_behind)
         else -> stringResource(R.string.app_error_generic, "${error.status} ${error.code}")
     }
     is CoreException.Storage -> stringResource(R.string.app_error_generic, error.reason)

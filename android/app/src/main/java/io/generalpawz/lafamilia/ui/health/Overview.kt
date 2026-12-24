@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.HealthArea
 import io.generalpawz.lafamilia.core.HealthProblem
+import io.generalpawz.lafamilia.core.HealthState
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.kit.Avatar
@@ -29,7 +30,7 @@ import java.time.LocalDate
 
 /** How things stand today, area by area, and what others share. */
 @Composable
-fun HealthOverview(scope: Scope, recoveryConfirmed: Boolean) {
+fun HealthOverview(scope: Scope, open: HealthState.Unlocked) {
     val me = scope.account.personId
     val fitness = scope.loaded { core, _ -> core.fitnessOverview(me, today(), here()) }
     val illness = scope.loaded { core, _ -> core.illnessOverview(me, today(), here()) }
@@ -42,7 +43,16 @@ fun HealthOverview(scope: Scope, recoveryConfirmed: Boolean) {
         stringResource(R.string.nav_health),
         actions = { RoundButton(Icons.Filled.Shield, stringResource(R.string.health_privacy), { scope.nav.open("health_overview", "privacy") }) },
     ) {
-        if (!recoveryConfirmed) {
+        if (!open.readersChecked) {
+            item(key = "look") {
+                ListRow(
+                    stringResource(R.string.health_look_title), supporting = stringResource(R.string.health_readers_check), whole = true, leading = { Badge(Icons.Filled.Shield) },
+                    below = { SideButton(stringResource(R.string.health_privacy), { scope.nav.open("health_overview", "privacy") }, modifier = Modifier.padding(top = Space.s)) },
+                    modifier = Modifier.padding(top = Space.s),
+                )
+            }
+        }
+        if (!open.recoveryConfirmed) {
             item(key = "key") {
                 ListRow(
                     stringResource(R.string.health_recovery_missing_title), supporting = stringResource(R.string.health_recovery_missing), whole = true,

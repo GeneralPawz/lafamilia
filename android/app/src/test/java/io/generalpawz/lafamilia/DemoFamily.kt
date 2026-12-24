@@ -55,15 +55,16 @@ private class DemoServer(private val household: Boolean) : Transport {
             path == "/v1/vaults" && method == "POST" -> body!!.getJSONArray("vaults").let { made ->
                 for (i in 0 until made.length()) {
                     val vault = made.getJSONObject(i)
-                    val grant = vault.getJSONArray("grants").getJSONObject(0)
                     vaults += JSONObject()
-                        .put("id", vault.getString("id")).put("person_id", body.getString("person_id")).put("epoch", 1)
-                        .put("previous", JSONArray()).put("may_write", true)
-                        .put("grant", JSONObject().put("sender_id", "ada").put("recipient_key", grant.getString("recipient_key")).put("sealed", grant.getString("sealed")))
-                        .put("holders", JSONArray().put(holder(grant)))
+                        .put("id", vault.getString("id")).put("person_id", body.getString("person_id"))
+                        .put("epochs", JSONArray().put(vault.getJSONObject("first"))).put("grant", mine(vault))
                 }
             }
-            path.endsWith("/grants") -> return vaults.first { it.getString("id") in path }.apply { getJSONArray("holders").put(holder(body!!.getJSONObject("grant"))) }
+            path.endsWith("/epochs") -> vaults.first { it.getString("id") in path }.let { vault ->
+                val new = body!!.getJSONArray("epochs")
+                for (i in 0 until new.length()) vault.getJSONArray("epochs").put(new.getJSONObject(i))
+                vault.put("grant", mine(body))
+            }
         }
         // Grace and Alan have keys of their own; nobody ever opens what is sealed to them.
         val others = JSONArray(listOf("grace" to "Bw".repeat(43), "alan" to "CQ".repeat(43)).map { (id, key) -> JSONObject().put("person_id", id).put("public_key", key) })
@@ -74,8 +75,11 @@ private class DemoServer(private val household: Boolean) : Transport {
         }
     }
 
-    private fun holder(grant: JSONObject) =
-        JSONObject().put("person_id", grant.getString("person_id")).put("recipient_key", grant.getString("recipient_key"))
+    /** Ada's own grant among those she posted. */
+    private fun mine(posted: JSONObject): String {
+        val grants = posted.getJSONArray("grants")
+        return (0 until grants.length()).map(grants::getJSONObject).first { it.getString("person_id") == "ada" }.getString("sealed")
+    }
 
     override suspend fun send(request: HttpRequest): HttpResponse {
         if (!online) throw TransportException.Failed("no network")

@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DeleteForever
+import androidx.compose.material.icons.filled.FamilyRestroom
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Healing
@@ -31,8 +33,11 @@ import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.HealthArea
 import io.generalpawz.lafamilia.core.HealthMember
 import io.generalpawz.lafamilia.core.HealthPrefs
+import io.generalpawz.lafamilia.core.HealthProblem
 import io.generalpawz.lafamilia.core.HealthVault
 import io.generalpawz.lafamilia.core.KeyTrust
+import io.generalpawz.lafamilia.core.MemberInfo
+import io.generalpawz.lafamilia.core.MemberRole
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.SheetProblem
 import io.generalpawz.lafamilia.ui.family.CodePicture
@@ -45,6 +50,7 @@ import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.Pill
+import io.generalpawz.lafamilia.ui.kit.QuietButton
 import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
@@ -89,7 +95,7 @@ private fun sees(vaults: List<HealthVault>, owner: String, area: HealthArea, who
 
 /** Who may read what, and the keys that make it so. */
 @Composable
-fun Privacy(scope: Scope) {
+fun Privacy(scope: Scope, readersChecked: Boolean) {
     val me = scope.account.personId
     val coroutines = rememberCoroutineScope()
     var changes by remember { mutableStateOf(0) }
@@ -97,6 +103,10 @@ fun Privacy(scope: Scope) {
     val members = scope.loaded(changes) { core, _ -> core.healthMembers() }.orEmpty()
     var sharing by remember { mutableStateOf<Pair<String, HealthArea>?>(null) }
     var checking by remember { mutableStateOf(false) }
+    // A child whose records are to be begun, or to be looked after by one more.
+    var beginning by remember { mutableStateOf<MemberInfo?>(null) }
+    var joining by remember { mutableStateOf<String?>(null) }
+    var forgetting by remember { mutableStateOf<HealthVault?>(null) }
     var newKey by remember { mutableStateOf(false) }
     var scanned by remember { mutableStateOf<String?>(null) }
     val scanPhone = rememberScanner(stringResource(R.string.health_link_scan), onlyQr = true) { scanned = it }
@@ -107,8 +117,31 @@ fun Privacy(scope: Scope) {
     val here = stringResource(R.string.health_this_phone)
     val keys = stringResource(R.string.health_keys)
     val yours = stringResource(R.string.health_yours_section)
+    val odd = stringResource(R.string.health_odd)
+    val children = stringResource(R.string.health_children)
+    val grownUp = scope.household.role == MemberRole.ADMIN || scope.household.role == MemberRole.ADULT
     Page(stringResource(R.string.health_privacy), subtitle = stringResource(R.string.health_privacy_text)) {
         vaults ?: return@Page
+        if (!readersChecked) {
+            item(key = "look") {
+                ListRow(
+                    stringResource(R.string.health_look_title), supporting = stringResource(R.string.health_readers_check), whole = true, leading = { Badge(Icons.Filled.VerifiedUser) },
+                    below = {
+                        SideButton(stringResource(R.string.health_looked), { scope.model.change { core, _ -> core.healthReadersChecked() } }, modifier = Modifier.padding(top = Space.s))
+                    },
+                    modifier = Modifier.padding(top = Space.s),
+                )
+            }
+        }
+        val strange = vaults.filter { it.problem in Odd }.distinctBy { it.personId to it.problem }
+        if (strange.isNotEmpty()) section(odd)
+        group(strange, key = { "odd${it.personId}${it.problem}" }) { vault, shape ->
+            ListRow(
+                vault.name, supporting = stringResource(if (vault.problem == HealthProblem.MISSING) R.string.health_problem_missing else if (vault.problem == HealthProblem.UNTRUSTED) R.string.health_problem_untrusted else R.string.health_problem_back),
+                whole = true, shape = shape, leading = { Avatar(vault.name, vault.personId) },
+                below = { QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm) },
+            )
+        }
         // Oneself first, then the children one looks after.
         val owners = vaults.filter { it.canWrite && it.area != null }.map { it.personId }.distinct().sortedByDescending { it == me }
         for (owner in owners) {
@@ -127,6 +160,23 @@ fun Privacy(scope: Scope) {
                     trailing = { Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) { for (each in readers.take(3)) Avatar(each.name, each.personId, size = 34.dp) } },
                     onClick = { sharing = owner to area },
                 )
+            }
+            if (owner != me) {
+                item(key = "guardian$owner") {
+                    val keepers = vaults.filter { it.personId == owner }.flatMap { it.readers }.filter { it.manages }.distinctBy { it.personId }
+                    SideButton(
+                        if (keepers.isEmpty()) stringResource(R.string.health_guardian_add) else stringResource(R.string.health_guardians, keepers.joinToString(", ") { it.name.substringBefore(' ') }),
+                        { joining = owner }, wide = true, icon = Icons.Filled.FamilyRestroom, modifier = Modifier.padding(top = Space.s),
+                    )
+                }
+            }
+        }
+        // Children whose health the grown-ups keep: begun here, once.
+        val without = scope.household.members.filter { it.role == MemberRole.CHILD && it.personId != me && vaults.none { vault -> vault.personId == it.personId } }
+        if (grownUp && without.isNotEmpty()) {
+            section(children)
+            group(without, key = { "child${it.personId}" }) { child, shape ->
+                ListRow(child.name, supporting = stringResource(R.string.health_child_begin), shape = shape, leading = { Avatar(child.name, child.personId) }, onClick = { beginning = child })
             }
         }
         if (prefs != null) {
@@ -158,6 +208,18 @@ fun Privacy(scope: Scope) {
     sharing?.let { (owner, area) ->
         ShareSheet(scope, owner, area, vaults.orEmpty(), members, onChange = { changes++ }, onDismiss = { sharing = null })
     }
+    beginning?.let { child -> GuardiansSheet(scope, child.name, members, me, first = true, onDismiss = { beginning = null }) { who ->
+        scope.model.follow { core, _ -> core.healthSetUpChild(child.personId, who) }
+    } }
+    joining?.let { child -> GuardiansSheet(scope, scope.member(child)?.name.orEmpty(), members, me, first = false, onDismiss = { joining = null }) { who ->
+        scope.model.follow { core, _ -> for (each in who) core.healthAddGuardian(child, each) }
+    } }
+    forgetting?.let { vault ->
+        Sheet(stringResource(R.string.health_forget), onDismiss = { forgetting = null }, save = stringResource(R.string.health_forget), onSave = {
+            forgetting = null
+            scope.model.follow { core, _ -> core.healthForgetVaults(vault.personId) }
+        }) { Text(stringResource(R.string.health_forget_text), style = MaterialTheme.typography.bodyLarge) }
+    }
     if (checking) CheckSheet(scope, members, onChange = { changes++ }, onDismiss = { checking = false })
     if (newKey) {
         Sheet(stringResource(R.string.health_new_key), onDismiss = { newKey = false }, save = stringResource(R.string.health_new_key_do), onSave = {
@@ -171,6 +233,36 @@ fun Privacy(scope: Scope) {
             scanned = null
             coroutines.launch { scope.model.read { core, _ -> core.healthApproveLink(code) } }
         }) { Text(stringResource(R.string.health_link_warning), style = MaterialTheme.typography.bodyLarge) }
+    }
+}
+
+/** What a vault can be that a person has to decide about. */
+private val Odd = setOf(HealthProblem.MISSING, HealthProblem.UNTRUSTED, HealthProblem.WENT_BACK)
+
+/** Which other grown-ups look after a child's records. [first]: the records are only begun with this. */
+@Composable
+private fun GuardiansSheet(scope: Scope, name: String, members: List<HealthMember>, me: String, first: Boolean, onDismiss: () -> Unit, onDone: (List<String>) -> Unit) {
+    var who by remember { mutableStateOf(emptySet<String>()) }
+    val able = members.filter { member ->
+        val role = scope.member(member.personId)?.role
+        member.personId != me && (role == MemberRole.ADMIN || role == MemberRole.ADULT) && member.trust != KeyTrust.NO_KEYS && member.trust != KeyTrust.CHANGED
+    }
+    Sheet(
+        stringResource(R.string.health_child_title, name.substringBefore(' ')), onDismiss,
+        save = stringResource(if (first) R.string.health_start else R.string.shell_save), canSave = first || who.isNotEmpty(),
+        onSave = {
+            onDismiss()
+            onDone(who.toList())
+        },
+    ) {
+        Text(stringResource(R.string.health_child_text), style = MaterialTheme.typography.bodyLarge)
+        if (able.isEmpty()) {
+            Text(stringResource(R.string.health_child_alone), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
+        } else {
+            Choices(stringResource(R.string.health_child_who)) {
+                for (each in able) Choice(each.name.substringBefore(' '), each.personId in who, { who = if (each.personId in who) who - each.personId else who + each.personId })
+            }
+        }
     }
 }
 
@@ -196,6 +288,7 @@ private fun ShareSheet(
 ) {
     val coroutines = rememberCoroutineScope()
     var busy by remember { mutableStateOf<String?>(null) }
+    var erasing by remember { mutableStateOf(false) }
     fun set(who: String, before: Sees, after: Sees) {
         if (before == after || busy != null) return
         busy = who
@@ -213,7 +306,7 @@ private fun ShareSheet(
     }
     Sheet(stringResource(R.string.health_who_sees, areaName(area)), onDismiss, save = stringResource(R.string.shell_done), onSave = onDismiss) {
         SheetProblem(scope)
-        Text(stringResource(R.string.health_share_text), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
+        Text(stringResource(if (owner == scope.account.personId) R.string.health_share_text else R.string.health_share_text_child), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
         for (member in members.filter { it.personId != owner && it.personId != scope.account.personId }) {
             val now = sees(vaults, owner, area, member.personId)
             val can = member.trust != KeyTrust.NO_KEYS && member.trust != KeyTrust.CHANGED && busy == null
@@ -241,6 +334,18 @@ private fun ShareSheet(
             }
         }
         Text(stringResource(R.string.health_unshare_text), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
+        if (erasing) {
+            Text(stringResource(R.string.health_erase_text), style = MaterialTheme.typography.bodyLarge)
+            SideButton(stringResource(R.string.health_erase_do), {
+                onDismiss()
+                scope.model.follow { core, _ ->
+                    core.healthDeleteVault(owner, area)
+                    if (area == HealthArea.CYCLE) core.healthDeleteVault(owner, HealthArea.CYCLE_FORECAST)
+                }
+            }, wide = true, icon = Icons.Filled.DeleteForever)
+        } else {
+            QuietButton(stringResource(R.string.health_erase), { erasing = true }, mood = Mood.Alarm)
+        }
     }
 }
 

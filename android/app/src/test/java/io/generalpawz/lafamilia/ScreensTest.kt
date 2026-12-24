@@ -138,10 +138,14 @@ class ScreensTest {
     @Test fun healthPrivacy() = shot("health-privacy", route = "health_overview/privacy") { openHealth(); see("Codes vergleichen") }
     @Test fun healthShare() = shot("health-share", route = "health_overview/privacy") {
         openHealth()
+        // The rows below load last; before that the ones above still move.
+        see("Codes vergleichen")
+        see("Katherine")
+        compose.waitForIdle()
         tap("Zyklus")
         see("Wer sieht: Zyklus")
         tap("Nur Tage")
-        Thread.sleep(2000)
+        see("Auch Grace")
     }
     @Test fun healthOverview() = shot("health-overview", route = "health_overview") { livedIn("Fitness"); see("Hustensaft") }
     @Test fun fitness() = shot("health-fitness", route = "health_fitness") { livedIn("Bewegung diese") }
@@ -150,6 +154,7 @@ class ScreensTest {
     @Test fun cycle() = shot("health-cycle", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); see("Mehr zu heute"); compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Stark", substring = true).fetchSemanticsNodes().isNotEmpty() } }
     @Test fun cycleDay() = shot("health-cycle-day", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); tap("Mehr zu heute"); see("Beschwerden") }
     @Test fun medication() = shot("health-medication", route = "health_illness") { openHealth(); tap("Medikament hinzu"); see("Wen erinnern") }
+    @Test fun healthChild() = shot("health-child", route = "health_overview/privacy") { openHealth(); tap("Gesundheit einrichten"); see("Wer kümmert") }
     @Test fun healthCheck() = shot("health-check", route = "health_overview/privacy") { openHealth(); tap("Codes vergleichen"); see("Setzt euch") }
     @Test fun inbox() = shot("inbox", route = "inbox") { see("Konto") }
     @Test fun add() = shot("add") { see("Ada"); described("Neu").performClick(); see("Was ist zu tun") }

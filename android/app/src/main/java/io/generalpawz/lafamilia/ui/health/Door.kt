@@ -99,7 +99,7 @@ internal fun rememberPhoneLock(title: String, onOpen: () -> Unit): () -> Unit {
  * front of it a person makes their keys, or brings them to this phone.
  */
 @Composable
-fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfirmed: Boolean) -> Unit) {
+fun HealthDoor(scope: Scope, title: String, content: @Composable (HealthState.Unlocked) -> Unit) {
     var state by remember { mutableStateOf<HealthState?>(null) }
     // The person wants to be asked for a finger or the pin first.
     var asks by remember { mutableStateOf(false) }
@@ -137,7 +137,7 @@ fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfir
         is HealthState.Unlocked -> {
             // Who wants to be asked does not want to be seen among the recent apps either.
             if (asks) Unseen()
-            content(now.recoveryConfirmed)
+            content(now)
         }
         HealthState.NotSetUp -> Welcome(title, busy || making, making) {
             scope.model.makeRecoveryKey { it.healthSetUp() }
