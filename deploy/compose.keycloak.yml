@@ -1,0 +1,112 @@
+# La Familia with its own identity provider: the server, a Keycloak that is
+# already set up for it (realm "lafamilia", client "lafamilia") and the
+# database of that Keycloak. For families that have no identity provider.
+#
+#   deploy/keycloak/setup.sh https://family.example.org https://id.example.org
+#   docker compose --file compose.keycloak.yml --env-file keycloak/.env up --detach
+#
+# Both services speak plain http on 127.0.0.1 only. Put your reverse proxy
+# (Caddy, nginx, Traefik, `tailscale serve`) in front of them for https:
+#
+#   LAFAMILIA_PUBLIC_URL  ->  127.0.0.1:8787   (the server)
+#   KEYCLOAK_PUBLIC_URL   ->  127.0.0.1:8080   (Keycloak)
+#
+# The server reaches Keycloak under its public address, the same one the
+# phones use, so that the issuer in every token is the one it expects. The
+# secrets are in keycloak/.env, which git ignores. See keycloak/README.md.
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run deploy/keycloak/setup.sh first}
+    volumes:
+      - postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --username keycloak --dbname keycloak"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    restart: unless-stopped
+    command: ["start", "--import-realm"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:?run deploy/keycloak/setup.sh first}
+      # Behind a reverse proxy that ends https.
+      KC_HOSTNAME: ${KEYCLOAK_PUBLIC_URL:?run deploy/keycloak/setup.sh first}
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY_HEADERS: xforwarded
+      # The first administrator of Keycloak itself, created on the first start.
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KC_BOOTSTRAP_ADMIN_USERNAME:-admin}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KC_BOOTSTRAP_ADMIN_PASSWORD:?run deploy/keycloak/setup.sh first}
+      # Filled into the realm file at import.
+      LAFAMILIA_PUBLIC_URL: ${LAFAMILIA_PUBLIC_URL:?run deploy/keycloak/setup.sh first}
+      LAFAMILIA_CLIENT_SECRET: ${LAFAMILIA_CLIENT_SECRET:?run deploy/keycloak/setup.sh first}
+    ports:
+      - "127.0.0.1:${KEYCLOAK_PORT:-8080}:8080"
+    volumes:
+      - ./keycloak/lafamilia-realm.json:/opt/keycloak/data/import/lafamilia-realm.json:ro
+    healthcheck:
+      # The image has no curl. Keycloak imports the realm on its first
+      # request, and its own readiness check is up before that, so ask for
+      # the realm itself.
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080 &&
+          printf 'GET /realms/lafamilia/.well-known/openid-configuration HTTP/1.0\r\n\r\n' >&3 &&
+          head -n 1 <&3 | grep -q ' 200 '
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60s
+
+  server:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      keycloak:
+        condition: service_healthy
+    environment:
+      LAFAMILIA_CONFIG: /etc/lafamilia/lafamilia.toml
+      LAFAMILIA_NAME: ${LAFAMILIA_NAME:-Our family}
+      LAFAMILIA_PUBLIC_URL: ${LAFAMILIA_PUBLIC_URL:?run deploy/keycloak/setup.sh first}
+      # Only for trying this out on one machine; empty means refuse plain http.
+      LAFAMILIA_ALLOW_HTTP: ${LAFAMILIA_ALLOW_HTTP:-}
+      # The reverse proxy on this host arrives from Docker's bridge.
+      LAFAMILIA_TRUSTED_PROXIES: ${LAFAMILIA_TRUSTED_PROXIES:-127.0.0.0/8,::1,172.16.0.0/12}
+      KEYCLOAK_CLIENT_SECRET: ${LAFAMILIA_CLIENT_SECRET:?run deploy/keycloak/setup.sh first}
+    configs:
+      - source: server
+        target: /etc/lafamilia/lafamilia.toml
+    ports:
+      - "127.0.0.1:${LAFAMILIA_PORT:-8787}:8787"
+    volumes:
+      - data:/data
+
+configs:
+  server:
+    content: |
+      [[oidc]]
+      id = "keycloak"
+      name = "Keycloak"
+      issuer = "${KEYCLOAK_PUBLIC_URL}/realms/lafamilia"
+      client_id = "lafamilia"
+      client_secret_env = "KEYCLOAK_CLIENT_SECRET"
+
+volumes:
+  data:
+  postgres:

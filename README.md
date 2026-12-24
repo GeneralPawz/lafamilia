@@ -44,6 +44,9 @@ https in front of it. Open the setup link, enter your identity provider and
 sign in: you are the administrator. The page then shows the code that phones
 scan to connect.
 
+No identity provider yet? [`deploy/keycloak/`](deploy/keycloak/README.md) brings up
+the server together with a Keycloak that is already set up for it.
+
 The server limits how many sign-ins one source may start without finishing
 (20), by the client's address (an IPv6 network counts by its /64). It reads
 the client's address from `X-Forwarded-For` only when the peer that connected

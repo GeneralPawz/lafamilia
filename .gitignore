@@ -24,3 +24,6 @@
 *.iml
 .vscode/
 .DS_Store
+
+# Secrets of deploy/compose.keycloak.yml
+/deploy/keycloak/.env
