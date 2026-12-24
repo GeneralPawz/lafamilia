@@ -1,5 +1,8 @@
-//! Grants (a vault key handed to a person with HPKE in Auth mode) and the
+//! Grants (a vault key handed to a person with HPKE in Base mode) and the
 //! previous-key box (the old key, sealed under the new one).
+//!
+//! A grant says nothing about who sealed it: a phone takes the key only if it
+//! matches the key check of a roster it accepts (see `roster.rs`).
 //!
 //! The HPKE suite is X25519-HKDF-SHA256, HKDF-SHA256, ChaCha20-Poly1305.
 
@@ -29,8 +32,6 @@ const PREVIOUS_LEN: usize = 1 + NONCE + 32 + TAG;
 pub struct GrantPlace<'a> {
     pub vault: &'a str,
     pub epoch: u32,
-    pub subject: &'a str,
-    pub sender: &'a str,
     pub recipient: &'a str,
 }
 
@@ -40,8 +41,6 @@ impl GrantPlace<'_> {
             GRANT_LABEL,
             self.vault.as_bytes(),
             &self.epoch.to_be_bytes(),
-            self.subject.as_bytes(),
-            self.sender.as_bytes(),
             self.recipient.as_bytes(),
         ])
     }
@@ -88,14 +87,12 @@ pub fn seal_grant(
     key: &VaultKey,
     area: u8,
     at: &GrantPlace,
-    sender: &Identity,
     to: &PublicKey,
 ) -> Result<Vec<u8>, CryptoError> {
     let mut plain = Zeroizing::new(Vec::with_capacity(33));
     plain.push(area);
     plain.extend_from_slice(key.as_bytes());
-    let mode = OpModeS::Auth(sender.to_hpke()?);
-    let sealed = hpke_seal(&mode, &to.seal_key(), &at.info()?, &plain)?;
+    let sealed = hpke_seal(&OpModeS::Base, &to.seal_key(), &at.info()?, &plain)?;
     let mut out = vec![VERSION];
     out.extend_from_slice(&sealed);
     Ok(out)
@@ -105,7 +102,6 @@ pub fn open_grant(
     sealed: &[u8],
     at: &GrantPlace,
     me: &Identity,
-    sender: &PublicKey,
 ) -> Result<(u8, VaultKey), CryptoError> {
     if sealed.len() != GRANT_LEN {
         return Err(CryptoError::Format);
@@ -113,8 +109,7 @@ pub fn open_grant(
     if sealed[0] != VERSION {
         return Err(CryptoError::Version);
     }
-    let mode = OpModeR::Auth(sender.seal_key().to_hpke()?);
-    let plain = hpke_open(&mode, me, &at.info()?, &sealed[1..])?;
+    let plain = hpke_open(&OpModeR::Base, me, &at.info()?, &sealed[1..])?;
     let (area, key) = plain.split_first().ok_or(CryptoError::Format)?;
     let key: [u8; 32] = key.try_into().map_err(|_| CryptoError::Format)?;
     Ok((*area, VaultKey::from_bytes(key)))
@@ -186,32 +181,39 @@ mod tests {
     const PLACE: GrantPlace<'static> = GrantPlace {
         vault: "v",
         epoch: 2,
-        subject: "ada",
-        sender: "ada",
         recipient: "bea",
     };
 
     #[test]
     fn a_grant_round_trips_and_is_82_bytes() {
-        let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
+        let b = Identity::generate().unwrap();
         let key = VaultKey::generate().unwrap();
-        let sealed = seal_grant(&key, 3, &PLACE, &a, b.public()).unwrap();
+        let sealed = seal_grant(&key, 3, &PLACE, b.public()).unwrap();
         assert_eq!(sealed.len(), 82);
-        let (area, opened) = open_grant(&sealed, &PLACE, &b, a.public()).unwrap();
+        let (area, opened) = open_grant(&sealed, &PLACE, &b).unwrap();
         assert_eq!((area, opened), (3, key));
     }
 
     #[test]
-    fn a_grant_from_somebody_else_does_not_open() {
-        let (a, b, c) = (
-            Identity::generate().unwrap(),
-            Identity::generate().unwrap(),
-            Identity::generate().unwrap(),
-        );
+    fn a_grant_for_another_place_or_person_does_not_open() {
+        let (b, c) = (Identity::generate().unwrap(), Identity::generate().unwrap());
         let key = VaultKey::generate().unwrap();
-        let sealed = seal_grant(&key, 1, &PLACE, &c, b.public()).unwrap();
+        let sealed = seal_grant(&key, 1, &PLACE, b.public()).unwrap();
         assert_eq!(
-            open_grant(&sealed, &PLACE, &b, a.public()).unwrap_err(),
+            open_grant(&sealed, &PLACE, &c).unwrap_err(),
+            CryptoError::Open
+        );
+        let elsewhere = GrantPlace { epoch: 3, ..PLACE };
+        assert_eq!(
+            open_grant(&sealed, &elsewhere, &b).unwrap_err(),
+            CryptoError::Open
+        );
+        let other = GrantPlace {
+            recipient: "cy",
+            ..PLACE
+        };
+        assert_eq!(
+            open_grant(&sealed, &other, &b).unwrap_err(),
             CryptoError::Open
         );
     }

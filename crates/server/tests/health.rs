@@ -7,13 +7,14 @@ use std::time::Duration;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use lafamilia_api::{
-    AddGrant, ErrorBody, Household, KeyLink, Keys, Me, Member, NewGrant, NewHousehold,
-    NewInvitation, NewManagedMember, NewVault, NewVaults, Role, RotateVault, SetKeys, SpaceChanged,
-    SyncRequest, SyncResponse, Vault, Vaults, family_paths, health_paths, paths,
+    AdvanceVault, ChangeRole, ErrorBody, Household, KeyLink, Keys, Me, Member, NewGrant,
+    NewHousehold, NewInvitation, NewManagedMember, NewVault, NewVaults, Role, SetKeys,
+    SpaceChanged, SyncRequest, SyncResponse, Vault, VaultEpoch, Vaults, family_paths, health_paths,
+    paths,
 };
 use lafamilia_crypto::{
-    EntryPlace, GrantPlace, Identity, RecoveryKey, VaultKey, seal_entry, seal_grant, seal_identity,
-    seal_previous,
+    EntryPlace, GrantPlace, Identity, RecoveryKey, Roster, RosterMember, VaultKey, key_check,
+    roster_digest, seal_entry, seal_grant, seal_identity, seal_previous,
 };
 use lafamilia_server::secrets::random;
 use lafamilia_server::testing::{TestProvider, TestServer, TestUser};
@@ -187,10 +188,143 @@ impl Person {
     }
 }
 
-/// A new vault with its key, and the grants that open it.
+/// One person on a roster: whether they keep the vault or only read it, and
+/// whether this epoch's key is given to them.
+#[derive(Clone, Copy)]
+struct Seat<'a> {
+    who: &'a Person,
+    manages: bool,
+    given: bool,
+}
+
+fn keeper(who: &Person) -> Seat<'_> {
+    Seat {
+        who,
+        manages: true,
+        given: true,
+    }
+}
+
+fn reader(who: &Person) -> Seat<'_> {
+    Seat {
+        who,
+        manages: false,
+        given: true,
+    }
+}
+
+/// A vault as the phones that keep it have it: every epoch's key, roster and
+/// box, and the grants of the newest one.
+#[derive(Clone)]
 struct Fresh {
-    vault: NewVault,
+    id: String,
+    subject: String,
     key: VaultKey,
+    keys: Vec<VaultKey>,
+    epochs: Vec<VaultEpoch>,
+    digests: Vec<String>,
+    grants: Vec<NewGrant>,
+}
+
+impl Fresh {
+    fn epoch(&self) -> u32 {
+        self.epochs.len() as u32
+    }
+
+    /// The next roster, not signed yet, for the key `key`.
+    fn roster(&self, signer: &Person, seats: &[Seat], key: &VaultKey) -> Roster {
+        let epoch = self.epoch() + 1;
+        Roster {
+            v: 1,
+            vault: self.id.clone(),
+            subject: self.subject.clone(),
+            epoch,
+            previous: self.digests.last().cloned().unwrap_or_default(),
+            key_check: key_check(key, 3, &self.id, epoch).unwrap(),
+            signer: signer.id.clone(),
+            members: seats
+                .iter()
+                .map(|seat| RosterMember {
+                    person: seat.who.id.clone(),
+                    key: seat.who.public(),
+                    manages: seat.manages,
+                    given: seat.given,
+                })
+                .collect(),
+        }
+    }
+
+    /// Signs `roster` as the next epoch, with the box of the previous key and
+    /// a grant for each seat that is given the key.
+    fn push(&mut self, signer: &Person, roster: &Roster, key: VaultKey, seats: &[Seat]) {
+        let epoch = self.epoch() + 1;
+        let previous = self
+            .keys
+            .last()
+            .map(|old| b64(&seal_previous(&key, old, &self.id, epoch).unwrap()));
+        let (text, signature) = roster.sign(&signer.identity).unwrap();
+        self.digests.push(roster_digest(&text).unwrap());
+        self.epochs.push(VaultEpoch {
+            roster: text,
+            signature,
+            previous,
+        });
+        self.grants = seats
+            .iter()
+            .filter(|seat| seat.given)
+            .map(|seat| {
+                let place = GrantPlace {
+                    vault: &self.id,
+                    epoch,
+                    recipient: &seat.who.id,
+                };
+                let sealed = seal_grant(&key, 3, &place, seat.who.identity.public()).unwrap();
+                NewGrant {
+                    person_id: seat.who.id.clone(),
+                    sealed: b64(&sealed),
+                }
+            })
+            .collect();
+        self.keys.push(key.clone());
+        self.key = key;
+    }
+
+    /// The vault one epoch on, with a new key.
+    fn next(&self, signer: &Person, seats: &[Seat]) -> Fresh {
+        let key = VaultKey::generate().unwrap();
+        let roster = self.roster(signer, seats, &key);
+        let mut next = self.clone();
+        next.push(signer, &roster, key, seats);
+        next
+    }
+
+    /// What `POST /v1/vaults` takes: only for a vault at epoch 1.
+    fn new_vault(&self) -> NewVault {
+        NewVault {
+            id: self.id.clone(),
+            first: self.epochs[0].clone(),
+            grants: self.grants.clone(),
+        }
+    }
+
+    /// What `POST /v1/vaults/{id}/epochs` takes to bring a vault that is at
+    /// epoch `from - 1` up to this one.
+    fn advance(&self, from: u32) -> AdvanceVault {
+        AdvanceVault {
+            epoch: from,
+            epochs: self.epochs[from as usize - 1..].to_vec(),
+            grants: self.grants.clone(),
+        }
+    }
+
+    fn path(&self) -> String {
+        format!(
+            "{}/{}{}",
+            health_paths::VAULTS,
+            self.id,
+            health_paths::EPOCHS_SUFFIX
+        )
+    }
 }
 
 struct World {
@@ -350,42 +484,40 @@ fn placeholder() -> Person {
     }
 }
 
-/// A grant of `key` from `sender` to `to`, for a vault of `subject`.
-fn grant(
-    key: &VaultKey,
-    vault: &str,
-    epoch: u32,
-    subject: &str,
-    sender: &Person,
-    to: &Person,
-) -> NewGrant {
-    let place = GrantPlace {
-        vault,
-        epoch,
-        subject,
-        sender: &sender.id,
-        recipient: &to.id,
+/// A vault of `subject` at epoch 1 whose roster `signer` signs. The signer
+/// keeps it and so does everybody in `keepers`; `readers` read it.
+fn kept(subject: &str, signer: &Person, keepers: &[&Person], readers: &[&Person]) -> Fresh {
+    let key = VaultKey::generate().unwrap();
+    let mut seats = vec![keeper(signer)];
+    seats.extend(
+        keepers
+            .iter()
+            .filter(|p| p.id != signer.id)
+            .map(|p| keeper(p)),
+    );
+    seats.extend(
+        readers
+            .iter()
+            .filter(|p| p.id != signer.id)
+            .map(|p| reader(p)),
+    );
+    let mut vault = Fresh {
+        id: hex_id(),
+        subject: subject.to_owned(),
+        key: key.clone(),
+        keys: Vec::new(),
+        epochs: Vec::new(),
+        digests: Vec::new(),
+        grants: Vec::new(),
     };
-    let sealed = seal_grant(key, 3, &place, &sender.identity, to.identity.public()).unwrap();
-    NewGrant {
-        person_id: to.id.clone(),
-        recipient_key: to.public(),
-        sealed: b64(&sealed),
-    }
+    let roster = vault.roster(signer, &seats, &key);
+    vault.push(signer, &roster, key, &seats);
+    vault
 }
 
-/// A vault of `subject` whose key `sender` hands to `holders`.
-fn fresh(subject: &str, sender: &Person, holders: &[&Person]) -> Fresh {
-    let id = hex_id();
-    let key = VaultKey::generate().unwrap();
-    let grants = holders
-        .iter()
-        .map(|to| grant(&key, &id, 1, subject, sender, to))
-        .collect();
-    Fresh {
-        vault: NewVault { id, grants },
-        key,
-    }
+/// A vault of `subject` that `signer` keeps and `holders` read.
+fn fresh(subject: &str, signer: &Person, holders: &[&Person]) -> Fresh {
+    kept(subject, signer, &[], holders)
 }
 
 async fn make(by: &Person, subject: &str, known: u32, vaults: Vec<&Fresh>) -> Reply {
@@ -395,14 +527,13 @@ async fn make(by: &Person, subject: &str, known: u32, vaults: Vec<&Fresh>) -> Re
             &NewVaults {
                 person_id: subject.to_owned(),
                 known,
-                vaults: vaults.into_iter().map(|f| f.vault.clone()).collect(),
+                vaults: vaults.into_iter().map(Fresh::new_vault).collect(),
             },
         )
         .await
 }
 
-/// One vault of the person's own, held by the given people. The sender is
-/// the owner.
+/// One vault of the person's own, read by the given people.
 async fn own_vault(owner: &Person, known: u32, holders: &[&Person]) -> Fresh {
     let vault = fresh(&owner.id, owner, holders);
     make(owner, &owner.id, known, vec![&vault]).await.ok();
@@ -429,7 +560,7 @@ fn entry(
 /// A sealed value for `phone`'s slot of a record.
 fn sealed(vault: &Fresh, phone: &Phone, record: &str, text: &str) -> String {
     entry(
-        &vault.vault.id,
+        &vault.id,
         &vault.key,
         record,
         &phone.slot(),
@@ -707,7 +838,7 @@ async fn keys_are_checked_listed_to_housemates_and_replaced_only_by_name() {
 async fn another_adult_the_household_admin_and_the_instance_admin_get_404_on_read_and_write() {
     let mut world = World::start().await;
     let vault = own_vault(&world.grace, 0, &[&world.grace]).await;
-    let id = vault.vault.id.clone();
+    let id = vault.id.clone();
     let record = hex_id();
     let now = world.now();
     let value = sealed(&vault, &world.grace.phone, &record, "x");
@@ -728,21 +859,12 @@ async fn another_adult_the_household_admin_and_the_instance_admin_get_404_on_rea
         let op = phone.set(now, &record, &value);
         assert_eq!(phone.sync(&id, 0, vec![op]).await.refused().0, 404);
         assert!(other.phone.vault_ids().await.is_empty());
-        let grant = AddGrant {
-            epoch: 1,
-            grant: grant(&vault.key, &id, 1, &world.grace.id, other, other),
-        };
+        // Nor do they make themselves holders.
+        let adding = vault.next(&world.grace, &[keeper(&world.grace), reader(other)]);
         assert_eq!(
             other
                 .phone
-                .post(
-                    &format!(
-                        "{}/{id}{}",
-                        health_paths::VAULTS,
-                        health_paths::GRANTS_SUFFIX
-                    ),
-                    &grant
-                )
+                .post(&vault.path(), &adding.advance(2))
                 .await
                 .refused()
                 .0,
@@ -772,7 +894,7 @@ async fn another_adult_the_household_admin_and_the_instance_admin_get_404_on_rea
 async fn an_unknown_vault_and_one_that_is_not_yours_are_answered_alike() {
     let world = World::start().await;
     let vault = own_vault(&world.grace, 0, &[&world.grace]).await;
-    let (theirs, unknown) = (vault.vault.id.clone(), hex_id());
+    let (theirs, unknown) = (vault.id.clone(), hex_id());
     let now = world.now();
     let rosa = &world.rosa;
     let record = hex_id();
@@ -795,43 +917,18 @@ async fn an_unknown_vault_and_one_that_is_not_yours_are_answered_alike() {
         rosa.phone.sync(&unknown, 0, vec![]).await,
     );
     answers(a, b);
-    let grants = |id: &str| {
+    let epochs = |id: &str| {
         format!(
             "{}/{id}{}",
             health_paths::VAULTS,
-            health_paths::GRANTS_SUFFIX
+            health_paths::EPOCHS_SUFFIX
         )
     };
-    let add = AddGrant {
-        epoch: 1,
-        grant: grant(
-            &vault.key,
-            &theirs,
-            1,
-            &world.grace.id,
-            &world.rosa,
-            &world.rosa,
-        ),
-    };
+    let next = vault.next(&world.grace, &[keeper(&world.grace), reader(&world.rosa)]);
+    let advance = next.advance(2);
     answers(
-        rosa.phone.post(&grants(&theirs), &add).await,
-        rosa.phone.post(&grants(&unknown), &add).await,
-    );
-    let rotate = RotateVault {
-        epoch: 2,
-        previous: b64(&[1u8; 73]),
-        grants: vec![],
-    };
-    let rotating = |id: &str| {
-        format!(
-            "{}/{id}{}",
-            health_paths::VAULTS,
-            health_paths::ROTATE_SUFFIX
-        )
-    };
-    answers(
-        rosa.phone.post(&rotating(&theirs), &rotate).await,
-        rosa.phone.post(&rotating(&unknown), &rotate).await,
+        rosa.phone.post(&epochs(&theirs), &advance).await,
+        rosa.phone.post(&epochs(&unknown), &advance).await,
     );
     let path = |id: &str| format!("{}/{id}", health_paths::VAULTS);
     answers(
@@ -842,7 +939,7 @@ async fn an_unknown_vault_and_one_that_is_not_yours_are_answered_alike() {
     let make_for = |subject: String| NewVaults {
         person_id: subject,
         known: 0,
-        vaults: vec![fresh(&world.grace.id, &world.rosa, &[&world.rosa]).vault],
+        vaults: vec![fresh(&world.grace.id, &world.rosa, &[]).new_vault()],
     };
     answers(
         rosa.phone
@@ -857,8 +954,8 @@ async fn an_unknown_vault_and_one_that_is_not_yours_are_answered_alike() {
 #[tokio::test]
 async fn a_reader_gets_403_on_write_and_reads() {
     let mut world = World::start().await;
-    let vault = own_vault(&world.grace, 0, &[&world.grace, &world.bea]).await;
-    let id = vault.vault.id.clone();
+    let vault = own_vault(&world.grace, 0, &[&world.bea]).await;
+    let id = vault.id.clone();
     let record = hex_id();
     let now = world.now();
     let value = sealed(&vault, &world.grace.phone, &record, "x");
@@ -869,69 +966,44 @@ async fn a_reader_gets_403_on_write_and_reads() {
     let read: SyncResponse = bea.sync(&id, 0, vec![]).await.json();
     assert_eq!(read.changes.len(), 1);
     let seen = &bea.vaults().await[0];
-    assert!(!seen.may_write && seen.holders.is_empty() && seen.grant.is_some());
+    assert!(seen.grant.is_some() && seen.epochs == vault.epochs);
     let own = bea.set(now, &record, &sealed(&vault, &bea, &record, "y"));
     assert_eq!(
         bea.sync(&id, 0, vec![own]).await.refused(),
         (403, "forbidden".to_owned())
     );
-    // A reader hands the key to nobody else, but may re-seal it to herself.
-    let to_ada = AddGrant {
-        epoch: 1,
-        grant: grant(&vault.key, &id, 1, &world.grace.id, &world.bea, &world.ada),
-    };
-    let path = format!(
-        "{}/{id}{}",
-        health_paths::VAULTS,
-        health_paths::GRANTS_SUFFIX
+    // A reader makes nobody a reader or a keeper, not even herself.
+    let to_ada = vault.next(
+        &world.bea,
+        &[keeper(&world.bea), reader(&world.grace), reader(&world.ada)],
     );
-    assert_eq!(bea.post(&path, &to_ada).await.refused().0, 403);
-    let to_self = AddGrant {
-        epoch: 1,
-        grant: grant(&vault.key, &id, 1, &world.grace.id, &world.bea, &world.bea),
-    };
-    let adopted: Vault = bea.post(&path, &to_self).await.json();
-    assert_eq!(adopted.grant.unwrap().sender_id, world.bea.id);
-    // The owner sees who holds the key.
-    let owner = &world.grace.phone.vaults().await[0];
-    assert!(owner.may_write);
-    assert_eq!(owner.holders.len(), 2);
+    assert_eq!(
+        bea.post(&vault.path(), &to_ada.advance(2)).await.refused(),
+        (403, "forbidden".to_owned())
+    );
+    assert_eq!(
+        bea.delete(&format!("{}/{id}", health_paths::VAULTS))
+            .await
+            .refused()
+            .0,
+        404
+    );
+    assert_eq!(world.grace.phone.vaults().await[0].epochs.len(), 1);
 }
 
 #[tokio::test]
 async fn a_guardian_writes_a_childs_vault_and_a_teens_not() {
     let mut world = World::start().await;
     let kim = world.managed_member("Kim").await;
-    // Rosa makes Kim's vault; Grace is an adult of the household too.
-    let vault = fresh(&kim.person_id, &world.rosa, &[&world.rosa]);
+    // Rosa makes Kim's vault and names Grace, an adult of the household, as
+    // a keeper too. Ada, an admin, is not on the roster.
+    let vault = kept(&kim.person_id, &world.rosa, &[&world.grace], &[]);
     make(&world.rosa, &kim.person_id, 0, vec![&vault])
         .await
         .ok();
-    let id = vault.vault.id.clone();
-    // Grace manages it and sees it, but holds no key yet: not a way in.
-    let listed = &world.grace.phone.vaults().await[0];
-    assert!(listed.may_write && listed.grant.is_none());
-    assert_eq!(
-        world.grace.phone.sync(&id, 0, vec![]).await.refused().0,
-        404
-    );
-    let path = format!(
-        "{}/{id}{}",
-        health_paths::VAULTS,
-        health_paths::GRANTS_SUFFIX
-    );
-    let to_grace = AddGrant {
-        epoch: 1,
-        grant: grant(
-            &vault.key,
-            &id,
-            1,
-            &kim.person_id,
-            &world.rosa,
-            &world.grace,
-        ),
-    };
-    world.rosa.phone.post(&path, &to_grace).await.ok();
+    let id = vault.id.clone();
+    assert!(world.ada.phone.vaults().await.is_empty());
+    assert_eq!(world.ada.phone.sync(&id, 0, vec![]).await.refused().0, 404);
 
     let (record, now) = (hex_id(), world.now());
     let op = world.grace.phone.set(
@@ -968,8 +1040,8 @@ async fn a_guardian_writes_a_childs_vault_and_a_teens_not() {
 
     // A teen's own vault: the grown-ups read what is shared, never write.
     world.tom.make_keys().await;
-    let teen = own_vault(&world.tom, 0, &[&world.tom, &world.grace]).await;
-    let tid = teen.vault.id.clone();
+    let teen = own_vault(&world.tom, 0, &[&world.grace]).await;
+    let tid = teen.id.clone();
     assert_eq!(
         world.rosa.phone.sync(&tid, 0, vec![]).await.refused().0,
         404
@@ -993,7 +1065,7 @@ async fn a_guardian_writes_a_childs_vault_and_a_teens_not() {
 async fn plaintext_a_wrong_slot_a_bad_length_or_a_future_epoch_gives_400() {
     let mut world = World::start().await;
     let vault = own_vault(&world.grace, 0, &[&world.grace]).await;
-    let id = vault.vault.id.clone();
+    let id = vault.id.clone();
     let (record, now) = (hex_id(), world.now());
     let phone = &mut world.grace.phone;
     let slot = phone.slot();
@@ -1068,7 +1140,7 @@ async fn superseded_slots_vanish_a_deletion_removes_older_ones_and_a_new_device_
  {
     let world = World::start().await;
     let vault = own_vault(&world.grace, 0, &[&world.grace]).await;
-    let id = vault.vault.id.clone();
+    let id = vault.id.clone();
     let mut one = world.second_phone(&world.grace).await;
     let mut two = world.second_phone(&world.grace).await;
     let (a, b) = (hex_id(), hex_id());
@@ -1157,7 +1229,7 @@ async fn superseded_slots_vanish_a_deletion_removes_older_ones_and_a_new_device_
 async fn resending_changes_nothing() {
     let mut world = World::start().await;
     let vault = own_vault(&world.grace, 0, &[&world.grace]).await;
-    let id = vault.vault.id.clone();
+    let id = vault.id.clone();
     let (record, now) = (hex_id(), world.now());
     let phone = &mut world.grace.phone;
     let first = phone.set(now, &record, &sealed(&vault, phone, &record, "one"));
@@ -1181,7 +1253,7 @@ async fn resending_changes_nothing() {
 async fn a_full_vault_gives_507_and_deleting_still_works() {
     let mut world = World::start().await;
     let vault = own_vault(&world.grace, 0, &[&world.grace]).await;
-    let id = vault.vault.id.clone();
+    let id = vault.id.clone();
     let now = world.now();
     // The biggest entry class, as the phones seal it, about 44 KB as text.
     let big = entry(
@@ -1231,99 +1303,10 @@ async fn a_full_vault_gives_507_and_deleting_still_works() {
     phone.sync(&id, cursor, vec![]).await.ok();
 }
 
-// --- grants and rotation -----------------------------------------------------
+// --- rosters and epochs -------------------------------------------------------
 
-#[tokio::test]
-async fn a_grant_needs_the_current_epoch_the_current_key_and_a_housemate() {
-    let world = World::start().await;
-    let vault = own_vault(&world.grace, 0, &[&world.grace]).await;
-    let id = vault.vault.id.clone();
-    let path = format!(
-        "{}/{id}{}",
-        health_paths::VAULTS,
-        health_paths::GRANTS_SUFFIX
-    );
-    let grace = &world.grace;
-    let to_ada = grant(&vault.key, &id, 1, &grace.id, grace, &world.ada);
-    let stale = AddGrant {
-        epoch: 2,
-        grant: to_ada.clone(),
-    };
-    assert_eq!(
-        grace.phone.post(&path, &stale).await.refused(),
-        (409, "epoch".to_owned())
-    );
-    // Sealed to a key the person does not have (any more).
-    let stranger = Identity::generate().unwrap();
-    let place = GrantPlace {
-        vault: &id,
-        epoch: 1,
-        subject: &grace.id,
-        sender: &grace.id,
-        recipient: &world.ada.id,
-    };
-    let sealed_to_other =
-        seal_grant(&vault.key, 3, &place, &grace.identity, stranger.public()).unwrap();
-    let swapped = NewGrant {
-        person_id: world.ada.id.clone(),
-        recipient_key: stranger.public().to_text(),
-        sealed: b64(&sealed_to_other),
-    };
-    assert_eq!(
-        grace
-            .phone
-            .post(
-                &path,
-                &AddGrant {
-                    epoch: 1,
-                    grant: swapped
-                }
-            )
-            .await
-            .refused(),
-        (409, "key_changed".to_owned())
-    );
-    // Somebody who made no keys.
-    let tom = NewGrant {
-        person_id: world.tom.id.clone(),
-        recipient_key: stranger.public().to_text(),
-        sealed: to_ada.sealed.clone(),
-    };
-    assert_eq!(
-        grace
-            .phone
-            .post(
-                &path,
-                &AddGrant {
-                    epoch: 1,
-                    grant: tom
-                }
-            )
-            .await
-            .refused()
-            .0,
-        409
-    );
-    // Not in the shape of a grant.
-    let short = NewGrant {
-        sealed: b64(&[1u8; 81]),
-        ..to_ada.clone()
-    };
-    assert_eq!(
-        grace
-            .phone
-            .post(
-                &path,
-                &AddGrant {
-                    epoch: 1,
-                    grant: short
-                }
-            )
-            .await
-            .refused(),
-        (400, "invalid_grant".to_owned())
-    );
-    // Somebody of another household.
+/// A person of another household, with keys.
+async fn stranger_with_keys(world: &World) -> Person {
     let other: Household = world
         .rosa
         .phone
@@ -1360,139 +1343,255 @@ async fn a_grant_needs_the_current_epoch_the_current_key_and_a_housemate() {
         .await
         .ok();
     zed.make_keys().await;
-    let to_zed = grant(&vault.key, &id, 1, &world.grace.id, &world.grace, &zed);
-    assert_eq!(
-        world
-            .grace
-            .phone
-            .post(
-                &path,
-                &AddGrant {
-                    epoch: 1,
-                    grant: to_zed
-                }
-            )
-            .await
-            .refused(),
-        (400, "invalid_recipient".to_owned())
-    );
-    assert_eq!(world.grace.phone.vaults().await[0].holders.len(), 1);
-
-    // The right one goes through, and replaces an earlier one.
-    let given: Vault = world
-        .grace
-        .phone
-        .post(
-            &path,
-            &AddGrant {
-                epoch: 1,
-                grant: to_ada.clone(),
-            },
-        )
-        .await
-        .json();
-    assert_eq!(given.holders.len(), 2);
-    let again: Vault = world
-        .grace
-        .phone
-        .post(
-            &path,
-            &AddGrant {
-                epoch: 1,
-                grant: to_ada,
-            },
-        )
-        .await
-        .json();
-    assert_eq!(again.holders.len(), 2);
-    assert_eq!(world.ada.phone.vault_ids().await, [id]);
+    zed
 }
 
 #[tokio::test]
-async fn rotation_is_atomic_a_stale_epoch_gives_409_and_the_removed_person_gets_404() {
+async fn each_check_of_an_advance_has_its_own_code() {
     let world = World::start().await;
-    let vault = own_vault(&world.grace, 0, &[&world.grace, &world.bea, &world.ada]).await;
-    let id = vault.vault.id.clone();
-    let rotate = format!(
-        "{}/{id}{}",
-        health_paths::VAULTS,
-        health_paths::ROTATE_SUFFIX
-    );
-    let next = VaultKey::generate().unwrap();
-    let previous = b64(&seal_previous(&next, &vault.key, &id, 2).unwrap());
+    let vault = own_vault(&world.grace, 0, &[]).await;
     let grace = &world.grace;
-    let keep = |to: &Person| grant(&next, &id, 2, &grace.id, grace, to);
+    let (ada, tom) = (&world.ada, &world.tom);
+    let seats = [keeper(grace), reader(ada)];
+    let path = vault.path();
+    let post = |body: AdvanceVault| {
+        let path = path.clone();
+        async move { grace.phone.post(&path, &body).await }
+    };
+    let good = vault.next(grace, &seats);
+    let refused = |reply: Reply, status: u16, code: &str| {
+        assert_eq!(reply.refused(), (status, code.to_owned()));
+    };
 
-    // One grant that cannot be taken: nothing changes, Bea still reads.
-    let stranger = Identity::generate().unwrap();
-    let bad = NewGrant {
-        person_id: world.ada.id.clone(),
-        recipient_key: stranger.public().to_text(),
-        sealed: keep(&world.ada).sealed,
+    // The vault is at epoch 1: the next one is 2.
+    let stale = AdvanceVault {
+        epoch: 3,
+        ..good.advance(2)
     };
-    let broken = RotateVault {
-        epoch: 2,
-        previous: previous.clone(),
-        grants: vec![keep(grace), bad],
-    };
+    refused(post(stale).await, 409, "epoch");
+
+    // A chain that does not verify: signed by a reader, for another vault,
+    // or with a roster that is not the one signed.
+    let mut by_reader = vault.clone();
+    let roster = by_reader.roster(ada, &[keeper(ada), keeper(grace)], &good.key);
+    by_reader.push(
+        ada,
+        &roster,
+        good.key.clone(),
+        &[keeper(ada), keeper(grace)],
+    );
+    refused(post(by_reader.advance(2)).await, 400, "invalid_roster");
+    let mut elsewhere = vault.clone();
+    let mut roster = elsewhere.roster(grace, &seats, &good.key);
+    roster.vault = hex_id();
+    elsewhere.push(grace, &roster, good.key.clone(), &seats);
+    refused(post(elsewhere.advance(2)).await, 400, "invalid_roster");
+    let mut swapped = good.advance(2);
+    swapped.epochs[0].roster = swapped.epochs[0]
+        .roster
+        .replace("\"given\":true", "\"given\":false");
+    refused(post(swapped).await, 400, "invalid_roster");
+    let mut nothing = good.advance(2);
+    nothing.epochs.clear();
+    refused(post(nothing).await, 400, "invalid_roster");
+    // The caller must still keep the vault in the newest roster. Ada is not
+    // a keeper the roles allow, so the roster that makes her one is not the
+    // reason; the one after it, which leaves Grace out, is.
+    let step = vault.next(grace, &[keeper(grace), keeper(ada)]);
+    let last = step.next(ada, &[keeper(ada), reader(grace)]);
+    refused(post(last.advance(2)).await, 400, "invalid_roster");
+
+    // The box of the previous key.
+    let mut no_box = good.advance(2);
+    no_box.epochs[0].previous = None;
+    refused(post(no_box).await, 400, "invalid_vault");
+    let mut short_box = good.advance(2);
+    short_box.epochs[0].previous = Some(b64(&[1u8; 72]));
+    refused(post(short_box).await, 400, "invalid_vault");
+
+    // Somebody the roles do not let keep this person's vaults.
+    let ada_keeps = vault.next(grace, &[keeper(grace), keeper(ada)]);
+    refused(post(ada_keeps.advance(2)).await, 400, "invalid_keeper");
+
+    // Grants are exactly those of the given members, in their format.
+    let mut missing = good.advance(2);
+    missing.grants.pop();
+    refused(post(missing).await, 400, "invalid_grant");
+    let mut extra = good.advance(2);
+    extra.grants.push(NewGrant {
+        person_id: world.bea.id.clone(),
+        sealed: good.grants[0].sealed.clone(),
+    });
+    refused(post(extra).await, 400, "invalid_grant");
+    let mut twice = good.advance(2);
+    twice.grants[1] = twice.grants[0].clone();
+    refused(post(twice).await, 400, "invalid_grant");
+    let mut short = good.advance(2);
+    short.grants[1].sealed = b64(&[1u8; 81]);
+    refused(post(short).await, 400, "invalid_grant");
+
+    // Recipients live in the person's household and have the roster's key.
+    let zed = stranger_with_keys(&world).await;
+    let to_zed = vault.next(grace, &[keeper(grace), reader(&zed)]);
+    refused(post(to_zed.advance(2)).await, 400, "invalid_recipient");
+    let mut changed = vault.clone();
+    let other = Identity::generate().unwrap();
+    let mut roster = changed.roster(grace, &seats, &good.key);
+    roster.members[1].key = other.public().to_text();
+    changed.push(grace, &roster, good.key.clone(), &seats);
+    refused(post(changed.advance(2)).await, 409, "key_changed");
+    // Somebody who made no keys has none to be named.
+    let to_tom = vault.next(grace, &[keeper(grace), reader(tom)]);
+    refused(post(to_tom.advance(2)).await, 409, "key_changed");
+
+    // Nothing of that got in.
+    assert_eq!(grace.phone.vaults().await[0].epochs, vault.epochs);
+
+    // At most 500 epochs.
+    let mut long = vault.clone();
+    for _ in 0..500 {
+        long = long.next(grace, &[keeper(grace)]);
+    }
+    refused(post(long.advance(2)).await, 400, "too_many_epochs");
+
+    // Not a keeper: a reader gets 403, a stranger 404.
+    let by_ada = vault.next(grace, &seats);
     assert_eq!(
-        grace.phone.post(&rotate, &broken).await.refused(),
+        world
+            .ada
+            .phone
+            .post(&vault.path(), &by_ada.advance(2))
+            .await
+            .refused()
+            .0,
+        404
+    );
+    assert_eq!(post(good.advance(2)).await.status, 204);
+    assert_eq!(
+        world
+            .ada
+            .phone
+            .post(&good.path(), &good.next(grace, &seats).advance(3))
+            .await
+            .refused()
+            .0,
+        403
+    );
+    let held = grace.phone.vaults().await;
+    assert_eq!(held[0].epochs, good.epochs);
+    assert_eq!(
+        world.ada.phone.vaults().await[0].grant,
+        Some(good.grants[1].sealed.clone())
+    );
+}
+
+#[tokio::test]
+async fn two_epochs_in_one_request_and_a_keeper_added_at_the_first_signs_the_second() {
+    let world = World::start().await;
+    let kim = world.managed_member("Kim").await;
+    let (rosa, grace, ada) = (&world.rosa, &world.grace, &world.ada);
+    let vault = fresh(&kim.person_id, rosa, &[]);
+    make(rosa, &kim.person_id, 0, vec![&vault]).await.ok();
+    let second = vault.next(rosa, &[keeper(rosa), keeper(grace)]);
+    let third = second.next(grace, &[keeper(grace), keeper(rosa), reader(ada)]);
+    assert_eq!(
+        rosa.phone
+            .post(&vault.path(), &third.advance(2))
+            .await
+            .status,
+        204
+    );
+    let seen = &ada.phone.vaults().await[0];
+    assert_eq!(seen.epochs, third.epochs);
+    assert_eq!(seen.grant, Some(third.grants[2].sealed.clone()));
+    // Grace now keeps it: she writes and advances.
+    let (record, now) = (hex_id(), world.now());
+    let mut phone = world.second_phone(grace).await;
+    let op = phone.set(
+        now,
+        &record,
+        &entry(&vault.id, &third.key, &record, &phone.slot(), 3, b"x"),
+    );
+    phone.sync(&vault.id, 0, vec![op]).await.ok();
+    let fourth = third.next(grace, &[keeper(grace), keeper(rosa)]);
+    assert_eq!(
+        grace
+            .phone
+            .post(&vault.path(), &fourth.advance(4))
+            .await
+            .status,
+        204
+    );
+    assert!(ada.phone.vaults().await.is_empty());
+}
+
+#[tokio::test]
+async fn an_advance_is_atomic_a_stale_epoch_gives_409_and_the_removed_person_gets_404() {
+    let world = World::start().await;
+    let vault = own_vault(&world.grace, 0, &[&world.bea, &world.ada]).await;
+    let id = vault.id.clone();
+    let grace = &world.grace;
+    let seats = [keeper(grace), reader(&world.ada)];
+
+    // A grant that cannot be taken: nothing changes, Bea still reads.
+    let mut broken = vault.clone();
+    let key = VaultKey::generate().unwrap();
+    let mut roster = broken.roster(grace, &seats, &key);
+    roster.members[1].key = Identity::generate().unwrap().public().to_text();
+    broken.push(grace, &roster, key, &seats);
+    assert_eq!(
+        grace
+            .phone
+            .post(&vault.path(), &broken.advance(2))
+            .await
+            .refused(),
         (409, "key_changed".to_owned())
     );
     let unchanged = &grace.phone.vaults().await[0];
-    assert_eq!(
-        (
-            unchanged.epoch,
-            unchanged.holders.len(),
-            unchanged.previous.len()
-        ),
-        (1, 3, 0)
-    );
+    assert_eq!(unchanged.epochs, vault.epochs);
     world.bea.phone.sync(&id, 0, vec![]).await.ok();
-    // The caller must be among the grants; the epoch is the next one.
-    let without_me = RotateVault {
-        epoch: 2,
-        previous: previous.clone(),
-        grants: vec![keep(&world.ada)],
-    };
-    assert_eq!(
-        grace.phone.post(&rotate, &without_me).await.refused().0,
-        400
-    );
-    let skipping = RotateVault {
+    // The epoch is the next one.
+    let next = vault.next(grace, &seats);
+    let skipping = AdvanceVault {
         epoch: 3,
-        previous: previous.clone(),
-        grants: vec![keep(grace)],
+        ..next.advance(2)
     };
     assert_eq!(
-        grace.phone.post(&rotate, &skipping).await.refused(),
+        grace.phone.post(&vault.path(), &skipping).await.refused(),
         (409, "epoch".to_owned())
     );
-    // A reader does not rotate.
-    let by_ada = RotateVault {
-        epoch: 2,
-        previous: previous.clone(),
-        grants: vec![keep(&world.ada)],
-    };
+    // A reader does not advance.
+    let by_ada = vault.next(&world.ada, &[keeper(&world.ada)]);
     assert_eq!(
-        world.ada.phone.post(&rotate, &by_ada).await.refused().0,
+        world
+            .ada
+            .phone
+            .post(&vault.path(), &by_ada.advance(2))
+            .await
+            .refused()
+            .0,
         403
     );
 
     // Bea is left out.
-    let body = RotateVault {
-        epoch: 2,
-        previous: previous.clone(),
-        grants: vec![keep(grace), keep(&world.ada)],
-    };
-    let rotated: Vault = grace.phone.post(&rotate, &body).await.json();
-    assert_eq!(rotated.epoch, 2);
-    assert_eq!(rotated.previous.len(), 1);
-    assert_eq!(rotated.previous[0].epoch, 2);
-    assert_eq!(rotated.holders.len(), 2);
-    // A second rotation from the same epoch is stale.
     assert_eq!(
-        grace.phone.post(&rotate, &body).await.refused(),
+        grace
+            .phone
+            .post(&vault.path(), &next.advance(2))
+            .await
+            .status,
+        204
+    );
+    let rotated = &grace.phone.vaults().await[0];
+    assert_eq!(rotated.epochs.len(), 2);
+    assert!(rotated.epochs[1].previous.is_some());
+    // A second advance from the same epoch is stale.
+    assert_eq!(
+        grace
+            .phone
+            .post(&vault.path(), &next.advance(2))
+            .await
+            .refused(),
         (409, "epoch".to_owned())
     );
     // Bea has no way in: not to read, not to write, not to see.
@@ -1501,13 +1600,13 @@ async fn rotation_is_atomic_a_stale_epoch_gives_409_and_the_removed_person_gets_
     let op = bea.set(
         now,
         &record,
-        &entry(&id, &next, &record, &bea.slot(), 2, b"x"),
+        &entry(&id, &next.key, &record, &bea.slot(), 2, b"x"),
     );
     assert_eq!(bea.sync(&id, 0, vec![]).await.refused().0, 404);
     assert_eq!(bea.sync(&id, 0, vec![op]).await.refused().0, 404);
     assert!(bea.vaults().await.is_empty() && world.bea.phone.vault_ids().await.is_empty());
     // Ada reads the new epoch's grant, and old entries are still taken.
-    assert_eq!(world.ada.phone.vaults().await[0].epoch, 2);
+    assert_eq!(world.ada.phone.vaults().await[0].epochs.len(), 2);
     let mut ada = world.second_phone(&world.ada).await;
     let sent_before = ada.set(
         now,
@@ -1525,7 +1624,7 @@ async fn rotation_is_atomic_a_stale_epoch_gives_409_and_the_removed_person_gets_
     let future = grace_phone.set(
         now,
         &record,
-        &entry(&id, &next, &record, &grace_phone.slot(), 3, b"x"),
+        &entry(&id, &next.key, &record, &grace_phone.slot(), 3, b"x"),
     );
     assert_eq!(
         grace_phone.sync(&id, 0, vec![future]).await.refused().0,
@@ -1541,7 +1640,7 @@ async fn making_vaults_checks_what_the_caller_knows() {
     let two = fresh(&grace.id, grace, &[grace, bea]);
     // A batch is all or nothing.
     let mut broken = fresh(&grace.id, grace, &[grace]);
-    broken.vault.grants[0].sealed = b64(&[1u8; 10]);
+    broken.grants[0].sealed = b64(&[1u8; 10]);
     assert_eq!(
         make(grace, &grace.id, 0, vec![&one, &broken])
             .await
@@ -1551,13 +1650,13 @@ async fn making_vaults_checks_what_the_caller_knows() {
     );
     assert!(grace.phone.vaults().await.is_empty());
     let mut capital = fresh(&grace.id, grace, &[grace]);
-    capital.vault.id = capital.vault.id.to_uppercase();
+    capital.id = capital.id.to_uppercase();
     assert_eq!(
         make(grace, &grace.id, 0, vec![&capital]).await.refused(),
         (400, "invalid_vault".to_owned())
     );
     let mut empty = fresh(&grace.id, grace, &[grace]);
-    empty.vault.grants.clear();
+    empty.grants.clear();
     assert_eq!(
         make(grace, &grace.id, 0, vec![&empty]).await.refused().0,
         400
@@ -1569,8 +1668,9 @@ async fn making_vaults_checks_what_the_caller_knows() {
         make(grace, &grace.id, 1, vec![&one]).await.refused(),
         (409, "vaults_exist".to_owned())
     );
-    let made: Vaults = make(grace, &grace.id, 0, vec![&one, &two]).await.json();
-    assert_eq!(made.vaults.len(), 2);
+    let made = make(grace, &grace.id, 0, vec![&one, &two]).await;
+    assert_eq!((made.status, made.text.as_str()), (201, ""));
+    assert_eq!(grace.phone.vaults().await.len(), 2);
     assert_eq!(
         make(
             grace,
@@ -1596,10 +1696,7 @@ async fn making_vaults_checks_what_the_caller_knows() {
         (400, "too_many_vaults".to_owned())
     );
     // Others hold what is shared with them, and not the rest.
-    assert_eq!(
-        bea.phone.vault_ids().await,
-        std::slice::from_ref(&two.vault.id)
-    );
+    assert_eq!(bea.phone.vault_ids().await, std::slice::from_ref(&two.id));
     // Not for somebody else, and not without keys of one's own.
     assert_eq!(
         make(bea, &grace.id, 2, vec![&fresh(&grace.id, bea, &[bea])])
@@ -1618,24 +1715,84 @@ async fn making_vaults_checks_what_the_caller_knows() {
 }
 
 #[tokio::test]
-async fn starting_over_deletes_exactly_what_the_design_says() {
+async fn a_childs_vaults_are_made_by_a_guardian_and_by_nobody_else_once_they_exist() {
+    let world = World::start().await;
+    let kim = world.managed_member("Kim").await;
+    let (rosa, ada, tom) = (&world.rosa, &world.ada, &world.tom);
+    let zed = stranger_with_keys(&world).await;
+    // The first vaults: a teen and somebody outside the household are not
+    // guardians, and the first roster is the maker's own.
+    for who in [tom, &zed] {
+        let theirs = fresh(&kim.person_id, who, &[rosa]);
+        assert_eq!(
+            make(who, &kim.person_id, 0, vec![&theirs])
+                .await
+                .refused()
+                .0,
+            404
+        );
+    }
+    let by_ada = fresh(&kim.person_id, rosa, &[]);
+    assert_eq!(
+        make(ada, &kim.person_id, 0, vec![&by_ada]).await.refused(),
+        (400, "invalid_roster".to_owned())
+    );
+    let mine = fresh(&kim.person_id, rosa, &[]);
+    make(rosa, &kim.person_id, 0, vec![&mine]).await.ok();
+
+    // Ada is an admin and could have been a guardian, but Kim has vaults
+    // that Ada does not keep: she is told they exist. Zed and Tom learn
+    // nothing.
+    let theirs = fresh(&kim.person_id, ada, &[]);
+    for known in [0, 1] {
+        assert_eq!(
+            make(ada, &kim.person_id, known, vec![&theirs])
+                .await
+                .refused(),
+            (409, "vaults_exist".to_owned())
+        );
+    }
+    for who in [tom, &zed] {
+        let theirs = fresh(&kim.person_id, who, &[]);
+        assert_eq!(
+            make(who, &kim.person_id, 1, vec![&theirs])
+                .await
+                .refused()
+                .0,
+            404
+        );
+    }
+    // A keeper makes more, if she knows how many there are.
+    let more = fresh(&kim.person_id, rosa, &[]);
+    assert_eq!(
+        make(rosa, &kim.person_id, 0, vec![&more]).await.refused(),
+        (409, "vaults_exist".to_owned())
+    );
+    make(rosa, &kim.person_id, 1, vec![&more]).await.ok();
+    assert_eq!(rosa.phone.vaults().await.len(), 2);
+}
+
+#[tokio::test]
+async fn starting_over_keeps_what_another_keeper_keeps_and_deletes_the_rest() {
     let world = World::start().await;
     let kim = world.managed_member("Kim").await;
     let (grace, bea, rosa) = (&world.grace, &world.bea, &world.rosa);
-    let g1 = own_vault(grace, 0, &[grace, bea]).await;
-    let g2 = own_vault(grace, 1, &[grace]).await;
-    let b1 = own_vault(bea, 0, &[bea, grace]).await;
-    let b2 = own_vault(bea, 1, &[bea]).await;
-    // Kim's first vault is held by Rosa too; her second by Grace alone.
-    let k1 = fresh(&kim.person_id, rosa, &[rosa, grace]);
-    let k2 = fresh(&kim.person_id, rosa, &[grace]);
-    make(rosa, &kim.person_id, 0, vec![&k1, &k2]).await.ok();
+    let g1 = own_vault(grace, 0, &[bea]).await;
+    let g2 = own_vault(grace, 1, &[]).await;
+    let b1 = own_vault(bea, 0, &[grace]).await;
+    let b2 = own_vault(bea, 1, &[]).await;
+    // Kim's first vault is kept by Rosa and Grace; her second by Grace
+    // alone, and only Rosa reads it.
+    let k1 = kept(&kim.person_id, rosa, &[grace], &[]);
+    make(rosa, &kim.person_id, 0, vec![&k1]).await.ok();
+    let k2 = kept(&kim.person_id, grace, &[], &[rosa]);
+    make(grace, &kim.person_id, 1, vec![&k2]).await.ok();
     let ids = |list: Vec<String>| {
         let mut list = list;
         list.sort();
         list
     };
-    let sorted = |fs: &[&Fresh]| ids(fs.iter().map(|f| f.vault.id.clone()).collect());
+    let sorted = |fs: &[&Fresh]| ids(fs.iter().map(|f| f.id.clone()).collect());
     assert_eq!(
         ids(grace.phone.vault_ids().await),
         sorted(&[&g1, &g2, &b1, &k1, &k2])
@@ -1663,56 +1820,32 @@ async fn starting_over_deletes_exactly_what_the_design_says() {
             .any(|m| m.public_key == new.public().to_text())
     );
 
-    // Grace's own vaults are gone, her grants too. She still manages Kim's
-    // first vault, which Rosa holds, but holds no key to it; Kim's second
-    // was held by nobody else and is gone. Bea manages Kim as well.
-    let left = grace.phone.vaults().await;
-    assert_eq!(
-        left.iter().map(|v| v.id.clone()).collect::<Vec<_>>(),
-        std::slice::from_ref(&k1.vault.id)
-    );
-    assert!(left[0].grant.is_none());
-    assert_eq!(ids(bea.phone.vault_ids().await), sorted(&[&b1, &b2, &k1]));
-    let b1_now = bea
-        .phone
-        .vaults()
-        .await
-        .into_iter()
-        .find(|v| v.id == b1.vault.id)
-        .unwrap();
-    assert_eq!(b1_now.holders.len(), 1);
+    // Grace's own vaults are gone, and so is Kim's second, which only a
+    // reader still held. Kim's first, which Rosa keeps, stays; Bea's own
+    // vault stays, without Grace among its holders.
+    assert!(grace.phone.vaults().await.is_empty());
+    assert_eq!(ids(bea.phone.vault_ids().await), sorted(&[&b1, &b2]));
     assert_eq!(ids(rosa.phone.vault_ids().await), sorted(&[&k1]));
-    assert_eq!(
-        grace.phone.sync(&g1.vault.id, 0, vec![]).await.refused().0,
-        404
-    );
-    assert_eq!(
-        bea.phone.sync(&g1.vault.id, 0, vec![]).await.refused().0,
-        404
-    );
+    assert_eq!(grace.phone.sync(&g1.id, 0, vec![]).await.refused().0, 404);
+    assert_eq!(bea.phone.sync(&g1.id, 0, vec![]).await.refused().0, 404);
     // Their rows are really gone, not only hidden.
     let rows: i64 = world
         .server
         .state
         .db
         .call({
-            let ids = [
-                g1.vault.id.clone(),
-                g2.vault.id.clone(),
-                k2.vault.id.clone(),
-            ];
+            let ids = [g1.id.clone(), g2.id.clone(), k2.id.clone()];
             move |conn| {
                 let mut total = 0;
                 for id in &ids {
-                    total +=
-                        conn.query_row("SELECT count(*) FROM vaults WHERE id = ?1", [id], |r| {
-                            r.get::<_, i64>(0)
-                        })?;
-                    total += conn.query_row(
-                        "SELECT count(*) FROM vault_grants WHERE vault_id = ?1",
-                        [id],
-                        |r| r.get::<_, i64>(0),
-                    )?;
+                    for table in ["vaults", "vault_epochs", "vault_holders"] {
+                        let column = if table == "vaults" { "id" } else { "vault_id" };
+                        total += conn.query_row(
+                            &format!("SELECT count(*) FROM {table} WHERE {column} = ?1"),
+                            [id],
+                            |r| r.get::<_, i64>(0),
+                        )?;
+                    }
                 }
                 Ok(total)
             }
@@ -1720,14 +1853,31 @@ async fn starting_over_deletes_exactly_what_the_design_says() {
         .await
         .unwrap();
     assert_eq!(rows, 0);
+    let held: i64 = world
+        .server
+        .state
+        .db
+        .call({
+            let id = b1.id.clone();
+            move |conn| {
+                conn.query_row(
+                    "SELECT count(*) FROM vault_holders WHERE vault_id = ?1",
+                    [id],
+                    |r| r.get(0),
+                )
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(held, 1);
 }
 
 #[tokio::test]
-async fn a_manager_deletes_a_vault_with_everything_in_it() {
+async fn a_keeper_deletes_a_vault_with_everything_in_it() {
     let mut world = World::start().await;
     let kim = world.managed_member("Kim").await;
-    let vault = own_vault(&world.grace, 0, &[&world.grace, &world.bea]).await;
-    let id = vault.vault.id.clone();
+    let vault = own_vault(&world.grace, 0, &[&world.bea]).await;
+    let id = vault.id.clone();
     let (record, now) = (hex_id(), world.now());
     let op = world.grace.phone.set(
         now,
@@ -1742,13 +1892,15 @@ async fn a_manager_deletes_a_vault_with_everything_in_it() {
     assert_eq!(world.grace.phone.delete(&path).await.refused().0, 404);
     assert_eq!(world.bea.phone.sync(&id, 0, vec![]).await.refused().0, 404);
     assert!(world.bea.phone.vaults().await.is_empty());
-    // A guardian deletes a child's vault without holding its key.
-    let childs = fresh(&kim.person_id, &world.rosa, &[&world.rosa]);
+    // A guardian on the roster deletes a child's vault; an admin who is not
+    // on it cannot.
+    let childs = fresh(&kim.person_id, &world.rosa, &[]);
     make(&world.rosa, &kim.person_id, 0, vec![&childs])
         .await
         .ok();
-    let path = format!("{}/{}", health_paths::VAULTS, childs.vault.id);
-    assert_eq!(world.ada.phone.delete(&path).await.status, 204);
+    let path = format!("{}/{}", health_paths::VAULTS, childs.id);
+    assert_eq!(world.ada.phone.delete(&path).await.refused().0, 404);
+    assert_eq!(world.rosa.phone.delete(&path).await.status, 204);
     assert!(world.rosa.phone.vaults().await.is_empty());
     let left: i64 = world
         .server
@@ -1756,7 +1908,8 @@ async fn a_manager_deletes_a_vault_with_everything_in_it() {
         .db
         .call(|conn| {
             conn.query_row(
-                "SELECT (SELECT count(*) FROM vault_ops) + (SELECT count(*) FROM vault_grants)",
+                "SELECT (SELECT count(*) FROM vault_ops) + (SELECT count(*) FROM vault_epochs)
+                      + (SELECT count(*) FROM vault_holders)",
                 [],
                 |r| r.get(0),
             )
@@ -1764,6 +1917,199 @@ async fn a_manager_deletes_a_vault_with_everything_in_it() {
         .await
         .unwrap();
     assert_eq!(left, 0);
+}
+
+// --- roles, and who keeps a vault ----------------------------------------------
+
+fn member_path(household: &str, person: &str) -> String {
+    format!("{}/{household}/members/{person}", family_paths::HOUSEHOLDS)
+}
+
+async fn leave(household: &str, who: &Person, by: &Person) -> Reply {
+    by.phone.delete(&member_path(household, &who.id)).await
+}
+
+#[tokio::test]
+async fn a_change_of_role_takes_nothing_away_and_gives_nothing() {
+    let world = World::start().await;
+    // Bea's vault is read by Ada, an admin; Grace keeps her own and Ada reads.
+    let bea = own_vault(&world.bea, 0, &[&world.ada]).await;
+    let grace = own_vault(&world.grace, 0, &[&world.ada]).await;
+    let (record, now) = (hex_id(), world.now());
+
+    // Grace becomes a child of her household: she still keeps her vault.
+    world
+        .rosa
+        .phone
+        .post(
+            &member_path(&world.household.id, &world.grace.id),
+            &ChangeRole { role: Role::Child },
+        )
+        .await
+        .ok();
+    // Bea joins another household as a child, where Ada is an admin.
+    let other: Household = world
+        .rosa
+        .phone
+        .post(
+            family_paths::HOUSEHOLDS,
+            &NewHousehold {
+                name: "Other".to_owned(),
+            },
+        )
+        .await
+        .json();
+    let join = |role: Role| {
+        let (rosa, other) = (&world.rosa, &other);
+        async move {
+            rosa.phone
+                .post(
+                    &format!(
+                        "{}/{}{}",
+                        family_paths::HOUSEHOLDS,
+                        other.id,
+                        family_paths::INVITATIONS_SUFFIX
+                    ),
+                    &NewInvitation { role },
+                )
+                .await
+                .json::<lafamilia_api::Invitation>()
+                .code
+        }
+    };
+    for (person, role) in [(&world.bea, Role::Child), (&world.ada, Role::Admin)] {
+        let code = join(role).await;
+        person
+            .phone
+            .post(
+                family_paths::ACCEPT_INVITATION,
+                &lafamilia_api::AcceptInvitation { code },
+            )
+            .await
+            .ok();
+    }
+
+    for (vault, owner) in [(&grace, &world.grace), (&bea, &world.bea)] {
+        let mut phone = world.second_phone(owner).await;
+        let op = phone.set(now, &record, &sealed(vault, &phone, &record, "x"));
+        phone.sync(&vault.id, 0, vec![op]).await.ok();
+        // Ada reads, writes nothing, and cannot delete what she reads.
+        let mut ada = world.second_phone(&world.ada).await;
+        assert_eq!(
+            ada.sync(&vault.id, 0, vec![])
+                .await
+                .json::<SyncResponse>()
+                .changes
+                .len(),
+            1
+        );
+        let op = ada.set(now, &record, &sealed(vault, &ada, &record, "y"));
+        assert_eq!(
+            ada.sync(&vault.id, 0, vec![op]).await.refused(),
+            (403, "forbidden".to_owned())
+        );
+        assert_eq!(
+            world
+                .ada
+                .phone
+                .delete(&format!("{}/{}", health_paths::VAULTS, vault.id))
+                .await
+                .refused()
+                .0,
+            404
+        );
+    }
+    // The owners keep them.
+    let next = bea.next(&world.bea, &[keeper(&world.bea)]);
+    assert_eq!(
+        world
+            .bea
+            .phone
+            .post(&bea.path(), &next.advance(2))
+            .await
+            .status,
+        204
+    );
+    assert_eq!(
+        world
+            .grace
+            .phone
+            .delete(&format!("{}/{}", health_paths::VAULTS, grace.id))
+            .await
+            .status,
+        204
+    );
+}
+
+#[tokio::test]
+async fn a_member_who_would_leave_a_vault_without_a_keeper_behind_stays() {
+    let world = World::start().await;
+    let (rosa, grace, bea) = (&world.rosa, &world.grace, &world.bea);
+    let hid = &world.household.id;
+
+    // A managed child: Kim's vault is kept by two guardians who share her
+    // household, and she is no one who can keep it.
+    let kim = world.managed_member("Kim").await;
+    let kims = kept(&kim.person_id, rosa, &[grace], &[]);
+    make(rosa, &kim.person_id, 0, vec![&kims]).await.ok();
+    let kim_path = member_path(hid, &kim.person_id);
+    assert_eq!(
+        rosa.phone.delete(&kim_path).await.refused(),
+        (409, "vaults_left_behind".to_owned())
+    );
+    assert_eq!(rosa.phone.vaults().await.len(), 1);
+
+    // The last guardian: Bea alone keeps a vault of Max, who is in the
+    // household; if Bea leaves, nobody reaches it.
+    let max = world.managed_member("Max").await;
+    let maxs = fresh(&max.person_id, bea, &[]);
+    make(bea, &max.person_id, 0, vec![&maxs]).await.ok();
+    assert_eq!(
+        leave(hid, bea, bea).await.refused(),
+        (409, "vaults_left_behind".to_owned())
+    );
+    assert_eq!(
+        leave(hid, bea, rosa).await.refused(),
+        (409, "vaults_left_behind".to_owned())
+    );
+    assert_eq!(bea.phone.vault_ids().await, std::slice::from_ref(&maxs.id));
+
+    // A child with a phone of their own: they read, the guardians keep.
+    let kid = world.joined("kid", "Kid", Role::Child).await;
+    kid.make_keys().await;
+    let kids = kept(&kid.id, rosa, &[], &[&kid]);
+    make(rosa, &kid.id, 0, vec![&kids]).await.ok();
+    assert_eq!(
+        leave(hid, &kid, &kid).await.refused(),
+        (409, "vaults_left_behind".to_owned())
+    );
+    assert_eq!(
+        leave(hid, &kid, rosa).await.refused(),
+        (409, "vaults_left_behind".to_owned())
+    );
+
+    // Erasing the vaults first lets each of them go.
+    for (vault, keeper_) in [(&kims, rosa), (&maxs, bea), (&kids, rosa)] {
+        let path = format!("{}/{}", health_paths::VAULTS, vault.id);
+        assert_eq!(keeper_.phone.delete(&path).await.status, 204);
+    }
+    assert_eq!(rosa.phone.delete(&kim_path).await.status, 204);
+    assert_eq!(leave(hid, &kid, &kid).await.status, 204);
+    assert_eq!(leave(hid, bea, bea).await.status, 204);
+}
+
+#[tokio::test]
+async fn an_own_vault_never_blocks_leaving_a_household() {
+    let world = World::start().await;
+    let vault = own_vault(&world.bea, 0, &[&world.grace]).await;
+    let path = member_path(&world.household.id, &world.bea.id);
+    assert_eq!(world.bea.phone.delete(&path).await.status, 204);
+    // The vault is still hers, and Grace no longer shares a household with her.
+    assert_eq!(
+        world.bea.phone.vault_ids().await,
+        std::slice::from_ref(&vault.id)
+    );
+    assert!(world.grace.phone.vaults().await.is_empty());
 }
 
 // --- links -------------------------------------------------------------------
@@ -1852,7 +2198,7 @@ async fn links_expire_and_are_invisible_to_others() {
 async fn feeds_and_wishes_refuse_vault_ids() {
     let world = World::start().await;
     let vault = own_vault(&world.grace, 0, &[&world.grace]).await;
-    let id = &vault.vault.id;
+    let id = &vault.id;
     let grace = &world.grace.phone;
     let feeds = format!("/v1/spaces/{id}/feeds");
     assert_eq!(grace.get(&feeds).await.refused().0, 404);
@@ -1936,7 +2282,7 @@ impl Live {
 async fn a_holder_hears_a_vaults_changes_and_nobody_else_does() {
     let world = World::start().await;
     let vault = own_vault(&world.grace, 0, &[&world.grace, &world.bea]).await;
-    let id = vault.vault.id.clone();
+    let id = vault.id.clone();
     let mut grace = world.second_phone(&world.grace).await;
     let mut bea_live = Live::open(&world.bea.phone).await;
     let mut ada_live = Live::open(&world.ada.phone).await;
@@ -1954,47 +2300,25 @@ async fn a_holder_hears_a_vaults_changes_and_nobody_else_does() {
     ada_live.silent().await;
     rosa_live.silent().await;
 
-    // A grant makes the person hear from then on; a rotation ends it.
-    let path = format!(
-        "{}/{id}{}",
-        health_paths::VAULTS,
-        health_paths::GRANTS_SUFFIX
+    // Being given a key makes the person hear from then on; being left out
+    // of the next epoch ends it.
+    let with_ada = vault.next(
+        &world.grace,
+        &[keeper(&world.grace), reader(&world.bea), reader(&world.ada)],
     );
-    let to_ada = AddGrant {
-        epoch: 1,
-        grant: grant(
-            &vault.key,
-            &id,
-            1,
-            &world.grace.id,
-            &world.grace,
-            &world.ada,
-        ),
-    };
-    world.grace.phone.post(&path, &to_ada).await.ok();
-    assert_eq!(ada_live.next().await.unwrap().0, "changed");
-    assert_eq!(bea_live.next().await.unwrap().0, "changed");
-    let next = VaultKey::generate().unwrap();
-    let previous = b64(&seal_previous(&next, &vault.key, &id, 2).unwrap());
-    let rotate = RotateVault {
-        epoch: 2,
-        previous,
-        grants: vec![
-            grant(&next, &id, 2, &world.grace.id, &world.grace, &world.grace),
-            grant(&next, &id, 2, &world.grace.id, &world.grace, &world.ada),
-        ],
-    };
     world
         .grace
         .phone
-        .post(
-            &format!(
-                "{}/{id}{}",
-                health_paths::VAULTS,
-                health_paths::ROTATE_SUFFIX
-            ),
-            &rotate,
-        )
+        .post(&vault.path(), &with_ada.advance(2))
+        .await
+        .ok();
+    assert_eq!(ada_live.next().await.unwrap().0, "changed");
+    assert_eq!(bea_live.next().await.unwrap().0, "changed");
+    let without_bea = with_ada.next(&world.grace, &[keeper(&world.grace), reader(&world.ada)]);
+    world
+        .grace
+        .phone
+        .post(&vault.path(), &without_bea.advance(3))
         .await
         .ok();
     assert_eq!(ada_live.next().await.unwrap().0, "changed");
@@ -2002,7 +2326,7 @@ async fn a_holder_hears_a_vaults_changes_and_nobody_else_does() {
     let op = grace.set(
         now,
         &hex_id(),
-        &entry(&id, &next, &hex_id(), &grace.slot(), 2, b"x"),
+        &entry(&id, &without_bea.key, &hex_id(), &grace.slot(), 3, b"x"),
     );
     grace.sync(&id, 0, vec![op]).await.ok();
     assert_eq!(ada_live.next().await.unwrap().0, "changed");

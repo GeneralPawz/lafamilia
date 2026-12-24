@@ -4,10 +4,10 @@
 use hpke::{Deserializable, OpModeR, setup_receiver};
 use sha2::{Digest, Sha256};
 
-use crate::context::{b64, hex};
+use crate::context::hex;
 use crate::entry::seal_entry_with;
 use crate::grant::{SuiteAead, SuiteKdf, seal_previous_with};
-use crate::keys::{Kem, SealKey};
+use crate::keys::Kem;
 use crate::recovery::seal_identity_with;
 use crate::{
     EntryPlace, GrantPlace, Identity, LinkOffer, RecoveryKey, VaultKey, open_entry, open_grant,
@@ -91,16 +91,14 @@ fn the_previous_key() {
 #[test]
 fn the_grant() {
     let sealed = unhex(
-        "017b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14d21cfd41199051c35612d43e5823bc4a516570c186bedf72d35a550430c65654804092a353ecb4af4b67c2e08b6a920d3b",
+        "017b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b1427da7367516957c0ec597a46b7ae047950a913a6030044408e6d64853cca721737a19866f83391eda9ffb9633dee9276ff",
     );
     let at = GrantPlace {
         vault: VAULT,
         epoch: 1,
-        subject: "ada",
-        sender: "ada",
         recipient: "bea",
     };
-    let (area, opened) = open_grant(&sealed, &at, &id(0x22), id(0x11).public()).unwrap();
+    let (area, opened) = open_grant(&sealed, &at, &id(0x22)).unwrap();
     assert_eq!(area, 3);
     assert_eq!(opened, key(0x44));
 }
@@ -142,15 +140,13 @@ fn the_link_id() {
     );
 }
 
-/// RFC 9180 A.2.1 (Base) and A.2.3 (Auth): the first ciphertext of each,
-/// opened through the suite types the crate uses.
+/// RFC 9180 A.2.1 (Base): the first ciphertext, opened through the suite
+/// types the crate uses.
 #[test]
-fn rfc_9180_a_2_1_and_a_2_3() {
+fn rfc_9180_a_2_1() {
     let info = unhex("4f6465206f6e2061204772656369616e2055726e");
     let pt = unhex("4265617574792069732074727574682c20747275746820626561757479");
     let aad = unhex("436f756e742d30");
-
-    // A.2.1, Base mode.
     let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(&unhex(
         "8057991eef8f1f1af18f4a9491d16a1ce333f695d4db8e38da75975c4478e0fb",
     ))
@@ -163,26 +159,6 @@ fn rfc_9180_a_2_1_and_a_2_3() {
         setup_receiver::<SuiteAead, SuiteKdf, Kem>(&OpModeR::Base, &sk, &enc, &info).unwrap();
     let ct = unhex(
         "1c5250d8034ec2b784ba2cfd69dbdb8af406cfe3ff938e131f0def8c8b60b4db21993c62ce81883d2dd1b51a28",
-    );
-    assert_eq!(ctx.open(&ct, &aad).unwrap(), pt);
-
-    // A.2.3, Auth mode.
-    let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(&unhex(
-        "3ca22a6d1cda1bb9480949ec5329d3bf0b080ca4c45879c95eddb55c70b80b82",
-    ))
-    .unwrap();
-    let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(&unhex(
-        "f7674cc8cd7baa5872d1f33dbaffe3314239f6197ddf5ded1746760bfc847e0e",
-    ))
-    .unwrap();
-    let sender = SealKey::from_text(&b64(&unhex(
-        "f0f4f9e96c54aeed3f323de8534fffd7e0577e4ce269896716bcb95643c8712b",
-    )))
-    .unwrap();
-    let mode = OpModeR::Auth(sender.to_hpke().unwrap());
-    let mut ctx = setup_receiver::<SuiteAead, SuiteKdf, Kem>(&mode, &sk, &enc, &info).unwrap();
-    let ct = unhex(
-        "ab1a13c9d4f01a87ec3440dbd756e2677bd2ecf9df0ce7ed73869b98e00c09be111cb9fdf077347aeb88e61bdf",
     );
     assert_eq!(ctx.open(&ct, &aad).unwrap(), pt);
 }

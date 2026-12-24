@@ -20,9 +20,7 @@ fn gplace<'a>(vault: &'a str, epoch: u32, who: &'a str) -> GrantPlace<'a> {
     GrantPlace {
         vault,
         epoch,
-        subject: who,
-        sender: "ada",
-        recipient: "bea",
+        recipient: who,
     }
 }
 
@@ -72,17 +70,17 @@ proptest! {
     ) {
         let (a, b) = (Identity::generate().unwrap(), Identity::generate().unwrap());
         let key = VaultKey::generate().unwrap();
-        let at = gplace("v", 4, "ada");
-        let sealed = seal_grant(&key, area, &at, &a, b.public()).unwrap();
-        let (got_area, got) = open_grant(&sealed, &at, &b, a.public()).unwrap();
+        let at = gplace("v", 4, "bea");
+        let sealed = seal_grant(&key, area, &at, b.public()).unwrap();
+        let (got_area, got) = open_grant(&sealed, &at, &b).unwrap();
         prop_assert_eq!((got_area, got), (area, key));
         let mut bad = sealed.clone();
         bad[bit / 8] ^= 1 << (bit % 8);
-        prop_assert!(open_grant(&bad, &at, &b, a.public()).is_err());
-        for other in [gplace("w", 4, "ada"), gplace("v", 5, "ada"), gplace("v", 4, "bea")] {
-            prop_assert!(open_grant(&sealed, &other, &b, a.public()).is_err());
+        prop_assert!(open_grant(&bad, &at, &b).is_err());
+        for other in [gplace("w", 4, "bea"), gplace("v", 5, "bea"), gplace("v", 4, "ada")] {
+            prop_assert!(open_grant(&sealed, &other, &b).is_err());
         }
-        prop_assert!(open_grant(&sealed, &at, &a, a.public()).is_err());
+        prop_assert!(open_grant(&sealed, &at, &a).is_err());
     }
 
     #[test]
@@ -164,7 +162,7 @@ proptest! {
         let _ = entry_epoch(&bytes);
         let _ = looks_like_entry(&bytes);
         let _ = open_entry(&key, &place("v", "r", "s", 1), &bytes);
-        let _ = open_grant(&bytes, &gplace("v", 1, "ada"), &a, a.public());
+        let _ = open_grant(&bytes, &gplace("v", 1, "ada"), &a);
         let _ = open_previous(&key, "v", 2, &bytes);
         let _ = open_identity(&r, "ada", a.public(), &bytes);
         let _ = offer.open("ada", &bytes);
@@ -178,7 +176,7 @@ proptest! {
             shaped.resize(len, 0);
             shaped[0] = 1;
             let _ = open_entry(&key, &place("v", "r", "s", 1), &shaped);
-            let _ = open_grant(&shaped, &gplace("v", 1, "ada"), &a, a.public());
+            let _ = open_grant(&shaped, &gplace("v", 1, "ada"), &a);
             let _ = open_previous(&key, "v", 2, &shaped);
             let _ = open_identity(&r, "ada", a.public(), &shaped);
             let _ = offer.open("ada", &shaped);

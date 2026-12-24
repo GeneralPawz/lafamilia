@@ -289,17 +289,9 @@ pub fn router(state: AppState) -> Router {
             &format!(
                 "{}/{{id}}{}",
                 health_paths::VAULTS,
-                health_paths::GRANTS_SUFFIX
+                health_paths::EPOCHS_SUFFIX
             ),
-            post(vaults::add_grant),
-        )
-        .route(
-            &format!(
-                "{}/{{id}}{}",
-                health_paths::VAULTS,
-                health_paths::ROTATE_SUFFIX
-            ),
-            post(vaults::rotate),
+            post(vaults::advance),
         )
         .route(family_paths::SYNC, post(family::sync))
         .route(

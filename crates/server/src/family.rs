@@ -646,6 +646,7 @@ pub async fn remove_member(
                 return Ok(Err(not_found("member")));
             };
             let members = members_of(&tx, &household)?;
+            let stranded = vaults::vaults_left_behind(&tx)?;
             // The spaces that go: everything with the last member, else the
             // personal one of whoever leaves.
             let lost = tx
@@ -687,6 +688,14 @@ pub async fn remove_member(
                     "DELETE FROM members WHERE household_id = ?1 AND person_id = ?2",
                     params![household, member],
                 )?;
+            }
+            if vaults::vaults_left_behind(&tx)? > stranded {
+                // Dropping the transaction takes the removal back.
+                return Ok(Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "vaults_left_behind",
+                    "health entries would be left that nobody can reach; erase them first",
+                )));
             }
             tx.commit()?;
             Ok(Ok(lost))

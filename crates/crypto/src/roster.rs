@@ -64,6 +64,12 @@ fn digest_of(text: &str) -> Result<String, CryptoError> {
     Ok(hex(&Sha256::digest(ctx(&[DIGEST_LABEL, text.as_bytes()])?)))
 }
 
+/// The digest the next roster names as its `previous`, for a text as it was
+/// signed.
+pub fn roster_digest(text: &str) -> Result<String, CryptoError> {
+    digest_of(text)
+}
+
 fn is_hex_digest(text: &str) -> bool {
     text.len() == HEX_LEN && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

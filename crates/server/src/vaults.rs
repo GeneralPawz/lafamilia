@@ -3,9 +3,13 @@
 //!
 //! A vault belongs to a person, the subject. The server cannot tell what is
 //! in it or what area it is for (docs/health-vaults.md, sections 1, 2 and 4).
-//! It checks who may write, that what arrives has the shape of a sealed
-//! entry, and how much is stored. Who may open a vault is a matter of keys:
-//! a grant is a sealed box for one person, and the server only passes it on.
+//! Who looks after a vault and who reads it is written in its signed rosters,
+//! one per key epoch, and the server enforces what they say: it checks the
+//! chain, who may sign and who is given the key, and stores the grants as
+//! they come. It also checks who may write, that what arrives has the shape
+//! of a sealed entry, and how much is stored. A person's role counts only
+//! when the first vaults are made and when a keeper is added; a later change
+//! of role takes nothing away.
 //!
 //! A vault the asking person may not know about is answered like one that
 //! does not exist.
@@ -16,10 +20,10 @@ use axum::http::StatusCode;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use lafamilia_api::{
-    AddGrant, Holder, MAX_VAULT_BYTES, MAX_VAULTS_PER_PERSON, NewGrant, NewVaults, PreviousKey,
-    RotateVault, Vault, VaultGrant, Vaults,
+    AdvanceVault, MAX_VAULT_BYTES, MAX_VAULT_EPOCHS, MAX_VAULTS_PER_PERSON, NewGrant, NewVaults,
+    Vault, VaultEpoch, Vaults,
 };
-use lafamilia_crypto::looks_like_entry;
+use lafamilia_crypto::{Roster, looks_like_entry, read_chain};
 use lafamilia_sync::{Change, Op};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -55,23 +59,25 @@ fn shares_household(conn: &Connection, a: &str, b: &str) -> rusqlite::Result<boo
     )
 }
 
-/// Whether `caller` manages the vaults of `subject`: for a child, the admins
-/// and adults of a household the child is in; for everybody else, the person
-/// themself. Being the server's administrator gives nothing.
-pub(crate) fn manages(conn: &Connection, subject: &str, caller: &str) -> rusqlite::Result<bool> {
+/// Whether `person` may be named a keeper of the vaults of `subject`: for a
+/// child, the admins and adults of a household the child is in; for
+/// everybody else, the person themself. Being the server's administrator
+/// gives nothing. It is asked when a person's first vaults are made and when
+/// a keeper is added, never about vaults that already have keepers.
+pub(crate) fn may_keep(conn: &Connection, subject: &str, person: &str) -> rusqlite::Result<bool> {
     let child: bool = conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM members WHERE person_id = ?1 AND role = 'child')",
         [subject],
         |row| row.get(0),
     )?;
     if !child {
-        return Ok(caller == subject);
+        return Ok(person == subject);
     }
     conn.query_row(
         "SELECT EXISTS (SELECT 1 FROM members c JOIN members g ON g.household_id = c.household_id
                         WHERE c.person_id = ?1 AND c.role = 'child'
                           AND g.person_id = ?2 AND g.role IN ('admin', 'adult'))",
-        [subject, caller],
+        [subject, person],
         |row| row.get(0),
     )
 }
@@ -90,226 +96,263 @@ pub(crate) fn exists(conn: &Connection, vault: &str) -> rusqlite::Result<bool> {
     Ok(vault_row(conn, vault)?.is_some())
 }
 
-fn grant_of(
-    conn: &Connection,
-    vault: &str,
-    person: &str,
-    epoch: u32,
-) -> rusqlite::Result<Option<VaultGrant>> {
-    conn.query_row(
-        "SELECT sender_id, recipient_key, sealed FROM vault_grants
-         WHERE vault_id = ?1 AND person_id = ?2 AND epoch = ?3",
-        params![vault, person, epoch],
-        |row| {
-            Ok(VaultGrant {
-                sender_id: row.get(0)?,
-                recipient_key: row.get(1)?,
-                sealed: row.get(2)?,
-            })
-        },
-    )
-    .optional()
-}
-
 /// What a person may do in a vault: nothing (`None`), read, or also write
-/// (`Some(true)`). Nothing without a grant of the current epoch, and nothing
-/// for somebody who neither manages the subject nor shares a household with
-/// them any more.
+/// (`Some(true)`). Nothing without a place among the holders of the newest
+/// epoch, which the roster decided, and nothing for somebody who is neither
+/// the subject nor shares a household with them any more.
 pub(crate) fn access(
     conn: &Connection,
     vault: &str,
     person: &str,
 ) -> rusqlite::Result<Option<bool>> {
-    let Some((subject, epoch)) = vault_row(conn, vault)? else {
+    let Some((subject, _)) = vault_row(conn, vault)? else {
         return Ok(None);
     };
-    if grant_of(conn, vault, person, epoch)?.is_none() {
-        return Ok(None);
-    }
-    let manages = manages(conn, &subject, person)?;
-    if manages || shares_household(conn, &subject, person)? {
-        Ok(Some(manages))
-    } else {
-        Ok(None)
+    let manages: Option<bool> = conn
+        .query_row(
+            "SELECT manages FROM vault_holders WHERE vault_id = ?1 AND person_id = ?2",
+            params![vault, person],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match manages {
+        Some(manages) if shares_household(conn, &subject, person)? => Ok(Some(manages)),
+        _ => Ok(None),
     }
 }
 
 // --- the listing ------------------------------------------------------------
 
-/// A vault as `caller` sees it, or `None` if they may not know of it: they
-/// hold a grant of the current epoch and are still in the subject's circle,
-/// or they manage the subject.
-fn view(
-    conn: &Connection,
-    vault: &str,
-    subject: &str,
-    epoch: u32,
-    caller: &str,
-) -> rusqlite::Result<Option<Vault>> {
-    let manages = manages(conn, subject, caller)?;
-    let grant = grant_of(conn, vault, caller, epoch)?;
-    if !manages && (grant.is_none() || !shares_household(conn, subject, caller)?) {
-        return Ok(None);
-    }
-    let previous = conn
-        .prepare("SELECT epoch, sealed FROM vault_previous WHERE vault_id = ?1 ORDER BY epoch")?
-        .query_map([vault], |row| {
-            Ok(PreviousKey {
-                epoch: row.get(0)?,
-                sealed: row.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?;
-    let holders = if manages {
-        conn.prepare(
-            "SELECT person_id, recipient_key FROM vault_grants
-             WHERE vault_id = ?1 ORDER BY created_at, person_id",
-        )?
-        .query_map([vault], |row| {
-            Ok(Holder {
-                person_id: row.get(0)?,
-                recipient_key: row.get(1)?,
-            })
-        })?
-        .collect::<rusqlite::Result<_>>()?
-    } else {
-        Vec::new()
-    };
-    Ok(Some(Vault {
-        id: vault.to_owned(),
-        person_id: subject.to_owned(),
-        epoch,
-        previous,
-        grant,
-        holders,
-        may_write: manages,
-    }))
+/// The signed rosters of a vault, from epoch 1 on.
+fn epochs_of(conn: &Connection, vault: &str) -> rusqlite::Result<Vec<VaultEpoch>> {
+    conn.prepare(
+        "SELECT roster, signature, previous FROM vault_epochs WHERE vault_id = ?1 ORDER BY epoch",
+    )?
+    .query_map([vault], |row| {
+        Ok(VaultEpoch {
+            roster: row.get(0)?,
+            signature: row.get(1)?,
+            previous: row.get(2)?,
+        })
+    })?
+    .collect()
 }
 
 fn vaults_of(conn: &Connection, caller: &str) -> rusqlite::Result<Vec<Vault>> {
-    // Everything that could be visible; `view` decides.
     let candidates = conn
         .prepare(
-            "SELECT id, person_id, epoch FROM vaults
-             WHERE person_id = ?1
-                OR id IN (SELECT vault_id FROM vault_grants WHERE person_id = ?1)
-                OR person_id IN (SELECT o.person_id FROM members m JOIN members o
-                                 ON o.household_id = m.household_id WHERE m.person_id = ?1)
-             ORDER BY created_at, id",
+            "SELECT v.id, v.person_id, h.sealed FROM vaults v
+             JOIN vault_holders h ON h.vault_id = v.id AND h.person_id = ?1
+             ORDER BY v.created_at, v.id",
         )?
         .query_map([caller], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
-                row.get::<_, u32>(2)?,
+                row.get::<_, String>(2)?,
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut vaults = Vec::new();
-    for (id, subject, epoch) in candidates {
-        vaults.extend(view(conn, &id, &subject, epoch, caller)?);
+    for (id, subject, grant) in candidates {
+        if access(conn, &id, caller)?.is_none() {
+            continue;
+        }
+        vaults.push(Vault {
+            epochs: epochs_of(conn, &id)?,
+            id,
+            person_id: subject,
+            grant: Some(grant),
+        });
     }
     Ok(vaults)
 }
 
-/// `GET /v1/vaults`: the vaults the person holds a grant to, or manages.
+/// `GET /v1/vaults`: the vaults the person holds a place in.
 pub async fn list(State(state): State<AppState>, caller: Caller) -> Result<Json<Vaults>, ApiError> {
     let person = caller.person.id;
     let vaults = state.db.call(move |conn| vaults_of(conn, &person)).await?;
     Ok(Json(Vaults { vaults }))
 }
 
-// --- grants -----------------------------------------------------------------
+// --- rosters ----------------------------------------------------------------
 
-/// A grant that passed its checks, in the form the database keeps it.
-struct Checked<'a> {
-    grant: &'a NewGrant,
-    key: String,
-}
-
-/// Checks a grant for a vault of `subject`: the box has its shape, the
-/// recipient shares a household with the subject, and the key it was sealed
-/// to is the recipient's current one.
-fn check_grant<'a>(conn: &Connection, subject: &str, grant: &'a NewGrant) -> Outcome<Checked<'a>> {
-    let (Some(key), true) = (
-        canonical_key(&grant.recipient_key),
-        sealed_shape(&grant.sealed, |len| len == GRANT_BYTES),
-    ) else {
+/// Checks what makes a vault's next epochs acceptable, and gives the holders
+/// of the last one. `stored` are the epochs the server has, `new` follow.
+/// The first failure is answered, in this order: too many epochs; a chain
+/// that does not verify or is for another vault or subject; boxes of the
+/// previous key; a caller who does not keep the vault in the last roster; a
+/// keeper the roles do not allow; grants that are not the given members';
+/// recipients outside the subject's circle; keys that are not the roster's.
+fn check_epochs<'a>(
+    conn: &Connection,
+    vault: &str,
+    subject: &str,
+    caller: &str,
+    stored: &[VaultEpoch],
+    new: &[VaultEpoch],
+    grants: &'a [NewGrant],
+) -> Outcome<Vec<Holder<'a>>> {
+    if stored.len() + new.len() > MAX_VAULT_EPOCHS {
         return Ok(Err(bad_request(
-            "invalid_grant",
-            "a grant is not in its format",
+            "too_many_epochs",
+            "a vault has at most 500 epochs",
         )));
+    }
+    let invalid_roster = || bad_request("invalid_roster", "the rosters are not a valid chain");
+    let links = stored.iter().chain(new);
+    let Ok(chain) = read_chain(links.map(|e| (e.roster.as_str(), e.signature.as_str()))) else {
+        return Ok(Err(invalid_roster()));
     };
-    if !shares_household(conn, subject, &grant.person_id)? {
-        return Ok(Err(bad_request(
-            "invalid_recipient",
-            "a grant goes to somebody in the person's household",
-        )));
+    if new.is_empty()
+        || chain
+            .rosters
+            .iter()
+            .any(|r| r.vault != vault || r.subject != subject)
+    {
+        return Ok(Err(invalid_roster()));
     }
-    let current: Option<String> = conn
-        .query_row(
-            "SELECT public_key FROM identity_keys WHERE person_id = ?1",
-            [&grant.person_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if current.as_deref() != Some(key.as_str()) {
-        return Ok(Err(conflict(
-            "key_changed",
-            "the recipient has other keys than the grant was sealed to",
-        )));
+    for (index, epoch) in stored.iter().chain(new).enumerate() {
+        let fits = match &epoch.previous {
+            None => index == 0,
+            Some(sealed) => index > 0 && sealed_shape(sealed, |len| len == BOX_BYTES),
+        };
+        if !fits {
+            return Ok(Err(bad_request(
+                "invalid_vault",
+                "the box of the previous key is missing or not in its format",
+            )));
+        }
     }
-    Ok(Ok(Checked { grant, key }))
+    let last = chain
+        .rosters
+        .last()
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    match last.member(caller) {
+        Some(me) if me.manages && me.given => {}
+        _ => {
+            return Ok(Err(bad_request(
+                "invalid_roster",
+                "the caller keeps the vault in its newest roster",
+            )));
+        }
+    }
+    // Who is new among the keepers of each roster that arrives.
+    let before = chain.rosters.len() - new.len();
+    for index in before..chain.rosters.len() {
+        let earlier = index.checked_sub(1).map(|i| &chain.rosters[i]);
+        for member in chain.rosters[index].members.iter().filter(|m| m.manages) {
+            let kept = earlier
+                .and_then(|r| r.member(&member.person))
+                .is_some_and(|m| m.manages);
+            if !kept && !may_keep(conn, subject, &member.person)? {
+                return Ok(Err(bad_request(
+                    "invalid_keeper",
+                    "this person may not look after this person's vaults",
+                )));
+            }
+        }
+    }
+    check_grants(conn, subject, last, grants)
 }
 
-/// Checks a whole set of grants: each one, and no person twice.
+/// A person who holds the key of the newest epoch.
+struct Holder<'a> {
+    person: &'a str,
+    manages: bool,
+    sealed: &'a str,
+}
+
 fn check_grants<'a>(
     conn: &Connection,
     subject: &str,
+    last: &Roster,
     grants: &'a [NewGrant],
-) -> Outcome<Vec<Checked<'a>>> {
-    let mut checked: Vec<Checked> = Vec::with_capacity(grants.len());
+) -> Outcome<Vec<Holder<'a>>> {
+    let invalid = || bad_request("invalid_grant", "the grants are those of the given members");
+    let given: Vec<_> = last.members.iter().filter(|m| m.given).collect();
+    if grants.len() != given.len()
+        || grants.iter().enumerate().any(|(i, g)| {
+            grants[..i].iter().any(|o| o.person_id == g.person_id)
+                || !sealed_shape(&g.sealed, |len| len == GRANT_BYTES)
+        })
+    {
+        return Ok(Err(invalid()));
+    }
+    let mut holders = Vec::with_capacity(grants.len());
     for grant in grants {
-        if checked.iter().any(|c| c.grant.person_id == grant.person_id) {
+        let Some(member) = given.iter().find(|m| m.person == grant.person_id) else {
+            return Ok(Err(invalid()));
+        };
+        holders.push((member, grant));
+    }
+    for (member, _) in &holders {
+        if !shares_household(conn, subject, &member.person)? {
             return Ok(Err(bad_request(
-                "invalid_grant",
-                "a person has one grant per vault",
+                "invalid_recipient",
+                "a grant goes to somebody in the person's household",
             )));
         }
-        match check_grant(conn, subject, grant)? {
-            Ok(one) => checked.push(one),
-            Err(error) => return Ok(Err(error)),
+    }
+    for (member, _) in &holders {
+        let current: Option<String> = conn
+            .query_row(
+                "SELECT public_key FROM identity_keys WHERE person_id = ?1",
+                [&member.person],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if current != canonical_key(&member.key) {
+            return Ok(Err(conflict(
+                "key_changed",
+                "the recipient has other keys than the roster names",
+            )));
         }
     }
-    Ok(Ok(checked))
+    Ok(Ok(holders
+        .into_iter()
+        .map(|(member, grant)| Holder {
+            person: &grant.person_id,
+            manages: member.manages,
+            sealed: &grant.sealed,
+        })
+        .collect()))
 }
 
-fn put_grant(
-    conn: &Connection,
+/// Stores epochs that passed [`check_epochs`] and makes `holders` the
+/// people who hold the newest key.
+fn store_epochs(
+    tx: &Transaction,
     vault: &str,
-    epoch: u32,
-    sender: &str,
-    grant: &Checked,
-    now: i64,
+    first: u32,
+    new: &[VaultEpoch],
+    holders: &[Holder],
 ) -> rusqlite::Result<()> {
-    conn.execute(
-        "INSERT INTO vault_grants
-             (vault_id, person_id, epoch, sender_id, recipient_key, sealed, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-         ON CONFLICT(vault_id, person_id) DO UPDATE SET
-             epoch = excluded.epoch, sender_id = excluded.sender_id,
-             recipient_key = excluded.recipient_key, sealed = excluded.sealed,
-             created_at = excluded.created_at",
-        params![
-            vault,
-            grant.grant.person_id,
-            epoch,
-            sender,
-            grant.key,
-            grant.grant.sealed,
-            now
-        ],
+    for (offset, epoch) in new.iter().enumerate() {
+        tx.execute(
+            "INSERT INTO vault_epochs (vault_id, epoch, roster, signature, previous)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                vault,
+                first + offset as u32,
+                epoch.roster,
+                epoch.signature,
+                epoch.previous
+            ],
+        )?;
+    }
+    tx.execute(
+        "UPDATE vaults SET epoch = ?2 WHERE id = ?1",
+        params![vault, first + new.len() as u32 - 1],
     )?;
+    tx.execute("DELETE FROM vault_holders WHERE vault_id = ?1", [vault])?;
+    for holder in holders {
+        tx.execute(
+            "INSERT INTO vault_holders (vault_id, person_id, manages, sealed)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![vault, holder.person, holder.manages, holder.sealed],
+        )?;
+    }
     Ok(())
 }
 
@@ -321,13 +364,17 @@ fn has_keys(conn: &Connection, person: &str) -> rusqlite::Result<bool> {
     )
 }
 
-/// `POST /v1/vaults`: a manager makes a batch of vaults for the subject, each
-/// with the grants that open it.
+/// `POST /v1/vaults`: a keeper makes a batch of vaults for the subject, each
+/// with its first roster and the grants that open it.
+///
+/// The first vaults of a person are made by somebody the role rules allow to
+/// keep them. Once the person has vaults, only somebody who keeps one of them
+/// makes more; anybody else the roles would have allowed is told they exist.
 pub async fn create(
     State(state): State<AppState>,
     caller: Caller,
     Json(new): Json<NewVaults>,
-) -> Result<(StatusCode, Json<Vaults>), ApiError> {
+) -> Result<StatusCode, ApiError> {
     if new.vaults.is_empty() || new.vaults.iter().any(|v| !lower_hex(&v.id, ID_CHARS)) {
         return Err(bad_request(
             "invalid_vault",
@@ -341,18 +388,32 @@ pub async fn create(
     let person = caller.person.id;
     let origin = caller.grant_id;
     let ids: Vec<String> = new.vaults.iter().map(|v| v.id.clone()).collect();
-    let made = state
+    state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
-            if !manages(&tx, &new.person_id, &person)? {
-                return Ok(Err(not_found("person")));
-            }
             let have: i64 = tx.query_row(
                 "SELECT count(*) FROM vaults WHERE person_id = ?1",
                 [&new.person_id],
                 |row| row.get(0),
             )?;
+            let keeps: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM vaults v JOIN vault_holders h ON h.vault_id = v.id
+                                WHERE v.person_id = ?1 AND h.person_id = ?2 AND h.manages = 1)",
+                [&new.person_id, &person],
+                |row| row.get(0),
+            )?;
+            if have == 0 || !keeps {
+                if !may_keep(&tx, &new.person_id, &person)? {
+                    return Ok(Err(not_found("person")));
+                }
+                if have > 0 {
+                    return Ok(Err(conflict(
+                        "vaults_exist",
+                        "the person has vaults that somebody else keeps",
+                    )));
+                }
+            }
             if have != i64::from(new.known) {
                 return Ok(Err(conflict(
                     "vaults_exist",
@@ -373,140 +434,92 @@ pub async fn create(
                 if added == 0 {
                     return Ok(Err(conflict("vaults_exist", "a vault with this id exists")));
                 }
-                let checked = match check_grants(&tx, &new.person_id, &vault.grants)? {
-                    Ok(checked) => checked,
+                let first = std::slice::from_ref(&vault.first);
+                let holders = match check_epochs(
+                    &tx,
+                    &vault.id,
+                    &new.person_id,
+                    &person,
+                    &[],
+                    first,
+                    &vault.grants,
+                )? {
+                    Ok(holders) => holders,
                     Err(error) => return Ok(Err(error)),
                 };
-                for grant in &checked {
-                    put_grant(&tx, &vault.id, 1, &person, grant, now)?;
+                // The first roster is the caller's own.
+                let signed_by_caller = Roster::parse(&vault.first.roster)
+                    .is_ok_and(|roster| roster.signer == person);
+                if !signed_by_caller {
+                    return Ok(Err(bad_request(
+                        "invalid_roster",
+                        "the first roster is signed by the person making the vault",
+                    )));
                 }
-            }
-            let mut vaults = Vec::new();
-            for vault in &new.vaults {
-                vaults.extend(view(&tx, &vault.id, &new.person_id, 1, &person)?);
+                store_epochs(&tx, &vault.id, 1, first, &holders)?;
             }
             tx.commit()?;
-            Ok(Ok(vaults))
+            Ok(Ok(()))
         })
         .await??;
     for id in &ids {
         state.live.changed(id, &origin);
     }
-    Ok((StatusCode::CREATED, Json(Vaults { vaults: made })))
+    Ok(StatusCode::CREATED)
 }
 
-/// `POST /v1/vaults/{id}/grants`: adds or replaces one grant. A manager who
-/// holds the key hands it to anybody in the circle; any holder may re-seal
-/// the key to themself.
-pub async fn add_grant(
+/// `POST /v1/vaults/{id}/epochs`: a keeper adds the next epochs of the vault.
+/// Every change of who may open it is one: the new roster, its box of the
+/// previous key, and the grants of everybody given the key. All of it happens
+/// in one step, so that whoever is left out has no key to the new epoch.
+pub async fn advance(
     State(state): State<AppState>,
     caller: Caller,
     Path(vault): Path<String>,
-    Json(new): Json<AddGrant>,
-) -> Result<Json<Vault>, ApiError> {
-    let now = state.clock.now();
+    Json(new): Json<AdvanceVault>,
+) -> Result<StatusCode, ApiError> {
     let person = caller.person.id;
     let origin = caller.grant_id;
     let id = vault.clone();
-    let seen = state
+    state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
-            let Some(may_write) = access(&tx, &vault, &person)? else {
+            let Some(keeper) = access(&tx, &vault, &person)? else {
                 return Ok(Err(not_found("vault")));
             };
             let Some((subject, epoch)) = vault_row(&tx, &vault)? else {
                 return Ok(Err(not_found("vault")));
             };
-            if !may_write && new.grant.person_id != person {
-                return Ok(Err(forbidden(
-                    "only a manager gives a key to somebody else",
-                )));
-            }
-            if new.epoch != epoch {
-                return Ok(Err(conflict("epoch", "the vault is at another epoch")));
-            }
-            let checked = match check_grant(&tx, &subject, &new.grant)? {
-                Ok(checked) => checked,
-                Err(error) => return Ok(Err(error)),
-            };
-            put_grant(&tx, &vault, epoch, &person, &checked, now)?;
-            let seen = view(&tx, &vault, &subject, epoch, &person)?;
-            tx.commit()?;
-            Ok(Ok(seen))
-        })
-        .await??;
-    state.live.changed(&id, &origin);
-    seen.map(Json).ok_or_else(ApiError::internal)
-}
-
-/// `POST /v1/vaults/{id}/rotate`: a manager who holds the key makes the next
-/// epoch. All grants are replaced in one step, so that whoever is left out
-/// has no key to it.
-pub async fn rotate(
-    State(state): State<AppState>,
-    caller: Caller,
-    Path(vault): Path<String>,
-    Json(new): Json<RotateVault>,
-) -> Result<Json<Vault>, ApiError> {
-    if !sealed_shape(&new.previous, |len| len == BOX_BYTES) {
-        return Err(bad_request(
-            "invalid_vault",
-            "the box of the previous key is not in its format",
-        ));
-    }
-    let now = state.clock.now();
-    let person = caller.person.id;
-    let origin = caller.grant_id;
-    let id = vault.clone();
-    let seen = state
-        .db
-        .call(move |conn| {
-            let tx = conn.transaction()?;
-            let Some(may_write) = access(&tx, &vault, &person)? else {
-                return Ok(Err(not_found("vault")));
-            };
-            let Some((subject, epoch)) = vault_row(&tx, &vault)? else {
-                return Ok(Err(not_found("vault")));
-            };
-            if !may_write {
-                return Ok(Err(forbidden("only a manager changes a vault's key")));
+            if !keeper {
+                return Ok(Err(forbidden("only a keeper changes who opens a vault")));
             }
             if epoch.checked_add(1) != Some(new.epoch) {
                 return Ok(Err(conflict("epoch", "the vault is at another epoch")));
             }
-            if !new.grants.iter().any(|g| g.person_id == person) {
-                return Ok(Err(bad_request(
-                    "invalid_grant",
-                    "the caller keeps a grant of the new epoch",
-                )));
-            }
-            let checked = match check_grants(&tx, &subject, &new.grants)? {
-                Ok(checked) => checked,
+            let stored = epochs_of(&tx, &vault)?;
+            let holders = match check_epochs(
+                &tx,
+                &vault,
+                &subject,
+                &person,
+                &stored,
+                &new.epochs,
+                &new.grants,
+            )? {
+                Ok(holders) => holders,
                 Err(error) => return Ok(Err(error)),
             };
-            tx.execute("DELETE FROM vault_grants WHERE vault_id = ?1", [&vault])?;
-            tx.execute(
-                "INSERT INTO vault_previous (vault_id, epoch, sealed) VALUES (?1, ?2, ?3)",
-                params![vault, new.epoch, new.previous],
-            )?;
-            tx.execute(
-                "UPDATE vaults SET epoch = ?2 WHERE id = ?1",
-                params![vault, new.epoch],
-            )?;
-            for grant in &checked {
-                put_grant(&tx, &vault, new.epoch, &person, grant, now)?;
-            }
-            let seen = view(&tx, &vault, &subject, new.epoch, &person)?;
+            store_epochs(&tx, &vault, new.epoch, &new.epochs, &holders)?;
             tx.commit()?;
-            Ok(Ok(seen))
+            Ok(Ok(()))
         })
         .await??;
     state.live.changed(&id, &origin);
-    seen.map(Json).ok_or_else(ApiError::internal)
+    Ok(StatusCode::NO_CONTENT)
 }
 
-/// `DELETE /v1/vaults/{id}`: a manager erases the vault and everything in it.
+/// `DELETE /v1/vaults/{id}`: a keeper erases the vault and everything in it.
 pub async fn remove(
     State(state): State<AppState>,
     caller: Caller,
@@ -519,10 +532,7 @@ pub async fn remove(
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
-            let allowed = match vault_row(&tx, &vault)? {
-                Some((subject, _)) => manages(&tx, &subject, &person)?,
-                None => false,
-            };
+            let allowed = access(&tx, &vault, &person)? == Some(true);
             if allowed {
                 tx.execute("DELETE FROM vaults WHERE id = ?1", [&vault])?;
             }
@@ -535,6 +545,23 @@ pub async fn remove(
     }
     state.live.changed(&id, &origin);
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// How many vaults have no keeper who holds the key and can reach it: the
+/// subject, or somebody in a household with them. A removal that raises this
+/// number would leave health entries that nobody can open.
+pub(crate) fn vaults_left_behind(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT count(*) FROM vaults v WHERE NOT EXISTS (
+             SELECT 1 FROM vault_holders h
+             WHERE h.vault_id = v.id AND h.manages = 1
+               AND (h.person_id = v.person_id
+                    OR EXISTS (SELECT 1 FROM members x JOIN members y
+                                 ON y.household_id = x.household_id
+                               WHERE x.person_id = h.person_id AND y.person_id = v.person_id)))",
+        [],
+        |row| row.get(0),
+    )
 }
 
 // --- records ----------------------------------------------------------------

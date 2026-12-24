@@ -329,6 +329,59 @@ const MIGRATIONS: &[&str] = &[
     -- Finding what a record said over time, for the clean-up of photos.
     CREATE INDEX changes_by_record ON changes(space_id, record);
     ",
+    // 10: rosters decide who looks after a vault (docs/health-vaults.md). The
+    // vaults of the first design are dropped; nothing of it was in use.
+    "
+    DROP TABLE vault_ops;
+    DROP TABLE vault_grants;
+    DROP TABLE vault_previous;
+    DROP TABLE vaults;
+    -- Keys carry a signing half now; a person makes them again.
+    DELETE FROM key_links;
+    DELETE FROM identity_keys;
+
+    CREATE TABLE vaults (
+        id TEXT PRIMARY KEY,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        epoch INTEGER NOT NULL,
+        next_seq INTEGER NOT NULL DEFAULT 1,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX vaults_by_person ON vaults(person_id);
+
+    -- field is '' for a deletion
+    CREATE TABLE vault_ops (
+        vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        record TEXT NOT NULL,
+        field TEXT NOT NULL,
+        stamp TEXT NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (vault_id, seq),
+        UNIQUE (vault_id, stamp, record)
+    ) STRICT;
+    CREATE INDEX vault_ops_by_record ON vault_ops(vault_id, record, field);
+
+    -- The signed rosters of a vault, one per epoch, as they were sent.
+    CREATE TABLE vault_epochs (
+        vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        epoch INTEGER NOT NULL,
+        roster TEXT NOT NULL,
+        signature TEXT NOT NULL,
+        previous TEXT,
+        PRIMARY KEY (vault_id, epoch)
+    ) STRICT;
+
+    -- Who holds the key of the newest epoch, as its roster says.
+    CREATE TABLE vault_holders (
+        vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        manages INTEGER NOT NULL,
+        sealed TEXT NOT NULL,
+        PRIMARY KEY (vault_id, person_id)
+    ) STRICT;
+    ",
 ];
 
 /// The schema version this server writes and understands.
@@ -525,6 +578,41 @@ mod tests {
         assert_eq!(rows[0].1, 1_000_000 - 7 * 24 * 60 * 60);
         assert_eq!(rows[0].0.len(), 32);
         assert_ne!(rows[0].0, rows[1].0);
+    }
+
+    #[test]
+    fn vaults_and_keys_from_before_the_rosters_are_dropped() {
+        let conn = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("CREATE TABLE vault_epochs"))
+            .unwrap();
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before as i64)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO people (id, name, instance_admin, created_at) VALUES ('p', 'P', 0, 0);
+             INSERT INTO identity_keys (person_id, public_key, recovery_box, created_at)
+             VALUES ('p', 'k', 'b', 0);
+             INSERT INTO vaults (id, person_id, epoch, created_at) VALUES ('v', 'p', 1, 0);
+             INSERT INTO vault_grants (vault_id, person_id, epoch, sender_id, recipient_key, sealed, created_at)
+             VALUES ('v', 'p', 1, 'p', 'k', 's', 0);",
+        )
+        .unwrap();
+        let db = Db::prepare(conn).unwrap();
+        let conn = db.0.lock().unwrap();
+        for table in ["identity_keys", "vaults", "vault_epochs", "vault_holders"] {
+            let rows: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(rows, 0, "{table}");
+        }
+        let people: i64 = conn
+            .query_row("SELECT count(*) FROM people", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(people, 1);
     }
 
     #[test]

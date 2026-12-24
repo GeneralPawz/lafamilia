@@ -101,8 +101,8 @@ enum Set {
 
 /// `POST /v1/keys`: makes the person's keys. The same key again replaces the
 /// box only. Another key needs `replaces` to be the current key, and starts
-/// over: the person's grants and own vaults are deleted, and so is any
-/// child's vault that is left without a grant.
+/// over: the person's places among the holders are deleted, and so is every
+/// vault left without a keeper who holds its key.
 pub async fn set(
     State(state): State<AppState>,
     caller: Caller,
@@ -176,23 +176,16 @@ pub async fn set(
     }
 }
 
-/// Deletes what a lost key took with it: the person's grants, their own
-/// vaults, and any child's vault that no grant is left for.
+/// Deletes what a lost key took with it: the person's places among the
+/// holders, and every vault that is left without a keeper who holds its key.
+/// A child's vault that another guardian keeps stays.
 fn start_over(tx: &Transaction, person: &str) -> rusqlite::Result<()> {
-    let held = tx
-        .prepare("SELECT vault_id FROM vault_grants WHERE person_id = ?1")?
-        .query_map([person], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    tx.execute("DELETE FROM vault_grants WHERE person_id = ?1", [person])?;
-    tx.execute("DELETE FROM vaults WHERE person_id = ?1", [person])?;
-    for vault in held {
-        tx.execute(
-            "DELETE FROM vaults WHERE id = ?1
-             AND NOT EXISTS (SELECT 1 FROM vault_grants WHERE vault_id = vaults.id)
-             AND EXISTS (SELECT 1 FROM members WHERE person_id = vaults.person_id AND role = 'child')",
-            [vault],
-        )?;
-    }
+    tx.execute("DELETE FROM vault_holders WHERE person_id = ?1", [person])?;
+    tx.execute(
+        "DELETE FROM vaults WHERE NOT EXISTS
+             (SELECT 1 FROM vault_holders h WHERE h.vault_id = vaults.id AND h.manages = 1)",
+        [],
+    )?;
     Ok(())
 }
 
