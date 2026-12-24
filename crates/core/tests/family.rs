@@ -456,3 +456,71 @@ async fn the_live_request_opens_the_servers_stream() {
         Err(CoreError::SignInRequired)
     ));
 }
+
+const DAY: i64 = 86_400;
+
+#[tokio::test]
+async fn a_phone_whose_clock_is_a_day_ahead_loses_nothing() {
+    let (family, rosa) = Family::start().await;
+    let grace = family.with_member(&rosa, MemberRole::Adult).await;
+    // Seen from the server, both phones are a day ahead.
+    family.server.state.clock.advance(-DAY);
+    rosa.set("task-1", "title", json!("first"));
+    rosa.set("task-1", "title", json!("second"));
+    rosa.set("task-2", "title", json!("x".repeat(70_000)));
+    rosa.set("task-3", "title", json!("third"));
+    let summary = rosa.core.sync().await.unwrap();
+    // Only what the server can never take is given up.
+    assert_eq!((summary.sent, summary.rejected), (3, 1));
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 0);
+    grace.core.sync().await.unwrap();
+    assert_eq!(rosa.sees(), grace.sees());
+    assert_eq!(grace.sees()[0].1, json!({"title": "second"}));
+
+    // From here on it knows better, and its edits win over older ones.
+    grace.set("task-1", "title", json!("graces"));
+    grace.core.sync().await.unwrap();
+    rosa.core.sync().await.unwrap();
+    rosa.set("task-1", "title", json!("rosas"));
+    assert_eq!(rosa.core.sync().await.unwrap().rejected, 0);
+    grace.core.sync().await.unwrap();
+    assert_eq!(grace.sees()[0].1, json!({"title": "rosas"}));
+
+    // The clock is put right: nothing changes for the person.
+    family.server.state.clock.advance(DAY);
+    rosa.core.sync().await.unwrap();
+    rosa.set("task-1", "title", json!("later"));
+    assert_eq!(rosa.core.sync().await.unwrap().rejected, 0);
+    grace.core.sync().await.unwrap();
+    assert_eq!(grace.sees()[0].1, json!({"title": "later"}));
+}
+
+#[tokio::test]
+async fn a_clock_that_was_ahead_once_does_not_hold_later_edits_back() {
+    let (_family, rosa) = Family::start().await;
+    // What an edit leaves behind that was made while the phone's clock was a
+    // day ahead. The clock is right again now.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let ahead = lafamilia_sync::Stamp {
+        millis: now + DAY as u64 * 1000,
+        counter: 0,
+        device: 1,
+    };
+    rusqlite::Connection::open(rosa.phone.dir.path().join("app.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO kv (key, value) VALUES ('clock', ?1)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+            [ahead.to_string()],
+        )
+        .unwrap();
+    for n in 0..3 {
+        rosa.set("task-1", "title", json!(format!("title {n}")));
+        let summary = rosa.core.sync().await.unwrap();
+        assert_eq!((summary.sent, summary.rejected), (1, 0));
+    }
+    assert_eq!(rosa.sees()[0].1, json!({"title": "title 2"}));
+}

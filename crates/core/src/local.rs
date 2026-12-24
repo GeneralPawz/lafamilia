@@ -9,7 +9,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use lafamilia_sync::{Change, Clock, Op, Record, Stamp};
+use lafamilia_sync::{Change, Clock, MAX_DRIFT_MILLIS, Op, Record, Stamp};
 
 use crate::CoreError;
 
@@ -181,6 +181,12 @@ impl Local {
 const KEY_VAULTS: &str = crate::health::KEY_VAULTS;
 const KEY_DEVICE: &str = "device";
 const KEY_CLOCK: &str = "clock";
+/// How far the server's clock is ahead of this phone's, in milliseconds, as
+/// of the last exchange. Absent: they agree well enough.
+const KEY_SKEW: &str = "clock_skew";
+/// Clocks that differ by less than this agree. Below it the time a message
+/// takes would count as a difference.
+const SKEW_MILLIS: i64 = 60_000;
 
 fn kv_get(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
     conn.query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
@@ -195,6 +201,12 @@ fn kv_set(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<()> {
         [key, value],
     )?;
     Ok(())
+}
+
+/// The time by the server's clock, from the phone's.
+fn corrected(conn: &Connection, wall_millis: u64) -> rusqlite::Result<u64> {
+    let skew = kv_get(conn, KEY_SKEW)?.and_then(|text| text.parse::<i64>().ok());
+    Ok(wall_millis.saturating_add_signed(skew.unwrap_or(0)))
 }
 
 /// This phone's clock, continued from where it was left.
@@ -256,7 +268,7 @@ fn edit_in(
     now_millis: u64,
 ) -> rusqlite::Result<()> {
     let mut clock = clock(conn)?;
-    let stamp = clock.tick(now_millis);
+    let stamp = clock.tick(corrected(conn, now_millis)?);
     kv_set(conn, KEY_CLOCK, &stamp.to_string())?;
     queue(conn, space, record, stamp, change)
 }
@@ -326,6 +338,7 @@ fn take_in(
     now_millis: u64,
 ) -> rusqlite::Result<u32> {
     let mut clock = clock(conn)?;
+    let now_millis = corrected(conn, now_millis)?;
     let mut changed = 0;
     for op in changes {
         // What others did is in this phone's past from now on.
@@ -430,11 +443,17 @@ impl Local {
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             let mut clock = clock(&tx)?;
-            let stamp = clock.tick(now_millis);
+            let stamp = clock.tick(corrected(&tx, now_millis)?);
+            kv_set(&tx, KEY_CLOCK, &stamp.to_string())?;
             let outer = outer_record(&tx, space, record)?;
+            // Edits of this record that a wrong clock stamped still wait
+            // (see `mend_clock`): this one comes after them all the same.
+            let stamp = match outer.latest() {
+                Some(latest) if latest >= stamp => Clock::resume(clock.device(), latest).tick(0),
+                _ => stamp,
+            };
             match make(stamp, &outer) {
                 Ok(change) => {
-                    kv_set(&tx, KEY_CLOCK, &stamp.to_string())?;
                     queue(&tx, space, record, stamp, change)?;
                     tx.commit()
                 }
@@ -540,6 +559,98 @@ impl Local {
                     .collect(),
                 last,
             ))
+        })
+    }
+
+    /// Takes note of the server's time, `now_ms`, at the phone's own.
+    pub fn learn_time(&self, now_ms: u64, wall_millis: u64) -> Result<(), CoreError> {
+        if now_ms == 0 {
+            return Ok(());
+        }
+        let skew = i64::try_from(i128::from(now_ms) - i128::from(wall_millis)).unwrap_or(0);
+        let skew = if skew.abs() < SKEW_MILLIS { 0 } else { skew };
+        self.with(|conn| {
+            let known = kv_get(conn, KEY_SKEW)?
+                .and_then(|text| text.parse::<i64>().ok())
+                .unwrap_or(0);
+            if (known - skew).abs() < SKEW_MILLIS && (known == 0) == (skew == 0) {
+                Ok(())
+            } else {
+                kv_set(conn, KEY_SKEW, &skew.to_string())
+            }
+        })
+    }
+
+    /// The latest stamp the server takes at this moment.
+    pub fn latest_millis(&self, wall_millis: u64) -> Result<u64, CoreError> {
+        self.with(|conn| Ok(corrected(conn, wall_millis)?.saturating_add(MAX_DRIFT_MILLIS)))
+    }
+
+    /// Puts right what was stamped while the phone's clock ran ahead: edits
+    /// that wait get stamps of now, in the order they were made, and the
+    /// clock goes on from there. Without this the server would refuse them,
+    /// and every edit after them until real time had caught up.
+    ///
+    /// Vaults are left alone: their stamps are sealed in with what they
+    /// belong to. Those edits wait.
+    pub fn mend_clock(&self, wall_millis: u64) -> Result<(), CoreError> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let now = corrected(&tx, wall_millis)?;
+            let limit = now.saturating_add(MAX_DRIFT_MILLIS);
+            let device = clock(&tx)?.device();
+            let ahead = kv_get(&tx, KEY_CLOCK)?
+                .and_then(|text| text.parse::<Stamp>().ok())
+                .is_some_and(|last| last.millis > limit);
+            if !ahead {
+                return Ok(());
+            }
+            // What came from others counts as seen still.
+            let seen = tx
+                .prepare("SELECT body FROM records")?
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+                .iter()
+                .filter_map(|body| serde_json::from_str::<Record>(body).ok()?.latest())
+                .filter(|stamp| stamp.millis <= limit)
+                .max();
+            let mut clock = seen.map_or_else(|| Clock::new(device), |s| Clock::resume(device, s));
+            let waiting = tx
+                .prepare("SELECT n, space, body FROM outbox ORDER BY n")?
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (n, space, body) in waiting {
+                let Ok(mut op) = serde_json::from_str::<Op>(&body) else {
+                    continue;
+                };
+                if op.stamp.millis <= limit || self.is_vault(&space) {
+                    continue;
+                }
+                let old = std::mem::replace(&mut op.stamp, clock.tick(now));
+                let mut record = outer_record(&tx, &space, &op.record)?;
+                record.restamp(old, op.stamp);
+                let text = |e: serde_json::Error| rusqlite::Error::ToSqlConversionFailure(e.into());
+                tx.execute(
+                    "UPDATE records SET body = ?3 WHERE space = ?1 AND id = ?2",
+                    [
+                        &space,
+                        &op.record,
+                        &serde_json::to_string(&record).map_err(text)?,
+                    ],
+                )?;
+                tx.execute(
+                    "UPDATE outbox SET body = ?2 WHERE n = ?1",
+                    rusqlite::params![n, serde_json::to_string(&op).map_err(text)?],
+                )?;
+            }
+            kv_set(&tx, KEY_CLOCK, &clock.tick(now).to_string())?;
+            tx.commit()
         })
     }
 

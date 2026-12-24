@@ -118,6 +118,20 @@ impl Record {
         self.live().next().is_none()
     }
 
+    /// Gives the edit made at `old` another stamp, as if it had been made
+    /// then: for a device whose clock was wrong. An edit is stamped once and
+    /// only once, so nothing else changes.
+    pub fn restamp(&mut self, old: Stamp, new: Stamp) {
+        for field in self.fields.values_mut() {
+            if field.stamp == old {
+                field.stamp = new;
+            }
+        }
+        if self.deleted == Some(old) {
+            self.deleted = Some(new);
+        }
+    }
+
     /// The latest stamp the record has seen.
     pub fn latest(&self) -> Option<Stamp> {
         self.fields

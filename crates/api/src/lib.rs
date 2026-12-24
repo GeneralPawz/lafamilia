@@ -363,6 +363,11 @@ pub struct SyncResponse {
     pub cursor: u64,
     /// There is more; ask again with the new cursor.
     pub more: bool,
+    /// The server's time, in milliseconds since 1970. A device whose clock
+    /// is wrong stamps its edits by this one. 0: an older server, which
+    /// does not say.
+    #[serde(default)]
+    pub now_ms: u64,
 }
 
 #[cfg(test)]

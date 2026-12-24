@@ -109,6 +109,10 @@ impl Clock {
         }
     }
 
+    pub fn device(&self) -> u64 {
+        self.last.device
+    }
+
     /// The stamp for an edit made now.
     pub fn tick(&mut self, now_millis: u64) -> Stamp {
         if now_millis > self.last.millis {

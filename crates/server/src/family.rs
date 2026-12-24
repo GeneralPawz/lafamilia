@@ -487,6 +487,7 @@ pub async fn sync(
         changes: Vec::new(),
         cursor: request.cursor,
         more,
+        now_ms: now_millis,
     };
     for (seq, body) in outcome.into_iter().take(MAX_OPS) {
         response

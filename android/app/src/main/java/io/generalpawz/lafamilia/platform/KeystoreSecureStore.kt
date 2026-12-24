@@ -30,19 +30,20 @@ class KeystoreSecureStore(context: Context) : SecureStore {
     override fun get(key: String): String? = guarded {
         val stored = prefs.getString(key, null) ?: return@guarded null
         val bytes = Base64.decode(stored, Base64.NO_WRAP)
-        if (bytes.size <= IV_BYTES) return@guarded forget(key)
+        if (bytes.size <= IV_BYTES) return@guarded null
         try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             cipher.init(Cipher.DECRYPT_MODE, masterKey(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
             cipher.updateAAD(key.toByteArray())
             String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES), Charsets.UTF_8)
         } catch (e: AEADBadTagException) {
-            // Written under a key this phone no longer has. It is as good as
-            // absent, and the person signs in again.
-            forget(key)
+            // Written under a key this phone does not have, or the keystore
+            // had a bad moment. It counts as absent but stays where it is:
+            // among these values is the only key to somebody's records.
+            null
         } catch (e: KeyPermanentlyInvalidatedException) {
             keyStore().deleteEntry(ALIAS)
-            forget(key)
+            null
         }
     }
 
@@ -63,11 +64,6 @@ class KeystoreSecureStore(context: Context) : SecureStore {
         if (prefs.contains(key) && !prefs.edit().remove(key).commit()) {
             throw StoreException.Failed("the value could not be removed")
         }
-    }
-
-    private fun forget(key: String): String? {
-        prefs.edit().remove(key).commit()
-        return null
     }
 
     private fun masterKey(): SecretKey {

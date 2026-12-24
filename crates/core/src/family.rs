@@ -184,14 +184,22 @@ pub struct SyncSummary {
 }
 
 /// Answers that say "not this, and asking again will not change it".
-fn refuses_for_good(status: u16) -> bool {
-    matches!(status, 400 | 403 | 413 | 422)
+fn refuses_for_good(status: u16, code: &str) -> bool {
+    matches!(status, 400 | 403 | 413 | 422) && code != CLOCK_AHEAD
 }
+
+/// The server's word for an edit from the future. The edit is good, its
+/// stamp is not.
+const CLOCK_AHEAD: &str = "clock_ahead";
 
 pub(crate) fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
+}
+
+fn is_ahead(error: &CoreError) -> bool {
+    matches!(error, CoreError::Server { code, .. } if code == CLOCK_AHEAD)
 }
 
 /// The invitation in a scanned or typed address, if it carries one.
@@ -584,8 +592,14 @@ impl Core {
         summary: &mut SyncSummary,
         batch: Batch,
     ) -> Result<(), CoreError> {
+        self.local.mend_clock(now_millis())?;
+        // Whether the server has been asked for its time already.
+        let mut asked = false;
         loop {
             let (mut rows, mut last) = self.local.outbox(space, batch.ops)?;
+            // An edit from the future waits, and what was made after it too.
+            let latest = self.local.latest_millis(now_millis())?;
+            let early = rows.iter().position(|(_, op)| op.stamp.millis > latest);
             // More waits than goes now: cut by count, or by size.
             let mut more_waits = rows.len() >= batch.ops;
             if batch.bytes < usize::MAX {
@@ -600,6 +614,11 @@ impl Core {
                     more_waits = true;
                 }
             }
+            if let Some(early) = early.filter(|early| *early <= rows.len()) {
+                rows.truncate(early);
+                last = rows.last().map_or(0, |(n, _)| *n);
+                more_waits = false;
+            }
             let sent = rows.len() as u32;
             let request = SyncRequest {
                 space: space.to_owned(),
@@ -611,6 +630,7 @@ impl Core {
                 .await
             {
                 Ok(answer) => {
+                    self.local.learn_time(answer.now_ms, now_millis())?;
                     // The answer repeats this phone's own operations; merging
                     // them again changes nothing, so only what others did is
                     // counted.
@@ -629,14 +649,39 @@ impl Core {
                 // The server refuses the whole request when one operation,
                 // or the person's role, is not acceptable. Found out which,
                 // or the outbox would be stuck behind it for good.
-                Err(CoreError::Server { status, .. })
-                    if refuses_for_good(status) && !rows.is_empty() =>
+                Err(CoreError::Server { status, code, .. })
+                    if refuses_for_good(status, &code) && !rows.is_empty() =>
                 {
-                    self.sort_out(space, rows, summary).await?;
+                    match self.sort_out(space, rows, summary).await {
+                        Err(error) if is_ahead(&error) && !asked => {
+                            asked = true;
+                            self.ask_time(space).await?;
+                        }
+                        other => other?,
+                    }
+                }
+                Err(error) if is_ahead(&error) && !asked => {
+                    asked = true;
+                    self.ask_time(space).await?;
                 }
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    /// Asks the server what time it is, by an exchange that sends nothing,
+    /// and puts right what this phone has stamped by a wrong clock.
+    async fn ask_time(&self, space: &str) -> Result<(), CoreError> {
+        let request = SyncRequest {
+            space: space.to_owned(),
+            cursor: self.local.cursor(space)?,
+            ops: Vec::new(),
+        };
+        let answer: SyncResponse = self
+            .call("POST", family_paths::SYNC, Some(&request))
+            .await?;
+        self.local.learn_time(answer.now_ms, now_millis())?;
+        self.local.mend_clock(now_millis())
     }
 
     /// Sends a refused batch in halves until each operation is known to be
@@ -680,7 +725,7 @@ impl Core {
                     )?;
                     summary.sent += chunk.len() as u32;
                 }
-                Err(CoreError::Server { status, .. }) if refuses_for_good(status) => {
+                Err(CoreError::Server { status, code, .. }) if refuses_for_good(status, &code) => {
                     if let [(n, _)] = chunk.as_slice() {
                         refused.push(*n);
                     } else {
