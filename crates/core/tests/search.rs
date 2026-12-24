@@ -168,3 +168,17 @@ fn boxes_that_are_in_each_other_do_not_hang_the_search() {
     ]);
     assert_eq!(home.ids("kiste").len(), 2);
 }
+
+#[test]
+fn the_first_steps_are_ticked_off_by_doing_them_and_can_be_hidden() {
+    let home = Home::new(vec![("bins", json!({"kind": "task", "name": "Müll"}))]);
+    let steps = home.core.first_steps("home".to_owned()).unwrap();
+    let done: Vec<&str> = steps
+        .iter()
+        .filter(|step| step.done)
+        .map(|step| step.id.as_str())
+        .collect();
+    assert_eq!((steps.len(), done), (6, vec!["task"]));
+    home.core.hide_first_steps().unwrap();
+    assert!(home.core.first_steps("home".to_owned()).unwrap().is_empty());
+}

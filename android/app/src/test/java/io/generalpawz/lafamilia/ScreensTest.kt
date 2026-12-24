@@ -122,7 +122,7 @@ class ScreensTest {
 
     @Test fun today() = shot("today") { see("Bad putzen") }
     @Test fun todayNight() = shot("today-night", night = true) { see("Bad putzen") }
-    @Test fun todayEmpty() = shot("today-empty", Stage.EmptyHome) { see("Ada") }
+    @Test fun todayEmpty() = shot("today-empty", Stage.EmptyHome) { see("Erste Schritte") }
     @Config(qualifiers = "de-w1280dp-h800dp-land-notnight-240dpi")
     @Test fun todayTablet() = shot("today-tablet") { see("Bad putzen") }
     @Config(qualifiers = "de-w1280dp-h800dp-land-notnight-240dpi")

@@ -30,6 +30,7 @@ mod platform;
 mod quick;
 mod repeat;
 mod search;
+mod start;
 mod stock;
 mod tasks;
 mod upkeep;
@@ -95,6 +96,7 @@ pub use crate::quick::{
 };
 pub use crate::repeat::RepeatRule;
 pub use crate::search::{Hit, HitKind};
+pub use crate::start::FirstStep;
 pub use crate::stock::{
     ExpiryState, FoundThings, ItemDraft, ItemInfo, PlaceInfo, PlaceKind, PlaceStep, PlaceView,
     Scanned, place_label,

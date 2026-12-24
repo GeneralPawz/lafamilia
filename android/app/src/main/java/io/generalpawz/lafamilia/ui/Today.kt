@@ -17,12 +17,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ProductionQuantityLimits
+import androidx.compose.material.icons.filled.Restaurant
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,6 +52,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.AgendaKind
+import io.generalpawz.lafamilia.core.FirstStep
 import io.generalpawz.lafamilia.core.MaintenanceState
 import io.generalpawz.lafamilia.core.MealInfo
 import io.generalpawz.lafamilia.core.TaskState
@@ -138,6 +147,8 @@ fun Today(scope: Scope) {
     val doneCount = day?.done?.size ?: 0
     val glance = stringResource(R.string.shell_glance)
     val board = stringResource(R.string.shell_board)
+    val steps = scope.loaded { core, space -> core.firstSteps(space) }.orEmpty().takeIf { scope.canEdit }.orEmpty()
+    val stepsTitle = stringResource(R.string.shell_steps)
 
     Page(
         title = stringResource(greeting, first),
@@ -247,7 +258,13 @@ fun Today(scope: Scope) {
             }
             tasks(scope, tasks) { openTask = it.id }
         }
-        if (day != null && events != null && hints.isEmpty() && state.notes.isEmpty() && tasks.isEmpty() && todays.isEmpty() && tomorrows.isEmpty() && day.routines.isEmpty()) {
+        if (steps.isNotEmpty()) {
+            section(stepsTitle) {
+                QuietButton(stringResource(R.string.shell_steps_hide), { scope.model.change { core, _ -> core.hideFirstSteps() } }, mood = Mood.Quiet)
+            }
+            group(steps, key = { "step${it.id}" }) { step, shape -> StepRow(scope, step, shape) }
+        }
+        if (steps.isEmpty() && day != null && events != null && hints.isEmpty() && state.notes.isEmpty() && tasks.isEmpty() && todays.isEmpty() && tomorrows.isEmpty() && day.routines.isEmpty()) {
             item(key = "quiet") {
                 Empty(Icons.Outlined.WbSunny, stringResource(R.string.shell_all_quiet), stringResource(R.string.shell_all_quiet_text))
             }
@@ -256,6 +273,34 @@ fun Today(scope: Scope) {
     OpenedSheet(scope, opened) { opened = null }
     openMeal?.let { LaFamiliaTheme("kitchen") { MealSheet(scope, it, it.day, it.recipe, it.title, it.servings, above = null, onDismiss = { openMeal = null }) } }
     openTask?.let { TaskSheet(scope, it, onDismiss = { openTask = null }) }
+}
+
+/** One of the first steps in a new household; a tap leads to it. */
+@Composable
+private fun StepRow(scope: Scope, step: FirstStep, shape: androidx.compose.ui.graphics.Shape) {
+    val nav = scope.nav
+    val (icon, module, text) = when (step.id) {
+        "invite" -> Triple(Icons.Filled.GroupAdd, "family", R.string.shell_step_invite)
+        "task" -> Triple(Icons.Filled.TaskAlt, "tasks", R.string.shell_step_task)
+        "shopping" -> Triple(Icons.Filled.ShoppingCart, "lists", R.string.shell_step_shopping)
+        "event" -> Triple(Icons.Filled.Event, "calendar", R.string.shell_step_event)
+        "home" -> Triple(Icons.Filled.MeetingRoom, "home", R.string.shell_step_home)
+        else -> Triple(Icons.Filled.Restaurant, "kitchen", R.string.shell_step_recipe)
+    }
+    ListRow(
+        stringResource(text), shape = shape, quiet = step.done,
+        leading = { Badge(icon, module = module) },
+        trailing = if (step.done) ({ Icon(Icons.Filled.CheckCircle, contentDescription = stringResource(R.string.shell_step_done), tint = Look.states.good.text) }) else null,
+        onClick = {
+            when (step.id) {
+                "invite" -> nav.open("family_members")
+                "task", "event" -> nav.adding = step.id
+                "shopping" -> nav.open("lists_shopping")
+                "home" -> nav.open("home_plan")
+                else -> nav.open("kitchen_import")
+            }
+        }.takeIf { !step.done },
+    )
 }
 
 /** Reaches over the page's margin on both sides. */
