@@ -186,6 +186,7 @@ class ScreensTest {
     @Test fun import() = shot("kitchen-import", route = "kitchen_import") { see("Adresse") }
 
     @Test fun memberSheet() = shot("family-member", route = "family_members") { tap("Alan Turing"); see("Entfernen".lowercase()) }
+    @Test fun childAdd() = shot("family-child", route = "family_members") { tap("Kind ohne"); see("anmelden kann") }
     @Test fun contacts() = shot("family-contacts", route = "family_contacts") { see("Curie") }
     @Test fun contact() = shot("family-contact", route = "family_contacts") { tap("Dr. Marie"); see("Lindenstr") }
     @Test fun documents() = shot("family-documents", route = "family_documents") { see("Reisepass") }

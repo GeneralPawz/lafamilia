@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ChildCare
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.PersonAdd
@@ -215,6 +216,7 @@ fun Members(scope: Scope) {
     var inviting by rememberSaveable { mutableStateOf(false) }
     var renaming by rememberSaveable { mutableStateOf(false) }
     var leaving by rememberSaveable { mutableStateOf(false) }
+    var addingChild by rememberSaveable { mutableStateOf(false) }
     var open by remember { mutableStateOf<MemberInfo?>(null) }
     var invitations by remember { mutableStateOf<List<OpenInvitation>>(emptyList()) }
     LaunchedEffect(scope.state.revision, scope.state.invitation) {
@@ -230,7 +232,7 @@ fun Members(scope: Scope) {
             val you = member.personId == scope.account.personId
             ListRow(
                 member.name,
-                supporting = roleName(member.role),
+                supporting = if (member.managed) stringResource(R.string.shell_child_managed) else roleName(member.role),
                 shape = shape,
                 leading = { Avatar(member.name, member.personId) },
                 trailing = { if (you) Pill(stringResource(R.string.shell_you), Mood.Accent) },
@@ -261,6 +263,12 @@ fun Members(scope: Scope) {
                     icon = Icons.Filled.PersonAdd, wide = true, modifier = Modifier.padding(top = Space.l),
                 )
             }
+            item(key = "child") {
+                SideButton(
+                    stringResource(R.string.shell_child_add), { addingChild = true },
+                    icon = Icons.Filled.ChildCare, wide = true, modifier = Modifier.padding(top = Space.s),
+                )
+            }
         }
         item(key = "leave") {
             Box(Modifier.fillMaxWidth().padding(top = Space.xl), contentAlignment = Alignment.Center) {
@@ -279,6 +287,22 @@ fun Members(scope: Scope) {
                 scope.model.invite(role)
             },
         ) { RolePicker(role) { role = it } }
+    }
+    if (addingChild) {
+        var name by rememberSaveable { mutableStateOf("") }
+        Sheet(
+            stringResource(R.string.shell_child_add),
+            onDismiss = { addingChild = false },
+            save = stringResource(R.string.shell_child_add_do),
+            canSave = name.isNotBlank(),
+            onSave = {
+                addingChild = false
+                scope.model.administer { core, here -> core.addManagedMember(here.id, name.trim()) }
+            },
+        ) {
+            Field(name, { name = it }, stringResource(R.string.shell_child_name), first = true)
+            Text(stringResource(R.string.shell_child_text), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
+        }
     }
     if (renaming) {
         var name by rememberSaveable { mutableStateOf(household.name) }
@@ -331,14 +355,18 @@ private fun MemberSheet(scope: Scope, member: MemberInfo, onDismiss: () -> Unit)
     Sheet(
         member.name,
         onDismiss,
-        save = stringResource(R.string.shell_save),
+        save = stringResource(R.string.shell_save).takeIf { !member.managed },
         canSave = role != member.role,
         onSave = {
             onDismiss()
             scope.model.administer { core, here -> core.setRole(here.id, member.personId, role) }
         },
     ) {
-        RolePicker(role) { role = it }
+        if (member.managed) {
+            Text(stringResource(R.string.shell_child_text), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
+        } else {
+            RolePicker(role) { role = it }
+        }
         SideButton(stringResource(R.string.shell_remove), { removing = true }, wide = true, icon = Icons.Filled.PersonRemove)
     }
 }

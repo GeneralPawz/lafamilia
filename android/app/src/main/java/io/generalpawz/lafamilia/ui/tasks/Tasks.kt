@@ -54,6 +54,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
+import io.generalpawz.lafamilia.core.MemberRole
 import io.generalpawz.lafamilia.core.QuickEntry
 import io.generalpawz.lafamilia.core.QuickPerson
 import io.generalpawz.lafamilia.core.RepeatRule
@@ -114,6 +115,12 @@ fun dueText(task: TaskInfo): String? {
     }
 }
 
+/** Who has done a task when somebody ticks it off here: a child without a phone when it is theirs, else the person who holds this one. */
+private fun Scope.doer(task: TaskInfo): String {
+    val whose = task.turn ?: task.who.singleOrNull()
+    return if (member(whose)?.managed == true) whose!! else account.personId
+}
+
 /**
  * A task in a list. The ring does it, or takes back what was done today;
  * the row opens it.
@@ -142,7 +149,7 @@ fun TaskRow(scope: Scope, task: TaskInfo, shape: Shape, showDue: Boolean = true,
                     if (done != null) {
                         scope.model.change { core, space -> core.reopenTask(space, done.id) }
                     } else {
-                        scope.model.change(doneText) { core, space -> core.completeTask(space, task.id, scope.account.personId, today()) }
+                        scope.model.change(doneText) { core, space -> core.completeTask(space, task.id, scope.doer(task), today()) }
                     }
                 }.takeIf { canDo },
                 module = "tasks",
@@ -285,6 +292,7 @@ fun TaskSheet(scope: Scope, id: String, onDismiss: () -> Unit) {
     val task = scope.loaded(id) { core, space -> core.task(space, id, today()) } ?: return
     var editing by remember { mutableStateOf(false) }
     var pausing by remember { mutableStateOf(false) }
+    var by by remember(task.id) { mutableStateOf(scope.doer(task)) }
     if (editing) {
         TaskEditor(scope, task, above = null, onDismiss = onDismiss)
         return
@@ -296,7 +304,7 @@ fun TaskSheet(scope: Scope, id: String, onDismiss: () -> Unit) {
     val proof = rememberPhotoSource { bytes ->
         val photo = scope.model.read { core, space -> core.addPhoto(space, bytes) } ?: return@rememberPhotoSource
         onDismiss()
-        scope.model.change(doneText) { core, space -> core.completeTaskWith(space, task.id, scope.account.personId, today(), photo) }
+        scope.model.change(doneText) { core, space -> core.completeTaskWith(space, task.id, by, today(), photo) }
     }
     Sheet(
         task.name,
@@ -304,7 +312,7 @@ fun TaskSheet(scope: Scope, id: String, onDismiss: () -> Unit) {
         save = stringResource(R.string.tasks_do).takeIf { canDo },
         onSave = {
             onDismiss()
-            scope.model.change(doneText) { core, space -> core.completeTask(space, task.id, scope.account.personId, today()) }
+            scope.model.change(doneText) { core, space -> core.completeTask(space, task.id, by, today()) }
         },
         tool = if (scope.canEdit) ({ RoundButton(Icons.Filled.Edit, stringResource(R.string.shell_edit), { editing = true }) }) else null,
     ) {
@@ -342,6 +350,12 @@ fun TaskSheet(scope: Scope, id: String, onDismiss: () -> Unit) {
                 style = MaterialTheme.typography.bodyMedium,
                 color = Look.tones.inkSoft,
             )
+        }
+        val doers = scope.household.members.filter { it.role != MemberRole.GUEST }
+        if (canDo && doers.size > 1) {
+            Choices(stringResource(R.string.tasks_done_by), line = true) {
+                for (each in doers) Choice(if (each.personId == scope.account.personId) stringResource(R.string.tasks_done_by_me) else each.name.substringBefore(' '), by == each.personId, { by = each.personId })
+            }
         }
         if (scope.canEdit) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
