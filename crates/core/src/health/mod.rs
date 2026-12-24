@@ -681,12 +681,19 @@ impl Session {
         // this person signed comes first, so that a made-up vault listed
         // earlier cannot be it; then the order they were accepted in. The
         // area of one that does not open now is the one it had.
+        // For their own vaults one the server still lists beats one it lost:
+        // another phone made it anew, and this one has to write into it.
         let mut order: Vec<usize> = (0..stored.kept.len()).collect();
         order.sort_by_key(|at| {
-            !self
+            let kept = &stored.kept[*at];
+            let own = self
                 .loaded
-                .get(&stored.kept[*at].vault.id)
-                .is_some_and(|loaded| loaded.own)
+                .get(&kept.vault.id)
+                .is_some_and(|loaded| loaded.own);
+            (
+                !own,
+                kept.vault.person_id == me && kept.problem == Some(HealthProblem::Missing),
+            )
         });
         let mut first = HashSet::new();
         for at in order {
@@ -783,6 +790,14 @@ impl Session {
             Some(Loaded {
                 duplicate: true, ..
             }) => Err(HealthProblem::Untrusted),
+            _ => self.opened_raw(vault),
+        }
+    }
+
+    /// What the vault gave this phone, also when it is a second vault of its
+    /// area that is not used: for copying what it holds into the first.
+    pub(crate) fn opened_raw(&self, vault: &str) -> Result<&Opened, HealthProblem> {
+        match self.loaded.get(vault) {
             Some(Loaded { open: Ok(open), .. }) => Ok(open),
             Some(Loaded { open: Err(p), .. }) => Err(*p),
             None => Err(HealthProblem::NotAllowed),

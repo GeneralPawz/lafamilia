@@ -1032,6 +1032,45 @@ impl Local {
         })
     }
 
+    /// Every record of a space as held, also those that were deleted.
+    pub fn all_records(&self, space: &str) -> Result<Vec<(String, Record)>, CoreError> {
+        self.with(|conn| {
+            let rows = conn
+                .prepare("SELECT id, body FROM records WHERE space = ?1 ORDER BY id")?
+                .query_map([space], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(rows
+                .into_iter()
+                .filter_map(|(id, body)| Some((id, serde_json::from_str::<Record>(&body).ok()?)))
+                .collect())
+        })
+    }
+
+    /// Takes in an operation of a vault with the stamp it already has, and
+    /// puts it in the outbox: for what is copied from another vault, which
+    /// keeps the stamps inside and out. Not journalled, as with
+    /// [`Local::edit_with`].
+    pub fn queue_vault_op(
+        &self,
+        space: &str,
+        record: &str,
+        stamp: Stamp,
+        change: Change,
+    ) -> Result<(), CoreError> {
+        if !self.is_vault(space) {
+            return Err(CoreError::Invalid {
+                reason: "this space is not a vault".to_owned(),
+            });
+        }
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            queue(&tx, space, record, stamp, change)?;
+            tx.commit()
+        })
+    }
+
     /// Forgets one space: its records, what waits in the outbox for it and
     /// how far it was read. Edits that were not sent are dropped and cannot
     /// be taken back. For a space the person no longer belongs to.

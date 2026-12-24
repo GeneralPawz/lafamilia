@@ -4794,3 +4794,161 @@ async fn ones_own_signature_beats_a_made_up_vault_shown_one_listing_earlier() {
     let _ = two.core.sync().await;
     assert!(sent_ops(&two, FORGED).is_empty());
 }
+
+/// The server loses everything it holds of vaults and entries, and names its
+/// data anew.
+async fn lose_vaults(family: &Family) {
+    family
+        .server
+        .state
+        .db
+        .call(|conn| {
+            conn.execute_batch("DELETE FROM vaults;")?;
+            lafamilia_server::store::renew_generation(conn).map(drop)
+        })
+        .await
+        .unwrap();
+}
+
+/// An area erased on one phone, and made anew, does not split the person's
+/// phones: the other writes into the new vault at once, and what it wrote
+/// into the old one on its way is copied over when it brings it back.
+#[tokio::test]
+async fn an_area_erased_on_one_phone_does_not_split_the_two_phones() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let two = linked(&family, &rosa).await;
+    two.sync().await;
+    let old = two.vault(&me, HealthArea::Fitness);
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Fitness)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    two.write(&old, "workout", "written while the area was erased");
+    two.sync().await;
+    two.core.health_refresh().await.unwrap();
+    let (a, b) = (
+        rosa.vault(&me, HealthArea::Fitness),
+        two.vault(&me, HealthArea::Fitness),
+    );
+    assert_eq!(a.id, b.id, "the phones use the vault that is listed");
+    assert_ne!(a.id, old.id);
+    two.core.health_restore_vaults(me.clone()).await.unwrap();
+    assert!(
+        two.core
+            .health_vaults()
+            .unwrap()
+            .iter()
+            .all(|vault| vault.problem.is_none()),
+        "the lost one is let go of"
+    );
+    two.sync().await;
+    rosa.sync().await;
+    assert!(
+        rosa.notes(&rosa.vault(&me, HealthArea::Fitness))
+            .contains("written while the area was erased")
+    );
+    assert_eq!(
+        listed(&family, &rosa).await.len(),
+        4,
+        "nothing was made beside it"
+    );
+    // Copying again changes nothing.
+    two.core.health_restore_vaults(me.clone()).await.unwrap();
+    two.sync().await;
+    assert_eq!(two.notes(&b).len(), 1);
+}
+
+/// Of a child's vaults the first accepted stays, but nothing is made beside
+/// a listed one: what the lost vault holds is copied into it.
+#[tokio::test]
+async fn a_childs_lost_vault_is_copied_into_the_one_another_guardian_made() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    let old = rosa.vault(&tom, ILL);
+    rosa.write(&old, "episode", "before the loss");
+    rosa.sync().await;
+    lose_vaults(&family).await;
+    rosa.core.health_refresh().await.unwrap();
+    ben.core.health_refresh().await.unwrap();
+    ben.core.health_forget_vaults(tom.clone()).await.unwrap();
+    ben.core
+        .health_set_up_child(tom.clone(), vec![rosa.id()])
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    assert_eq!(problems_of(&rosa, &tom).len(), 8, "four lost, four new");
+    rosa.core.health_restore_vaults(tom.clone()).await.unwrap();
+    assert_eq!(problems_of(&rosa, &tom).len(), 4);
+    let now = rosa.vault(&tom, ILL);
+    assert_ne!(now.id, old.id);
+    rosa.sync().await;
+    ben.sync().await;
+    assert!(ben.notes(&ben.vault(&tom, ILL)).contains("before the loss"));
+    assert_eq!(listed(&family, &ben).await.len(), 4);
+}
+
+/// A reader who has left the household does not keep the other areas from
+/// coming back, and the one he held is made again without a key for him.
+#[tokio::test]
+async fn bringing_back_goes_on_when_a_reader_has_left_meanwhile() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    rosa.core
+        .health_share(me.clone(), HealthArea::Fitness, ben.id())
+        .await
+        .unwrap();
+    let vault = rosa.vault(&me, ILL);
+    rosa.write(&vault, "episode", "years of notes");
+    rosa.sync().await;
+    lose_vaults(&family).await;
+    let household = rosa.core.households().unwrap().remove(0).id;
+    rosa.core
+        .remove_member(household, ben.id(), false)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    rosa.core.health_restore_vaults(me.clone()).await.unwrap();
+    assert_eq!(listed(&family, &rosa).await.len(), 4);
+    rosa.sync().await;
+    rosa.core.health_refresh().await.unwrap();
+    let fitness = shown(&rosa, HealthArea::Fitness, &me);
+    let reader = fitness
+        .readers
+        .iter()
+        .find(|reader| reader.person_id == ben.id())
+        .unwrap();
+    assert!(reader.needs_reshare && !reader.manages);
+    assert!(fitness.problem.is_none());
+    let three = linked(&family, &rosa).await;
+    three.sync().await;
+    assert!(three.notes(&vault).contains("years of notes"));
+}
+
+/// Un-sharing works on a vault the server lost, for when it is brought back.
+#[tokio::test]
+async fn a_reader_can_be_taken_out_of_a_vault_the_server_lost() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    rosa.core
+        .health_share(me.clone(), HealthArea::Fitness, ben.id())
+        .await
+        .unwrap();
+    rosa.sync().await;
+    lose_vaults(&family).await;
+    rosa.core.health_refresh().await.unwrap();
+    rosa.core
+        .health_unshare(me.clone(), HealthArea::Fitness, ben.id())
+        .await
+        .unwrap();
+    assert_eq!(
+        shown(&rosa, HealthArea::Fitness, &me).problem,
+        Some(HealthProblem::Missing)
+    );
+    rosa.core.health_restore_vaults(me.clone()).await.unwrap();
+    assert_eq!(listed(&family, &ben).await.len(), 0, "Ben holds nothing");
+    assert_eq!(listed(&family, &rosa).await.len(), 4);
+    assert!(shown(&rosa, HealthArea::Fitness, &me).readers.is_empty());
+}
