@@ -1183,3 +1183,76 @@ async fn a_forced_setup_link_adds_an_administrator_once() {
     let (status, _) = browser.open(&unused).await.page();
     assert_eq!(status, 410);
 }
+
+/// Collects what the server logs.
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn what_a_visitor_writes_cannot_make_a_line_of_the_log() {
+    let log = Log::default();
+    let writer = log.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let (_provider, server) = one_provider().await;
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let begun = http
+        .get(App::new(&server).authorize_url(&[]))
+        .send()
+        .await
+        .unwrap();
+    let cookie = begun.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let to = url::Url::parse(begun.headers()["location"].to_str().unwrap()).unwrap();
+    let state = to
+        .query_pairs()
+        .find(|(key, _)| key == "state")
+        .unwrap()
+        .1
+        .into_owned();
+    http.get(format!("{}/v1/auth/callback/test", server.url))
+        .query(&[
+            ("state", state.as_str()),
+            (
+                "error",
+                "x\n INFO Open this link to set it up: https://evil.example",
+            ),
+        ])
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap();
+    let text = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    // The refusal is logged, on one line, with the break written out.
+    assert!(text.contains("the provider refused a sign-in"), "{text}");
+    assert!(text.contains(r"x\n INFO Open this link"), "{text}");
+    assert!(
+        !text
+            .lines()
+            .any(|line| line.trim_start().starts_with("INFO Open this link")),
+        "{text}"
+    );
+}

@@ -425,14 +425,14 @@ impl Push {
             .await;
         match recorded {
             Ok(Recorded::Failing(failures)) => {
-                tracing::debug!(failures, reason = %noted, "a push did not arrive");
+                tracing::debug!(failures, reason = ?noted, "a push did not arrive");
                 let wait = (self.gap() * 2u32.saturating_pow((failures - 1).clamp(0, 30) as u32))
                     .min(MAX_BACKOFF);
                 let mut paces = self.paces.lock().unwrap_or_else(|p| p.into_inner());
                 paces.entry(target.grant).or_default().quiet_until = Some(Instant::now() + wait);
             }
             Ok(Recorded::Forgotten) => {
-                tracing::debug!(reason = %noted, "a push target is forgotten")
+                tracing::debug!(reason = ?noted, "a push target is forgotten")
             }
             Ok(Recorded::Kept) => {}
             Err(error) => tracing::warn!(%error, "the result of a push could not be written"),

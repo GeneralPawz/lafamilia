@@ -236,7 +236,7 @@ pub async fn start_login(
         .begin(provider, &state.callback_uri(&provider.id))
         .await
         .map_err(|error| {
-            tracing::warn!(provider = %provider.id, %error, "a sign-in could not start");
+            tracing::warn!(provider = %provider.id, ?error, "a sign-in could not start");
             StartError::Provider
         })?;
     let browser = secrets::new_token("");
@@ -543,7 +543,9 @@ async fn identify(
     query: &HashMap<String, String>,
 ) -> Result<Identity, Problem> {
     if let Some(error) = query.get("error") {
-        tracing::info!(provider = %pending.provider, error = %error.chars().take(64).collect::<String>(),
+        // What a visitor wrote is logged escaped (`?`): a line break in it
+        // would make a line of the log that the server never wrote.
+        tracing::info!(provider = %pending.provider, error = ?error.chars().take(64).collect::<String>(),
             "the provider refused a sign-in");
         return Err(Problem::Refused);
     }
@@ -567,7 +569,7 @@ async fn identify(
         )
         .await
         .map_err(|error| {
-            tracing::warn!(provider = %provider.id, %error, "a sign-in did not finish");
+            tracing::warn!(provider = %provider.id, ?error, "a sign-in did not finish");
             match error {
                 OidcError::Unavailable(_) => Problem::Provider,
                 OidcError::Rejected(_) => Problem::Refused,
