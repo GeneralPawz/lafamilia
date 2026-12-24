@@ -279,7 +279,7 @@ private fun GuardiansSheet(scope: Scope, name: String, members: List<HealthMembe
     var who by remember { mutableStateOf(emptySet<String>()) }
     val able = members.filter { member ->
         val role = scope.member(member.personId)?.role
-        member.personId != me && (role == MemberRole.ADMIN || role == MemberRole.ADULT) && member.trust != KeyTrust.NO_KEYS && member.trust != KeyTrust.CHANGED
+        member.personId != me && (role == MemberRole.ADMIN || role == MemberRole.ADULT) && member.trust.believed
     }
     Sheet(
         stringResource(R.string.health_child_title, name.substringBefore(' ')), onDismiss,
@@ -304,10 +304,14 @@ private fun GuardiansSheet(scope: Scope, name: String, members: List<HealthMembe
 }
 
 /** How well somebody's key is known, when there is something to say. */
+/** Whether something may be shared with this key without asking first. */
+private val KeyTrust.believed get() = this == KeyTrust.NEW || this == KeyTrust.UNVERIFIED || this == KeyTrust.VERIFIED
+
 @Composable
 private fun TrustPill(trust: KeyTrust) = when (trust) {
     KeyTrust.VERIFIED -> Pill(stringResource(R.string.health_trust_checked), Mood.Good, icon = Icons.Filled.VerifiedUser)
     KeyTrust.CHANGED -> Pill(stringResource(R.string.health_trust_changed), Mood.Alarm)
+    KeyTrust.NEWCOMER -> Pill(stringResource(R.string.health_trust_newcomer))
     KeyTrust.NO_KEYS -> Pill(stringResource(R.string.health_trust_none))
     KeyTrust.NEW, KeyTrust.UNVERIFIED -> Pill(stringResource(R.string.health_trust_unchecked))
 }
@@ -347,16 +351,17 @@ private fun ShareSheet(
         for (member in seers(vaults, members, owner, area, scope.account.personId).filter { it.personId != owner }) {
             val now = member.sees
             // A key that is unknown or new gets nothing. Taking away works always.
-            val can = member.trust != KeyTrust.NO_KEYS && member.trust != KeyTrust.CHANGED && busy == null
+            val can = member.trust.believed && busy == null
             Column(Modifier.fillMaxWidth().padding(vertical = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
                     Avatar(member.name, member.personId, size = 40.dp)
                     Text(member.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     if (member.known) TrustPill(member.trust) else Pill(stringResource(R.string.health_not_here), Mood.Alarm)
                 }
-                if (member.trust == KeyTrust.CHANGED) {
-                    Text(stringResource(R.string.health_changed_text, member.name.substringBefore(' ')), style = MaterialTheme.typography.bodyMedium)
-                    SideButton(stringResource(R.string.health_changed_accept), {
+                if (member.trust == KeyTrust.CHANGED || member.trust == KeyTrust.NEWCOMER) {
+                    val new = member.trust == KeyTrust.NEWCOMER
+                    Text(stringResource(if (new) R.string.health_newcomer_text else R.string.health_changed_text, member.name.substringBefore(' ')), style = MaterialTheme.typography.bodyMedium)
+                    SideButton(stringResource(if (new) R.string.health_newcomer_accept else R.string.health_changed_accept), {
                         coroutines.launch {
                             scope.model.read { core, _ -> member.key?.let { core.healthAcceptKey(member.personId, it) } }
                             onChange()

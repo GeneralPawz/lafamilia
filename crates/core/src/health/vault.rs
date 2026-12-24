@@ -959,7 +959,9 @@ fn reseal_slot(session: &Session, slot: Resealing<'_>) -> Result<Option<String>,
 fn share_key(stored: &mut Stored, person: &str) -> Result<PublicKey, CoreError> {
     let server = match stored.trust(person) {
         KeyTrust::NoKeys => return Err(problem(HealthProblem::NoKeys)),
-        KeyTrust::Changed => return Err(problem(HealthProblem::KeyChanged)),
+        KeyTrust::Changed | KeyTrust::Newcomer => {
+            return Err(problem(HealthProblem::KeyChanged));
+        }
         KeyTrust::New => {
             let key = stored
                 .server_key(person)

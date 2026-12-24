@@ -149,6 +149,11 @@ pub enum KeyTrust {
     /// The server shows another key than the one remembered. Sharing is
     /// refused until it is accepted or verified.
     Changed,
+    /// Somebody this phone does not remember, while somebody it does has
+    /// left the household. It may be a new member, or the one who left, put
+    /// back by the server under another id: sharing is refused as for
+    /// `Changed` until the person says that they know them.
+    Newcomer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,9 +426,8 @@ impl Pins {
     /// Whether the server's names for the household's people do not fit
     /// what was pinned: a pinned person has another name now, or is not in
     /// the household any more, or somebody else carries the name of a
-    /// pinned person (compared by [`normal`]), or somebody new is there while
-    /// a pinned person is not in the household any more. Without any
-    /// household nothing can be compared.
+    /// pinned person (compared by [`normal`]). Without any household nothing
+    /// can be compared.
     fn name_changed(&self, person: &str) -> bool {
         if self.household.is_empty() {
             return false;
@@ -432,19 +436,23 @@ impl Pins {
         match self.pins.get(person) {
             Some(pin) if !pin.name.is_empty() => now.is_none_or(|now| now != normal(&pin.name)),
             Some(_) => false,
-            // Somebody new while a pinned person has left: the one who left
-            // may be the one a hostile server has put back under another id.
-            None => {
+            None => now.is_some_and(|now| {
                 self.pins
-                    .keys()
-                    .any(|other| other != &self.person && !self.household.contains_key(other))
-                    || now.is_some_and(|now| {
-                        self.pins
-                            .iter()
-                            .any(|(other, pin)| other != person && normal(&pin.name) == now)
-                    })
-            }
+                    .iter()
+                    .any(|(other, pin)| other != person && normal(&pin.name) == now)
+            }),
         }
+    }
+
+    /// Whether `person` is new to this phone while a pinned person is not in
+    /// the household any more.
+    fn newcomer(&self, person: &str) -> bool {
+        !self.household.is_empty()
+            && !self.pins.contains_key(person)
+            && self
+                .pins
+                .keys()
+                .any(|other| other != &self.person && !self.household.contains_key(other))
     }
 
     pub(crate) fn trust(&self, person: &str, server: Option<&str>) -> KeyTrust {
@@ -462,6 +470,8 @@ impl Pins {
         };
         if by_key != KeyTrust::NoKeys && self.name_changed(person) {
             KeyTrust::Changed
+        } else if by_key == KeyTrust::New && self.newcomer(person) {
+            KeyTrust::Newcomer
         } else {
             by_key
         }
@@ -1178,12 +1188,12 @@ mod tests {
     }
 
     #[test]
-    fn a_new_id_is_changed_while_somebody_pinned_is_gone() {
+    fn a_new_id_is_a_newcomer_while_somebody_pinned_is_gone() {
         let me = ("me", "Rosa");
         let there = pinned(&[("ben", "Ben")], &[me, ("ben", "Ben"), ("cy", "Cy")]);
         assert_eq!(there.trust("cy", Some("k2")), KeyTrust::New);
         let gone = pinned(&[("ben", "Ben")], &[me, ("cy", "Cy")]);
-        assert_eq!(gone.trust("cy", Some("k2")), KeyTrust::Changed);
+        assert_eq!(gone.trust("cy", Some("k2")), KeyTrust::Newcomer);
         assert_eq!(gone.trust("ben", Some("k")), KeyTrust::Changed);
         // The invisible character does not make the swapped one new.
         let swapped = pinned(&[("ben", "Ben")], &[me, ("x", "Ben\u{200b}")]);

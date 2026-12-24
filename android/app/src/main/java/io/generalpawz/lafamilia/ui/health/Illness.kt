@@ -407,6 +407,9 @@ fun MedicationSheet(scope: Scope, person: String, medication: MedicationInfo?, a
     var remind by remember { mutableStateOf(medication?.remind ?: listOf(scope.account.personId)) }
     var note by rememberSaveable { mutableStateOf(medication?.note.orEmpty()) }
     var picking by remember { mutableStateOf<String?>(null) }
+    // Until the keepers' keys are checked, this phone does not ring on the server's word.
+    val silent = scope.loaded(person) { core, _ -> core.healthVaults() }.orEmpty()
+        .any { it.personId == person && it.area == HealthArea.ILLNESS && it.problem == null && !it.rings }
     EntrySheet(
         stringResource(if (medication == null) R.string.health_medication_new else R.string.health_medication), onDismiss, canSave = name.isNotBlank(),
         onSave = {
@@ -426,6 +429,9 @@ fun MedicationSheet(scope: Scope, person: String, medication: MedicationInfo?, a
         if (times.isNotEmpty()) {
             RepeatPicker(repeat, LocalDate.parse(from), afterDone = false) { repeat = it }
             WhoPicker(scope, stringResource(R.string.health_remind_whom), remind, null, { remind = it })
+            if (silent && scope.account.personId in remind) {
+                Text(stringResource(R.string.health_remind_unchecked, scope.firstName(person)), style = MaterialTheme.typography.bodySmall, color = Look.states.alarm.text)
+            }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
             PickLine(Icons.Filled.Event, stringResource(R.string.health_from), dayText(from), { picking = "from" }, Modifier.weight(1f))
