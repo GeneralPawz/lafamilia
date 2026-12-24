@@ -33,24 +33,51 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Set while a setup link is meant to work although the server has
+/// administrators already: the one `setup-link --force` makes.
+const FORCED_KEY: &str = "setup_forced";
+
 /// Called at start. While the server has no administrator it makes a new
 /// setup link, which replaces any earlier one, and returns it for the log.
 pub async fn prepare(state: &AppState) -> Result<Option<String>, DbError> {
-    let token = secrets::new_token(TOKEN_PREFIX);
-    let digest = hex(&secrets::digest(&token));
-    let open = state
+    let public_url = state.config.public_url.clone();
+    state
         .db
         .call(move |conn| {
             if store::any_admin(conn)? {
                 store::meta_delete(conn, SETUP_KEY)?;
-                Ok(false)
+                store::meta_delete(conn, FORCED_KEY)?;
+                Ok(None)
             } else {
-                store::meta_set(conn, SETUP_KEY, &digest)?;
-                Ok(true)
+                Ok(Some(issue_link(conn, &public_url, false)?))
             }
         })
-        .await?;
-    Ok(open.then(|| format!("{}/setup?token={token}", state.config.public_url)))
+        .await
+}
+
+/// Makes a setup link, which replaces any earlier one. With `forced` it
+/// works although the server has administrators already, and whoever signs
+/// in through it becomes one more: for a family that lost its only
+/// administrator's sign-in. Such a link ends with the next start of the
+/// server.
+pub fn issue_link(
+    conn: &rusqlite::Connection,
+    public_url: &str,
+    forced: bool,
+) -> rusqlite::Result<String> {
+    let token = secrets::new_token(TOKEN_PREFIX);
+    store::meta_set(conn, SETUP_KEY, &hex(&secrets::digest(&token)))?;
+    if forced {
+        store::meta_set(conn, FORCED_KEY, "1")?;
+    } else {
+        store::meta_delete(conn, FORCED_KEY)?;
+    }
+    Ok(format!("{public_url}/setup?token={token}"))
+}
+
+/// Whether the setup pages are open: no administrator yet, or a forced link.
+fn setup_open(conn: &rusqlite::Connection) -> rusqlite::Result<bool> {
+    Ok(!store::any_admin(conn)? || store::meta_get(conn, FORCED_KEY)?.is_some())
 }
 
 enum Gate {
@@ -65,7 +92,7 @@ async fn gate(state: &AppState, token: Option<&str>) -> Result<Gate, DbError> {
     state
         .db
         .call(move |conn| {
-            if store::any_admin(conn)? {
+            if !setup_open(conn)? {
                 return Ok(Gate::Done);
             }
             let stored = store::meta_get(conn, SETUP_KEY)?;
@@ -295,7 +322,7 @@ pub async fn finish_claim(
         .call(move |conn| {
             let tx = conn.transaction()?;
             let current = store::meta_get(&tx, SETUP_KEY)?;
-            let open = !store::any_admin(&tx)?
+            let open = setup_open(&tx)?
                 && current.is_some_and(|stored| {
                     bool::from(stored.as_bytes().ct_eq(hex(&setup_digest).as_bytes()))
                 });
@@ -305,6 +332,7 @@ pub async fn finish_claim(
                     [&person_id],
                 )?;
                 store::meta_delete(&tx, SETUP_KEY)?;
+                store::meta_delete(&tx, FORCED_KEY)?;
                 tx.commit()?;
             }
             Ok(open)

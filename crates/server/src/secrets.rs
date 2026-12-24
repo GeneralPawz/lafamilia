@@ -65,6 +65,22 @@ pub enum KeyError {
 }
 
 impl ServerKey {
+    /// Reads `keys/server.key` in the data folder, without making it.
+    pub fn load(data_dir: &Path) -> Result<Self, KeyError> {
+        let path = data_dir.join("keys").join("server.key");
+        let fail = |reason: String| KeyError::File {
+            path: path.display().to_string(),
+            reason,
+        };
+        let bytes = std::fs::read(&path).map_err(|e| fail(e.to_string()))?;
+        Self::from_bytes(bytes).ok_or_else(|| fail("it does not hold exactly 32 bytes".to_owned()))
+    }
+
+    fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
+        let key: [u8; 32] = bytes.try_into().ok()?;
+        Some(Self(Key::from(key)))
+    }
+
     /// Reads `keys/server.key` in the data folder, or makes it on first use
     /// (32 random bytes, readable by the owner only).
     pub fn load_or_create(data_dir: &Path) -> Result<Self, KeyError> {
@@ -75,12 +91,8 @@ impl ServerKey {
             reason,
         };
         match std::fs::read(&path) {
-            Ok(bytes) => {
-                let key: [u8; 32] = bytes
-                    .try_into()
-                    .map_err(|_| fail("it does not hold exactly 32 bytes".to_owned()))?;
-                Ok(Self(Key::from(key)))
-            }
+            Ok(bytes) => Self::from_bytes(bytes)
+                .ok_or_else(|| fail("it does not hold exactly 32 bytes".to_owned())),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 std::fs::create_dir_all(&dir).map_err(|e| fail(e.to_string()))?;
                 let key = random::<32>();

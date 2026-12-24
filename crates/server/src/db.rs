@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -310,6 +310,35 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX vault_ops_by_record ON vault_ops(vault_id, record, field);
     ",
 ];
+
+/// The schema version this server writes and understands.
+pub const fn schema_version() -> i64 {
+    MIGRATIONS.len() as i64
+}
+
+/// Opens the database file of a server that has run, without making it and
+/// without touching its schema: for the commands that work on the data of a
+/// server, running or not.
+pub fn open_existing(path: &Path) -> Result<Connection, DbError> {
+    if !path.is_file() {
+        return Err(DbError::Other(format!(
+            "there is no database at {}",
+            path.display()
+        )));
+    }
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    Ok(conn)
+}
+
+/// The schema version a database file is at.
+pub fn user_version(conn: &Connection) -> Result<i64, DbError> {
+    Ok(conn.query_row("PRAGMA user_version", [], |row| row.get(0))?)
+}
 
 /// A handle on the one connection. Queries are short, so they take turns.
 #[derive(Clone)]

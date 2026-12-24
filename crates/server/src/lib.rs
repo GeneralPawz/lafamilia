@@ -4,7 +4,9 @@
 //! towards the family's identity provider and an OAuth 2.0 authorization
 //! server towards the apps. Everything a route needs is in [`AppState`].
 
+pub mod admin;
 pub mod auth;
+pub mod backup;
 pub mod config;
 pub mod db;
 mod error;
@@ -12,6 +14,7 @@ pub mod family;
 pub mod feeds;
 pub mod keys;
 pub mod live;
+pub mod lock;
 pub mod oidc;
 mod pages;
 pub mod secrets;

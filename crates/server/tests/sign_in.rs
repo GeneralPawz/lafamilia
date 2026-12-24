@@ -1091,3 +1091,76 @@ async fn a_post_from_another_site_is_refused_and_spends_nothing() {
     // Refused before the token was looked at: the real page still works.
     browser.post(&consent_post(&server), &form, &[]).await.app();
 }
+
+#[tokio::test]
+async fn a_forced_setup_link_adds_an_administrator_once() {
+    let (provider, server) = one_provider().await;
+    provider.set_user(TestUser::new("root", "Rosa Root"));
+    let mut browser = Browser::new();
+    let claim = |link: &str| link.replacen("/setup?", "/setup/claim?provider=test&", 1);
+    let (status, text) = browser
+        .open(&claim(&server.setup_link.clone().unwrap()))
+        .await
+        .page();
+    assert_eq!(status, 200, "{text}");
+
+    // The administrator is the only way in; a link without force is refused.
+    let url = server.state.config.public_url.clone();
+    let refused = server
+        .state
+        .db
+        .call({
+            let url = url.clone();
+            move |conn| Ok(lafamilia_server::admin::setup_link(conn, &url, false).is_err())
+        })
+        .await
+        .unwrap();
+    assert!(refused);
+    let link = server
+        .state
+        .db
+        .call(move |conn| Ok(lafamilia_server::admin::setup_link(conn, &url, true).unwrap()))
+        .await
+        .unwrap();
+    let (status, _) = browser.open(&link).await.page();
+    assert_eq!(status, 200, "a forced link opens the setup page");
+
+    provider.set_user(TestUser::new("ada", "Ada"));
+    let (status, text) = browser.open(&claim(&link)).await.page();
+    assert_eq!(status, 200, "{text}");
+    assert!(text.contains("Ada now administers this server"), "{text}");
+    let admins: i64 = server
+        .state
+        .db
+        .call(|conn| {
+            conn.query_row(
+                "SELECT count(*) FROM people WHERE instance_admin = 1",
+                [],
+                |r| r.get(0),
+            )
+        })
+        .await
+        .unwrap();
+    assert_eq!(admins, 2);
+
+    // Used up, like any link; and a server start ends an unused forced one.
+    let (status, _) = browser.open(&link).await.page();
+    assert_eq!(status, 410);
+    let unused = server
+        .state
+        .db
+        .call({
+            let url = server.state.config.public_url.clone();
+            move |conn| Ok(lafamilia_server::admin::setup_link(conn, &url, true).unwrap())
+        })
+        .await
+        .unwrap();
+    assert!(
+        lafamilia_server::setup::prepare(&server.state)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let (status, _) = browser.open(&unused).await.page();
+    assert_eq!(status, 410);
+}
