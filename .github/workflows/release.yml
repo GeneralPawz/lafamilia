@@ -1,0 +1,91 @@
+name: Release
+
+# A tag such as v0.2.0 on main makes a release: the server as a container
+# image and the signed app. Nothing else does.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Everything passes and the versions agree
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: The tag is the version of the server and of the app
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"$version\"" Cargo.toml
+          grep -q "versionName = \"$version\"" android/app/build.gradle.kts
+      - run: make test
+
+  image:
+    name: Server image
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Name the image
+        id: name
+        run: |
+          image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')-server"
+          echo "tags=$image:${GITHUB_REF_NAME#v},$image:latest" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/Dockerfile
+          # A small computer at home is often arm64.
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.name.outputs.tags }}
+
+  app:
+    name: Android app
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup target add aarch64-linux-android x86_64-linux-android
+      - run: cargo install cargo-ndk --locked
+      - name: Build and sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          LAFAMILIA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          # Phones refuse an update that another key has signed, so a
+          # release without the key is none.
+          test -n "$KEYSTORE" || { echo "the secret ANDROID_KEYSTORE is missing" >&2; exit 1; }
+          export LAFAMILIA_KEYSTORE="$RUNNER_TEMP/release.jks"
+          printf '%s' "$KEYSTORE" | base64 --decode > "$LAFAMILIA_KEYSTORE"
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          make android
+          (cd android && ./gradlew --console=plain :app:assembleRelease)
+          rm "$LAFAMILIA_KEYSTORE"
+          mkdir out
+          cp android/app/build/outputs/apk/release/app-release.apk "out/lafamilia-${GITHUB_REF_NAME#v}.apk"
+          (cd out && sha256sum *.apk > SHA256SUMS)
+      - name: Publish as a draft, for a person to look at first
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --draft --generate-notes --title "La Familia ${GITHUB_REF_NAME#v}"

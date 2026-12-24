@@ -45,6 +45,7 @@ being built. The iPhone app comes later, on the same core. The
 | `deploy/` | The container image and compose files. |
 | `docs/adr/` | Why it is built this way. |
 | [`docs/security.md`](docs/security.md) | What it protects, and what it does not. |
+| [`docs/releasing.md`](docs/releasing.md) | How a version is made. |
 
 There are no passwords in La Familia. People sign in at an identity provider
 that you choose, and are known by what that provider says about them.
