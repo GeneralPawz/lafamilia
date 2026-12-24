@@ -30,7 +30,7 @@ private const val PHONE = "de-w412dp-h915dp-notnight-420dpi"
 @OptIn(ExperimentalRoborazziApi::class, ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(sdk = [35], qualifiers = PHONE, application = DemoApp::class)
+@Config(sdk = [36], qualifiers = PHONE, application = DemoApp::class)
 class ScreensTest {
     @get:Rule
     val compose = createEmptyComposeRule()
