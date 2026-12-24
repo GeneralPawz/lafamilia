@@ -119,7 +119,7 @@ fun placeName(step: PlaceStep): String =
     step.name.ifEmpty { homeText(LocalContext.current, "shape", step.shape) }
 
 @Composable
-private fun pathText(path: List<PlaceStep>): String =
+internal fun pathText(path: List<PlaceStep>): String =
     if (path.isEmpty()) stringResource(R.string.stock_nowhere) else path.map { placeName(it) }.joinToString(" › ")
 
 /** An icon for a piece of furniture by its shape. */
@@ -552,7 +552,7 @@ fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, 
 
 /** A place's name with the way to it, by its id. */
 @Composable
-private fun rememberPath(scope: Scope, place: String?): String {
+internal fun rememberPath(scope: Scope, place: String?): String {
     var steps by remember { mutableStateOf<List<PlaceStep>>(emptyList()) }
     LaunchedEffect(place) {
         steps = if (place == null) {
@@ -585,7 +585,7 @@ fun DayPicker(day: String?, onDismiss: () -> Unit, onPick: (String) -> Unit) {
 
 /** Chooses a place from all of the home's; `null` is no place. [exclude] and what is inside it are left out. */
 @Composable
-private fun PlaceSheet(scope: Scope, exclude: String?, chosen: String?, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+internal fun PlaceSheet(scope: Scope, exclude: String?, chosen: String?, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
     var places by remember { mutableStateOf<List<PlaceInfo>>(emptyList()) }
     LaunchedEffect(Unit) { places = scope.model.read { core, space -> core.inventoryPlaces(space) }.orEmpty() }
     // As a tree: each place under the one it is in.

@@ -345,7 +345,8 @@ fn recipes_are_listed_favourites_first_and_found_by_title_tag_or_ingredient() {
     assert_eq!(titles, ["Brot", "Apfelkuchen", "Tomatensuppe"]);
     assert!(all[0].favourite);
     assert_eq!(all[2].minutes, 30);
-    assert_eq!((all[2].ingredients, all[2].in_stock), (2, 0));
+    // Four tomatoes may or may not be 500 g, but they are there.
+    assert_eq!((all[2].ingredients, all[2].in_stock), (2, 1));
 
     let ids = |query: &str, tag: Option<&str>| -> Vec<String> {
         kitchen
@@ -363,13 +364,12 @@ fn recipes_are_listed_favourites_first_and_found_by_title_tag_or_ingredient() {
     assert!(ids("fisch", None).is_empty());
     assert_eq!(kitchen.core.recipe_tags(space()).unwrap(), ["Suppe"]);
 
-    // Tomatoes in stock count as an ingredient at hand only in the amount
-    // asked: 4 Tomate is not 500 g.
+    // Tomatoes are at hand, though nobody can say whether four are 500 g.
     let all = kitchen
         .core
         .recipes(space(), "suppe".to_owned(), None)
         .unwrap();
-    assert_eq!(all[0].in_stock, 0);
+    assert_eq!(all[0].in_stock, 1);
 }
 
 #[test]

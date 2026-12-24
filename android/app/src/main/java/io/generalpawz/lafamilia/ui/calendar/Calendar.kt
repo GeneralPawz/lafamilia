@@ -30,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cake
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.outlined.CalendarMonth
@@ -130,6 +131,7 @@ fun entryTones(entry: AgendaEntry): Tones = when (entry.kind) {
     AgendaKind.TASK -> Look.of("tasks")
     AgendaKind.MAINTENANCE -> Look.of("home")
     AgendaKind.BIRTHDAY -> Look.of("health")
+    AgendaKind.DOCUMENT -> Look.of("family")
     AgendaKind.EVENT -> entry.who.singleOrNull()?.let { personTones(it) } ?: Look.of("calendar")
 }
 
@@ -137,6 +139,7 @@ private fun entryIcon(kind: AgendaKind): ImageVector? = when (kind) {
     AgendaKind.TASK -> Icons.Filled.TaskAlt
     AgendaKind.MAINTENANCE -> Icons.Filled.Build
     AgendaKind.BIRTHDAY -> Icons.Filled.Cake
+    AgendaKind.DOCUMENT -> Icons.Filled.Description
     AgendaKind.EVENT -> null
 }
 
@@ -153,6 +156,10 @@ fun OpenedSheet(scope: Scope, opened: Opened?, onDismiss: () -> Unit) {
             onDismiss()
             scope.nav.open("calendar_birthdays")
         }
+        AgendaKind.DOCUMENT -> LaunchedEffect(entry) {
+            onDismiss()
+            scope.nav.open("family_documents")
+        }
         AgendaKind.MAINTENANCE -> LaunchedEffect(entry) {
             onDismiss()
             scope.nav.open("home_maintenance")
@@ -167,6 +174,7 @@ fun whenText(entry: AgendaEntry): String {
     val ends = entry.ends
     return when {
         entry.kind == AgendaKind.BIRTHDAY -> entry.age?.let { stringResource(R.string.calendar_turns, it.toString()) } ?: stringResource(R.string.calendar_birthday)
+        entry.kind == AgendaKind.DOCUMENT -> stringResource(R.string.folks_runs_out)
         entry.kind == AgendaKind.MAINTENANCE -> stringResource(R.string.home_maintenance_kind)
         starts != null && ends != null -> "${timeText(starts)} – ${timeText(ends)}"
         starts != null -> timeText(starts)

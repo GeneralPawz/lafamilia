@@ -36,7 +36,7 @@ fn root() -> PathBuf {
 
 /// The sections of the text files that the Android app shows.
 const ANDROID_SECTIONS: &[&str] = &[
-    "app", "nav", "shell", "tasks", "calendar", "lists", "kitchen", "home", "stock",
+    "app", "nav", "shell", "tasks", "calendar", "lists", "kitchen", "folks", "home", "stock",
 ];
 
 fn i18n() -> Result<(), String> {

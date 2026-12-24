@@ -89,6 +89,7 @@ object Reminders {
             AgendaKind.TASK -> "tasks_my_day"
             AgendaKind.BIRTHDAY -> "calendar_birthdays"
             AgendaKind.MAINTENANCE -> "home_maintenance"
+            AgendaKind.DOCUMENT -> "family_documents"
             AgendaKind.EVENT -> "calendar_agenda"
         }
         val id = reminder.key.hashCode()
@@ -102,6 +103,7 @@ object Reminders {
         val kind = when (reminder.kind) {
             AgendaKind.BIRTHDAY -> context.getString(R.string.calendar_birthday)
             AgendaKind.TASK -> context.getString(R.string.calendar_task)
+            AgendaKind.DOCUMENT -> context.getString(R.string.folks_runs_out)
             else -> null
         }
         val builder = NotificationCompat.Builder(context, CHANNEL)

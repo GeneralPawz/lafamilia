@@ -11,6 +11,8 @@ import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Contacts
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DinnerDining
 import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.ShoppingCart
@@ -27,6 +29,8 @@ import androidx.compose.ui.res.stringResource
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.ui.calendar.BirthdaySheet
 import io.generalpawz.lafamilia.ui.calendar.EventEditor
+import io.generalpawz.lafamilia.ui.family.ContactSheet
+import io.generalpawz.lafamilia.ui.family.DocumentSheet
 import io.generalpawz.lafamilia.ui.family.NoteSheet
 import io.generalpawz.lafamilia.ui.home.AddRoomSheet
 import io.generalpawz.lafamilia.ui.home.JobSheet
@@ -61,6 +65,8 @@ private val Kinds = listOf(
     Kind("list", "lists", R.string.lists_kind_list, Icons.Filled.Checklist),
     Kind("routine", "tasks", R.string.tasks_routine_kind, Icons.Filled.WbSunny),
     Kind("birthday", "calendar", R.string.calendar_birthday, Icons.Filled.Cake),
+    Kind("contact", "family", R.string.folks_contact_kind, Icons.Filled.Contacts),
+    Kind("document", "family", R.string.folks_document_kind, Icons.Filled.Description),
     Kind("item", "inventory", R.string.stock_item, Icons.Filled.Category),
     Kind("box", "inventory", R.string.stock_box, Icons.Filled.Inventory2),
     Kind("room", "home", R.string.home_room, Icons.Filled.MeetingRoom),
@@ -75,6 +81,8 @@ fun kindFor(scope: Scope, section: String): String = when (section) {
     "tasks_routines" -> "routine"
     "calendar_birthdays" -> "birthday"
     "lists_custom" -> "list"
+    "family_contacts" -> "contact"
+    "family_documents" -> "document"
     "lists_wishlists", "lists_gifts" -> if (scope.nav.argument != null) "wish" else "wishlist"
     "kitchen_meal_plan" -> "meal"
     "home_maintenance" -> "job"
@@ -125,6 +133,8 @@ fun AddSheet(scope: Scope, kind: String) {
             "routine" -> RoutineSheet(scope, null, chooser, close)
             "event" -> EventEditor(scope, null, 2, null, chooser, close)
             "birthday" -> BirthdaySheet(scope, null, chooser, close)
+            "contact" -> ContactSheet(scope, null, chooser, close)
+            "document" -> DocumentSheet(scope, null, chooser, close)
             "note" -> NoteSheet(scope, chooser, close)
             "item" -> ItemSheet(scope, Editing.New(place), chooser, close)
             "box" -> BoxSheet(scope, box = null, parent = place, chooser, close)

@@ -908,7 +908,11 @@ impl Core {
             let in_stock = list
                 .iter()
                 .filter(|ing| {
-                    pantry.state(&ing.name, ing.quantity, &ing.unit) == StockState::Enough
+                    // What is there in a unit that cannot be compared is there.
+                    matches!(
+                        pantry.state(&ing.name, ing.quantity, &ing.unit),
+                        StockState::Enough | StockState::Unknown
+                    )
                 })
                 .count() as u32;
             let (times, last) = cooked.get(&id).copied().unwrap_or((0, i64::MIN));

@@ -136,6 +136,12 @@ class ScreensTest {
     @Test fun recipeNew() = shot("kitchen-recipe-new", route = "kitchen_recipes") { see("Pfannkuchen"); described("Neu").performClick(); see("Name des Gerichts") }
     @Test fun import() = shot("kitchen-import", route = "kitchen_import") { see("Adresse") }
 
+    @Test fun contacts() = shot("family-contacts", route = "family_contacts") { see("Curie") }
+    @Test fun contact() = shot("family-contact", route = "family_contacts") { tap("Dr. Marie"); see("Lindenstr") }
+    @Test fun documents() = shot("family-documents", route = "family_documents") { see("Reisepass") }
+    @Test fun document() = shot("family-document", route = "family_documents") { tap("Reisepass Alan"); see("Wo es liegt") }
+    @Test fun activity() = shot("family-activity", route = "family_activity") { see("Linsencurry") }
+
     @Test fun board() = shot("family-board", route = "family_board") { see("Schornsteinfeger") }
     @Test fun members() = shot("family-members", route = "family_members") { see("Grace") }
 

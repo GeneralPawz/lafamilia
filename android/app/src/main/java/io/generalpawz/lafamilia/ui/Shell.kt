@@ -72,7 +72,10 @@ import io.generalpawz.lafamilia.ui.calendar.Birthdays
 import io.generalpawz.lafamilia.ui.calendar.Feeds
 import io.generalpawz.lafamilia.ui.calendar.Month
 import io.generalpawz.lafamilia.ui.calendar.Week
+import io.generalpawz.lafamilia.ui.family.Activity
 import io.generalpawz.lafamilia.ui.family.Board
+import io.generalpawz.lafamilia.ui.family.Contacts
+import io.generalpawz.lafamilia.ui.family.Documents
 import io.generalpawz.lafamilia.ui.family.InvitationSheet
 import io.generalpawz.lafamilia.ui.family.Members
 import io.generalpawz.lafamilia.ui.home.Maintenance
@@ -205,6 +208,9 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
         section == "kitchen_import" -> Import(scope, at = argument)
         section == "family_board" -> Board(scope)
         section == "family_members" -> Members(scope)
+        section == "family_contacts" -> Contacts(scope)
+        section == "family_documents" -> Documents(scope)
+        section == "family_activity" -> Activity(scope)
         section == "home_plan" && plan != null -> PlanEditor(scope, plan)
         section == "home_view_3d" && plan != null -> View3D(scope, plan, highlight = argument)
         section == "home_rooms" && plan != null -> Rooms(scope, plan)

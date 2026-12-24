@@ -395,6 +395,13 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                 val widest = room.outline.maxOf { it.x } - room.outline.minOf { it.x }
                 if (name.size.width < widest * scale) {
                     val middle = at(room.middle)
+                    // The name stays readable on top of a sofa.
+                    val wide = max(name.size.width, area.size.width) + 12.dp.toPx()
+                    val tall = name.size.height + area.size.height + 6.dp.toPx()
+                    drawRoundRect(
+                        (if (room.id == selection?.room) colors.primaryContainer else colors.surfaceVariant).copy(alpha = 0.86f),
+                        middle - Offset(wide / 2, name.size.height + 3.dp.toPx()), Size(wide, tall), CornerRadius(8.dp.toPx()),
+                    )
                     drawText(name, topLeft = middle - Offset(name.size.width / 2f, name.size.height.toFloat()))
                     drawText(area, topLeft = middle - Offset(area.size.width / 2f, 0f))
                 }
