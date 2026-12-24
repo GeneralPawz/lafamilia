@@ -1,5 +1,6 @@
 package io.generalpawz.lafamilia
 
+import android.app.Activity
 import android.app.Application
 import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
@@ -18,6 +19,7 @@ import io.generalpawz.lafamilia.core.MeterInfo
 import io.generalpawz.lafamilia.core.NavModule
 import io.generalpawz.lafamilia.core.Status
 import io.generalpawz.lafamilia.core.navigation
+import io.generalpawz.lafamilia.platform.Push
 import io.generalpawz.lafamilia.platform.Reminders
 import io.generalpawz.lafamilia.platform.SyncWorker
 import io.generalpawz.lafamilia.platform.Widgets
@@ -139,11 +141,37 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun signOut() = run(Busy.Working) {
+        Push.stop(getApplication())
         it.signOut()
         SyncWorker.cancel(getApplication())
     }
 
-    fun forgetServer() = run(Busy.Working) { it.forgetServer() }
+    fun forgetServer() = run(Busy.Working) {
+        Push.stop(getApplication())
+        it.forgetServer()
+    }
+
+    /** Opens a page of the web, as the sign-in does. */
+    fun openPage(url: String) {
+        viewModelScope.launch { _browser.send(url) }
+    }
+
+    /** Turns "know at once" on: settles the distributor, then asks it for an endpoint. */
+    fun pushOn(activity: Activity) = Push.choose(activity) { chosen ->
+        if (chosen) {
+            viewModelScope.launch {
+                try {
+                    onCore { Push.register(getApplication(), it) }
+                } catch (e: CoreException) {
+                    _state.update { it.copy(error = e) }
+                }
+            }
+        }
+    }
+
+    fun pushOff() {
+        viewModelScope.launch { onCore { Push.unregister(getApplication(), it) } }
+    }
 
     fun browserMissing() = _state.update { it.copy(notice = Notice.NoBrowser) }
 
@@ -282,6 +310,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         try {
             coroutineScope {
                 launch { app.live.changes(withContext(Dispatchers.IO) { app.core }).collect { sync() } }
+                launch {
+                    try {
+                        onCore { Push.renew(app, it) }
+                    } catch (_: CoreException) {
+                        // Offline: it is tried again at the next start.
+                    }
+                }
                 while (true) {
                     sync()
                     delay(if (_state.value.online == false) 15_000 else 120_000)

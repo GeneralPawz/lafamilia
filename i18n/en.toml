@@ -147,6 +147,10 @@ found_text = "You administer this server. Give the household a name; you can inv
 household_name = "Name of the household"
 found = "Found household"
 sync_now = "Sync now"
+push = "Know at once"
+push_text = "Even when the app is closed."
+push_missing = "This needs an app such as ntfy."
+push_open = "Show ntfy"
 
 offline = "No connection to the server. Your changes are kept and sent later."
 board_empty = "Notes for everyone hang here: dates, favours, things not to forget."

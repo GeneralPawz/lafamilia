@@ -1,5 +1,6 @@
 package io.generalpawz.lafamilia.ui
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -10,11 +11,14 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -30,6 +35,7 @@ import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.UiState
 import io.generalpawz.lafamilia.core.HealthState
 import io.generalpawz.lafamilia.core.ServerInfo
+import io.generalpawz.lafamilia.platform.Push
 import io.generalpawz.lafamilia.platform.rememberLocalNetworkQuestion
 import io.generalpawz.lafamilia.ui.kit.Avatar
 import io.generalpawz.lafamilia.ui.kit.Badge
@@ -83,13 +89,14 @@ fun InboxPage(scope: Scope, server: ServerInfo) {
             }
         }
         item(key = "sync") { Column(Modifier.padding(top = Space.m)) { SyncRow(state, scope.model::sync) } }
+        item(key = "push") { PushRow(scope.model, Modifier.padding(top = 3.dp)) }
         item(key = "server") {
-            ListRow(server.name, supporting = server.url, shape = groupShape(1, 3), leading = { Badge(Icons.Filled.Dns) }, modifier = Modifier.padding(top = 3.dp))
+            ListRow(server.name, supporting = server.url, shape = groupShape(2, 4), leading = { Badge(Icons.Filled.Dns) }, modifier = Modifier.padding(top = 3.dp))
         }
         item(key = "leave") {
             ListRow(
                 stringResource(R.string.app_sign_out),
-                shape = groupShape(2, 3),
+                shape = groupShape(3, 4),
                 leading = { Badge(Icons.AutoMirrored.Filled.Logout) },
                 onClick = { leaving = true },
                 modifier = Modifier.padding(top = 3.dp),
@@ -165,9 +172,43 @@ private fun SyncRow(state: UiState, onSync: () -> Unit) {
     ListRow(
         title,
         supporting = if (askNetwork != null) stringResource(R.string.app_local_network) else text,
-        shape = groupShape(0, 3),
+        shape = groupShape(0, 4),
         leading = { Badge(icon) },
         trailing = if (askNetwork == null) ({ QuietButton(stringResource(R.string.shell_sync_now), onSync) }) else null,
         below = askNetwork?.let { ask -> { SideButton(stringResource(R.string.app_local_network_allow), ask, modifier = Modifier.padding(top = Space.s)) } },
     )
+}
+
+/**
+ * Whether the server may wake this phone while the app is closed. It needs a
+ * UnifiedPush distributor (an app such as ntfy); without one the row says so
+ * and shows where to get one.
+ */
+@Composable
+private fun PushRow(model: AppModel, modifier: Modifier) {
+    val context = LocalContext.current
+    val activity = LocalActivity.current
+    val on by Push.wanted.collectAsState()
+    val installed = remember { Push.distributors(context).isNotEmpty() }
+    val icon: @Composable () -> Unit = { Badge(Icons.Filled.NotificationsActive) }
+    if (!installed && !on) {
+        ListRow(
+            stringResource(R.string.shell_push),
+            supporting = stringResource(R.string.shell_push_missing),
+            shape = groupShape(1, 4),
+            leading = icon,
+            trailing = { QuietButton(stringResource(R.string.shell_push_open), { model.openPage(Push.NTFY_PAGE) }) },
+            modifier = modifier,
+        )
+    } else {
+        ListRow(
+            stringResource(R.string.shell_push),
+            supporting = stringResource(R.string.shell_push_text),
+            shape = groupShape(1, 4),
+            leading = icon,
+            trailing = { Switch(checked = on, onCheckedChange = null) },
+            onClick = { if (on) model.pushOff() else activity?.let(model::pushOn) },
+            modifier = modifier,
+        )
+    }
 }

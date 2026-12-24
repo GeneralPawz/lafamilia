@@ -60,6 +60,13 @@
             </intent-filter>
         </activity>
 
+        <!-- What the UnifiedPush distributor says: the server wakes the phone with it. -->
+        <service android:name=".platform.PushReceiver" android:exported="false">
+            <intent-filter>
+                <action android:name="org.unifiedpush.android.connector.PUSH_EVENT" />
+            </intent-filter>
+        </service>
+
         <receiver android:name=".platform.ReminderReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

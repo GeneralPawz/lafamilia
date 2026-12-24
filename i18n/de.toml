@@ -146,6 +146,10 @@ found_text = "Du verwaltest diesen Server. Gib dem Haushalt einen Namen; danach 
 household_name = "Name des Haushalts"
 found = "Haushalt gründen"
 sync_now = "Jetzt abgleichen"
+push = "Sofort Bescheid wissen"
+push_text = "Auch wenn die App zu ist."
+push_missing = "Dafür braucht es eine App wie ntfy."
+push_open = "ntfy ansehen"
 
 offline = "Keine Verbindung zum Server. Deine Änderungen bleiben erhalten und werden später gesendet."
 board_empty = "Hier hängen Notizen für alle: Termine, Bitten, Einkaufszettel fürs Leben."

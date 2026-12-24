@@ -7,9 +7,15 @@ import io.generalpawz.lafamilia.core.PlainHttp
 import io.generalpawz.lafamilia.platform.KeystoreSecureStore
 import io.generalpawz.lafamilia.platform.Live
 import io.generalpawz.lafamilia.platform.OkHttpTransport
+import io.generalpawz.lafamilia.platform.Push
 import java.io.File
 
 open class LaFamiliaApp : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        Push.load(this)
+    }
+
     /** Tells while the app is open that others have changed something. */
     val live: Live by lazy { Live(this) }
 

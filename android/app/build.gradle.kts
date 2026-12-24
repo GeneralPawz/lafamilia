@@ -83,6 +83,7 @@ dependencies {
     implementation(libs.browser)
     implementation(libs.okhttp)
     implementation(libs.work.runtime)
+    implementation(libs.unifiedpush)
     implementation(libs.health.connect)
     implementation(libs.zxing.embedded)
     implementation(libs.glance)
