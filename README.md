@@ -8,8 +8,9 @@ family's data stays on it.
 
 - **Tasks**: chores that repeat and rotate, routines for mornings and
   evenings, points and pocket money, photos as proof.
-- **Calendar**: shared, with reminders, and links that any calendar app
-  subscribes to.
+- **Calendar**: shared, with reminders; links that any calendar app
+  subscribes to, and calendars from outside, such as waste collection and
+  school holidays, among your own events.
 - **Lists**: shopping sorted by aisle, wishlists that relatives open without
   the app and reserve presents on.
 - **Kitchen**: recipes (also taken over from web pages), a meal plan, a cook
@@ -18,7 +19,11 @@ family's data stays on it.
   the same plan in 3D, maintenance, meter readings, a house manual.
 - **Inventory**: what lies where, best-before dates, barcodes and labels to
   scan, and the way to a thing shown in the 3D home.
-- **Family**: members and roles, a pin board, contacts, documents.
+- **Family**: members and roles, children without a phone, a pin board with
+  photos, contacts, documents.
+
+One search finds all of it. The home screen has widgets, and a tablet on the
+wall shows the day in two columns.
 
 Everything works without a network and syncs when the server is in reach.
 
