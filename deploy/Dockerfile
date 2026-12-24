@@ -8,9 +8,13 @@
 FROM rust:1.99.1-slim-trixie AS build
 WORKDIR /src
 COPY . .
+# The cache holds what an earlier build made, perhaps of a newer version.
+# Cargo goes by the files' dates, so our own sources count as new each time;
+# the dependencies stay built.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p lafamilia-server \
+    find crates i18n -type f -exec touch {} + \
+    && cargo build --release --locked -p lafamilia-server \
     && cp target/release/lafamilia-server /usr/local/bin/lafamilia-server
 
 FROM debian:trixie-slim
