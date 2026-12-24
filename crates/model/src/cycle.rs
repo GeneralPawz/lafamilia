@@ -13,7 +13,7 @@ pub const PERIOD_FLOW: u8 = 2;
 /// Days without a flow that a period may have in between.
 const GAP: i64 = 2;
 /// Lengths outside these are a period nobody wrote down, or none.
-const LENGTHS: std::ops::RangeInclusive<i64> = 15..=60;
+pub const LENGTHS: std::ops::RangeInclusive<i64> = 15..=60;
 /// How many of the latest cycles count.
 const LATEST: usize = 6;
 /// A range wider than this is called irregular.
