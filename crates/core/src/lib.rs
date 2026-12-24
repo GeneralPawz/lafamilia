@@ -19,6 +19,7 @@ uniffi::setup_scaffolding!();
 mod calendar;
 mod family;
 mod folks;
+mod health;
 mod home;
 mod kitchen;
 mod lists;
@@ -57,6 +58,11 @@ pub use crate::family::{
 pub use crate::folks::{
     ActivityInfo, ActivityKind, ContactDraft, ContactInfo, DocumentDraft, DocumentInfo,
     DocumentState, PhoneInfo, PhoneNumber, contact_groups, document_types,
+};
+use crate::health::Ending;
+pub use crate::health::{
+    HealthArea, HealthMember, HealthProblem, HealthState, HealthVault, KeyTrust, VaultEntry,
+    VaultHandle, VaultRead, VaultReader,
 };
 pub use crate::home::{
     DraggedOutline, FurnitureInfo, HomePlan, OpeningInfo, OpeningSpot, OpeningType, PlanHit,
@@ -242,6 +248,9 @@ pub enum CoreError {
     /// The phone's own storage failed.
     #[error("storage failed: {reason}")]
     Storage { reason: String },
+    /// Something about the health records' keys, as the app should tell it.
+    #[error("health: {problem}")]
+    Health { problem: HealthProblem },
 }
 
 impl From<StoreError> for CoreError {
@@ -309,6 +318,9 @@ pub struct Core {
     syncing: async_lock::Mutex<()>,
     /// The photos being downloaded, so that each is downloaded once.
     downloads: photos::Downloads,
+    /// The health records' session while the phone is unlocked, and the
+    /// code a new phone shows. Memory only.
+    health: std::sync::Mutex<health::Live>,
 }
 
 fn random_token() -> Result<String, CoreError> {
@@ -391,6 +403,7 @@ impl Core {
             tokens: async_lock::Mutex::new(Tokens::default()),
             syncing: async_lock::Mutex::new(()),
             downloads: photos::Downloads::default(),
+            health: std::sync::Mutex::default(),
         }))
     }
 
@@ -485,7 +498,7 @@ impl Core {
         let known = self.local.get::<StoredServer>(KEY_SERVER)?;
         if known.is_some_and(|known| known.url != server.url) {
             let mut tokens = self.tokens.lock().await;
-            self.clear_session(&mut tokens)?;
+            self.clear_session(&mut tokens, Ending::Involuntary)?;
         }
         self.local.set(KEY_SERVER, &server)?;
         // A scanned invitation waits until somebody is signed in.
@@ -498,7 +511,7 @@ impl Core {
     /// Forgets the server and whoever was signed in.
     pub async fn forget_server(&self) -> Result<(), CoreError> {
         let mut tokens = self.tokens.lock().await;
-        self.clear_session(&mut tokens)?;
+        self.clear_session(&mut tokens, Ending::Voluntary)?;
         self.local.remove(KEY_SERVER)
     }
 
@@ -616,6 +629,9 @@ impl Core {
         let account: Account = parse::<Me>(&response)
             .ok_or(CoreError::NotLaFamilia)?
             .into();
+        // Health data belongs to one person: another one signing in finds
+        // none of it.
+        self.health_signed_in(&account)?;
         self.local.set(KEY_ACCOUNT, &account)?;
         Ok(account)
     }
@@ -638,7 +654,7 @@ impl Core {
                 .send("POST", &server.revocation_endpoint, None, Some(&form))
                 .await;
         }
-        self.clear_session(&mut tokens)
+        self.clear_session(&mut tokens, Ending::Voluntary)
     }
 }
 
@@ -649,10 +665,13 @@ impl Core {
             .ok_or(CoreError::NoServer)
     }
 
-    fn clear_session(&self, tokens: &mut Tokens) -> Result<(), CoreError> {
+    /// Ends the sign-in. `ending` says whether the person meant it, which
+    /// decides what of the health records' keys stays (see `health`).
+    fn clear_session(&self, tokens: &mut Tokens, ending: Ending) -> Result<(), CoreError> {
         *tokens = Tokens::default();
         self.local.clear_family()?;
         self.keep_photos_of(&[])?;
+        self.end_health(ending)?;
         self.local.remove(family::KEY_HOUSEHOLDS)?;
         self.local.remove(family::KEY_PENDING_INVITATION)?;
         self.local.remove(KEY_ACCOUNT)?;
@@ -802,7 +821,7 @@ impl Core {
             400 | 401 => {
                 // The server has ended this sign-in. Keeping its remains
                 // would only repeat the refusal.
-                self.clear_session(&mut tokens)?;
+                self.clear_session(&mut tokens, Ending::Involuntary)?;
                 Err(CoreError::SignInRequired)
             }
             status => Err(CoreError::Server {
@@ -843,7 +862,7 @@ impl Core {
         let response = self.send_with(method, url, &token, accept, body).await?;
         if response.status == 401 {
             let mut tokens = self.tokens.lock().await;
-            self.clear_session(&mut tokens)?;
+            self.clear_session(&mut tokens, Ending::Involuntary)?;
             return Err(CoreError::SignInRequired);
         }
         Ok(response)

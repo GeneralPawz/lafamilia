@@ -1577,6 +1577,7 @@ dependencies = [
  "base64 0.23.1",
  "getrandom 0.4.4",
  "lafamilia-api",
+ "lafamilia-crypto",
  "lafamilia-model",
  "lafamilia-plan",
  "lafamilia-server",
@@ -1591,6 +1592,7 @@ dependencies = [
  "tokio",
  "uniffi",
  "url",
+ "zeroize",
 ]
 
 [[package]]

@@ -1,7 +1,7 @@
 //! The phone's own database. For now it remembers which server the app is
 //! connected to and who is signed in; the family's data follows.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension};
@@ -62,6 +62,9 @@ const MIGRATIONS: &[&str] = &[
 pub struct Local {
     conn: Mutex<Connection>,
     journal: Mutex<Journal>,
+    /// The spaces that are health vaults. Their records are sealed, so only
+    /// [`Local::edit_with`] may write to them, and nothing else may.
+    vaults: Mutex<HashSet<String>>,
 }
 
 /// How many edits can be taken back.
@@ -117,9 +120,15 @@ impl Local {
                 .map_err(storage)?;
             tx.commit().map_err(storage)?;
         }
+        let known = kv_get(&conn, KEY_VAULTS)
+            .map_err(storage)?
+            .and_then(|text| serde_json::from_str::<lafamilia_api::Vaults>(&text).ok())
+            .map(|listing| listing.vaults.into_iter().map(|vault| vault.id).collect())
+            .unwrap_or_default();
         Ok(Self {
             conn: Mutex::new(conn),
             journal: Mutex::default(),
+            vaults: Mutex::new(known),
         })
     }
 
@@ -167,6 +176,9 @@ impl Local {
     }
 }
 
+/// Where the last listing of vaults is kept (see `health`): what `open`
+/// reads to know which spaces are vaults.
+const KEY_VAULTS: &str = crate::health::KEY_VAULTS;
 const KEY_DEVICE: &str = "device";
 const KEY_CLOCK: &str = "clock";
 
@@ -246,6 +258,17 @@ fn edit_in(
     let mut clock = clock(conn)?;
     let stamp = clock.tick(now_millis);
     kv_set(conn, KEY_CLOCK, &stamp.to_string())?;
+    queue(conn, space, record, stamp, change)
+}
+
+/// Merges an edit into its record and puts it in the outbox.
+fn queue(
+    conn: &Connection,
+    space: &str,
+    record: &str,
+    stamp: Stamp,
+    change: Change,
+) -> rusqlite::Result<()> {
     merge_into(conn, space, record, stamp, &change)?;
     let op = Op {
         record: record.to_owned(),
@@ -259,6 +282,20 @@ fn edit_in(
         [space, &body],
     )?;
     Ok(())
+}
+
+/// The record as the phone holds it, deleted or not.
+fn outer_record(conn: &Connection, space: &str, record: &str) -> rusqlite::Result<Record> {
+    let body: Option<String> = conn
+        .query_row(
+            "SELECT body FROM records WHERE space = ?1 AND id = ?2",
+            [space, record],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(body
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default())
 }
 
 /// What a record holds right now.
@@ -332,6 +369,13 @@ impl Local {
         if changes.is_empty() {
             return Ok(());
         }
+        // Whatever writes here writes plaintext. A vault takes sealed
+        // records only, through `edit_with`.
+        if self.is_vault(space) {
+            return Err(CoreError::Invalid {
+                reason: "this space holds sealed records".to_owned(),
+            });
+        }
         let fields: Vec<Option<String>> = changes
             .iter()
             .map(|change| match change {
@@ -364,6 +408,58 @@ impl Local {
             journal.first += 1;
         }
         Ok(())
+    }
+
+    /// Makes one edit of a vault's record. `make` is handed the stamp of the
+    /// edit and the record as held, and returns what to do; if it fails,
+    /// nothing is written. Not journalled: [`Local::undo_to`] does not
+    /// reach into vaults, so the app asks before it deletes.
+    pub fn edit_with(
+        &self,
+        space: &str,
+        record: &str,
+        now_millis: u64,
+        make: impl FnOnce(Stamp, &Record) -> Result<Change, CoreError>,
+    ) -> Result<(), CoreError> {
+        if !self.is_vault(space) {
+            return Err(CoreError::Invalid {
+                reason: "this space is not a vault".to_owned(),
+            });
+        }
+        let mut refused = None;
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let mut clock = clock(&tx)?;
+            let stamp = clock.tick(now_millis);
+            let outer = outer_record(&tx, space, record)?;
+            match make(stamp, &outer) {
+                Ok(change) => {
+                    kv_set(&tx, KEY_CLOCK, &stamp.to_string())?;
+                    queue(&tx, space, record, stamp, change)?;
+                    tx.commit()
+                }
+                Err(error) => {
+                    refused = Some(error);
+                    Ok(())
+                }
+            }
+        })?;
+        refused.map_or(Ok(()), Err)
+    }
+
+    /// Says which spaces are vaults: the ones of the latest listing.
+    pub fn set_vaults(&self, spaces: HashSet<String>) {
+        *self
+            .vaults
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = spaces;
+    }
+
+    pub fn is_vault(&self, space: &str) -> bool {
+        self.vaults
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(space)
     }
 
     /// A moment to go back to with [`Local::undo_to`].
@@ -860,5 +956,61 @@ mod tests {
         local.undo_to(0, 2_000).unwrap();
         assert!(local.records("gone").unwrap().is_empty());
         assert!(local.outbox("gone", 100).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn a_vault_takes_sealed_edits_only_and_they_are_not_journalled() {
+        let local = Local::open(":memory:").unwrap();
+        let vault = || -> HashSet<String> { ["vault".to_owned()].into() };
+        let set = |field: &str| Change::Set {
+            field: field.to_owned(),
+            value: "x".into(),
+        };
+        // Before it is known as a vault, a space is an ordinary one, and
+        // `edit_with` is for vaults.
+        assert!(
+            local
+                .edit_with("vault", "r", 1_000, |_, _| Ok(set("a")))
+                .is_err()
+        );
+        local.set_vaults(vault());
+        assert!(matches!(
+            local.edit("vault", "r", set("a"), 1_000),
+            Err(CoreError::Invalid { .. })
+        ));
+        assert!(matches!(
+            local.edit_all("vault", "r", vec![set("a")], 1_000),
+            Err(CoreError::Invalid { .. })
+        ));
+        assert_eq!(local.waiting().unwrap(), 0);
+
+        let mark = local.mark();
+        local
+            .edit_with("vault", "r", 1_000, |stamp, held| {
+                assert!(held.is_gone());
+                assert_eq!(stamp.millis, 1_000);
+                Ok(set("slot"))
+            })
+            .unwrap();
+        assert_eq!(local.mark(), mark);
+        assert_eq!(local.records("vault").unwrap().len(), 1);
+        assert_eq!(local.waiting().unwrap(), 1);
+        local.undo_to(mark, 2_000).unwrap();
+        assert_eq!(local.records("vault").unwrap().len(), 1);
+
+        // A refusal leaves no trace: no record, no outbox row, no stamp.
+        let refusal = CoreError::Invalid {
+            reason: "no".to_owned(),
+        };
+        let refused = local.edit_with("vault", "s", 5_000, |_, _| Err(refusal.clone()));
+        assert_eq!(refused, Err(refusal));
+        assert_eq!(local.records("vault").unwrap().len(), 1);
+        assert_eq!(local.waiting().unwrap(), 1);
+        local
+            .edit_with("vault", "s", 1_000, |stamp, _| {
+                assert_eq!(stamp.millis, 1_000);
+                Ok(set("slot"))
+            })
+            .unwrap();
     }
 }

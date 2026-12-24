@@ -21,17 +21,65 @@ pub struct Http {
     pub offline: AtomicBool,
     /// Requests reach the server, but its answers do not come back.
     pub lose_answers: AtomicBool,
+    /// Every request that went out: method, address and body.
+    pub log: Mutex<Vec<(String, String, Vec<u8>)>>,
+    /// Changes a request on its way out: a hostile network.
+    pub before: Mutex<Option<Rewrite>>,
+    /// Changes an answer on its way in: a hostile server.
+    pub after: Mutex<Option<Tamper>>,
+}
+
+pub type Rewrite = Box<dyn Fn(&mut HttpRequest) + Send + Sync>;
+pub type Tamper = Box<dyn Fn(&HttpRequest, HttpResponse) -> HttpResponse + Send + Sync>;
+
+impl Http {
+    /// Everything sent so far to addresses with `part` in them, with the
+    /// body as text.
+    pub fn sent_to(&self, part: &str) -> Vec<String> {
+        self.log
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, url, _)| url.contains(part))
+            .map(|(_, _, body)| String::from_utf8_lossy(body).into_owned())
+            .collect()
+    }
+
+    pub fn tamper(
+        &self,
+        tamper: impl Fn(&HttpRequest, HttpResponse) -> HttpResponse + Send + Sync + 'static,
+    ) {
+        *self.after.lock().unwrap() = Some(Box::new(tamper));
+    }
+
+    pub fn rewrite(&self, rewrite: impl Fn(&mut HttpRequest) + Send + Sync + 'static) {
+        *self.before.lock().unwrap() = Some(Box::new(rewrite));
+    }
+
+    pub fn honest(&self) {
+        *self.after.lock().unwrap() = None;
+        *self.before.lock().unwrap() = None;
+    }
 }
 
 #[async_trait::async_trait]
 impl Transport for Http {
-    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+    async fn send(&self, mut request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        if let Some(rewrite) = self.before.lock().unwrap().as_ref() {
+            rewrite(&mut request);
+        }
         if self.offline.load(Ordering::Relaxed) {
             return Err(TransportError::Failed {
                 reason: "no network".to_owned(),
             });
         }
         self.sent.fetch_add(1, Ordering::Relaxed);
+        self.log.lock().unwrap().push((
+            request.method.clone(),
+            request.url.clone(),
+            request.body.clone().unwrap_or_default(),
+        ));
+        let asked = request.clone();
         let failed = |e: reqwest::Error| TransportError::Failed {
             reason: e.to_string(),
         };
@@ -59,10 +107,14 @@ impl Transport for Http {
             })
             .collect();
         let body = response.bytes().await.map_err(failed)?.to_vec();
-        Ok(HttpResponse {
+        let answer = HttpResponse {
             status,
             headers,
             body,
+        };
+        Ok(match self.after.lock().unwrap().as_ref() {
+            Some(tamper) => tamper(&asked, answer),
+            None => answer,
         })
     }
 }

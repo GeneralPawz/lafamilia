@@ -220,5 +220,6 @@ private fun problem(state: UiState): String? {
         is CoreException.Server -> stringResource(R.string.app_error_generic, "${error.status} ${error.code}")
         is CoreException.Invalid -> stringResource(R.string.app_error_generic, error.reason)
         is CoreException.Storage -> stringResource(R.string.app_error_generic, error.reason)
+        is CoreException.Health -> stringResource(R.string.app_error_generic, "health ${error.problem}")
     }
 }

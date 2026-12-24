@@ -23,8 +23,28 @@ use crate::{Core, CoreError, parse, refusal};
 pub(crate) const KEY_HOUSEHOLDS: &str = "households";
 pub(crate) const KEY_PENDING_INVITATION: &str = "pending_invitation";
 
+/// How much goes to the server in one request.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Batch {
+    /// At most this many operations.
+    ops: usize,
+    /// And, once there is more than one, at most about this many bytes.
+    bytes: usize,
+}
+
 /// As many operations as the server takes in one request.
 const BATCH: usize = 500;
+
+/// What a space takes. The server answers 413 above 2 MB, and a sealed entry
+/// is up to 44 KB: a vault's batches are cut by size too.
+const PLAIN: Batch = Batch {
+    ops: BATCH,
+    bytes: usize::MAX,
+};
+pub(crate) const SEALED: Batch = Batch {
+    ops: 40,
+    bytes: 1_000_000,
+};
 
 /// What a member of a household may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +87,9 @@ pub struct MemberInfo {
     pub person_id: String,
     pub name: String,
     pub role: MemberRole,
+    /// Somebody without a phone of their own, whom the household's
+    /// grown-ups manage.
+    pub managed: bool,
 }
 
 /// A household the signed-in person belongs to.
@@ -105,6 +128,7 @@ fn info(household: Household) -> Option<HouseholdInfo> {
                 person_id: m.person_id,
                 name: m.name,
                 role: m.role.into(),
+                managed: m.managed,
             })
             .collect(),
     })
@@ -206,7 +230,7 @@ fn path_part(text: &str, what: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-fn household_path(household: &str) -> Result<String, CoreError> {
+pub(crate) fn household_path(household: &str) -> Result<String, CoreError> {
     path_part(household, "household id")?;
     Ok(format!("{}/{household}", family_paths::HOUSEHOLDS))
 }
@@ -545,17 +569,37 @@ impl Core {
             for space in std::iter::once(household.shared_space).chain(household.personal_space) {
                 // The photos first: nobody may see a record before its photo.
                 self.upload_photos(&space, &mut summary).await?;
-                self.sync_space(&space, &mut summary).await?;
+                self.sync_space(&space, &mut summary, PLAIN).await?;
             }
         }
+        self.sync_vaults(&mut summary).await?;
         Ok(summary)
     }
 }
 
 impl Core {
-    async fn sync_space(&self, space: &str, summary: &mut SyncSummary) -> Result<(), CoreError> {
+    pub(crate) async fn sync_space(
+        &self,
+        space: &str,
+        summary: &mut SyncSummary,
+        batch: Batch,
+    ) -> Result<(), CoreError> {
         loop {
-            let (rows, last) = self.local.outbox(space, BATCH)?;
+            let (mut rows, mut last) = self.local.outbox(space, batch.ops)?;
+            // More waits than goes now: cut by count, or by size.
+            let mut more_waits = rows.len() >= batch.ops;
+            if batch.bytes < usize::MAX {
+                let mut size = 0usize;
+                let cut = rows.iter().enumerate().position(|(i, (_, op))| {
+                    size = size.saturating_add(serde_json::to_vec(op).map_or(0, |b| b.len()));
+                    i > 0 && size > batch.bytes
+                });
+                if let Some(cut) = cut {
+                    rows.truncate(cut);
+                    last = rows.last().map_or(0, |(n, _)| *n);
+                    more_waits = true;
+                }
+            }
             let sent = rows.len() as u32;
             let request = SyncRequest {
                 space: space.to_owned(),
@@ -578,7 +622,7 @@ impl Core {
                         now_millis(),
                     )?;
                     summary.sent += sent;
-                    if !answer.more && sent < BATCH as u32 {
+                    if !answer.more && !more_waits {
                         return Ok(());
                     }
                 }
@@ -714,7 +758,7 @@ impl Core {
     }
 
     /// Like [`Core::call`], for an answer that has no body.
-    async fn call_empty(&self, method: &str, path: &str) -> Result<(), CoreError> {
+    pub(crate) async fn call_empty(&self, method: &str, path: &str) -> Result<(), CoreError> {
         let url = format!("{}{path}", self.server()?.url);
         let response = self.authorized(method, &url, None).await?;
         if (200..300).contains(&response.status) {
