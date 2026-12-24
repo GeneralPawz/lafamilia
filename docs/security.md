@@ -56,14 +56,19 @@ run it whom you would also hand your family calendar to.
   the person to check who may read. A server can also withhold or delete
   health data and show it a stale state. It cannot read entries. A phone that
   knows the people involved does not accept a vault that nobody it knows
-  signed, nor a roster that a keeper of the one before did not sign, nor a
-  key other than the one it remembered; a phone that has never seen them
-  takes the server's word (first contact, above). A server can keep a removal
+  signed, nor a roster that a keeper of the one before did not sign. Nobody
+  the household does not list is remembered at first contact, and somebody
+  the server shows under another id or name is a changed key, also when a
+  vault of theirs is what shows them: they are not believed until the person
+  says that they know them. A phone that has never seen them takes the
+  server's word (first contact, above). A server can keep a removal
   from reaching a phone or show two guardians different states, and a
   guardian whom a phone still lists as a keeper, because the removal has not
   reached it, can sign with the server's help until the phone has made a new
   key without them. A listing that does not open, whether it is locked or
-  garbled or withholds a grant, never replaces the keys a phone has.
+  garbled or withholds a grant, never replaces the keys a phone has; a vault
+  whose newer state a phone cannot open only receives, and no roster is
+  signed on the older one.
 - **Who looks after a child's vaults** is decided when they are set up or a
   guardian is added. Changing a member's role later takes nothing away and
   gives nothing.
@@ -79,13 +84,19 @@ run it whom you would also hand your family calendar to.
   written since. Only starting over closes that. A guardian who starts over
   loses the right to keep a child's vaults, and another guardian adds her
   again under her new key; she gets the vaults back, also on a new phone.
-- **The server remembers the ids of vaults that were erased**, so that
-  nobody puts one back with an old chain; it does not remember what was in
-  them. A backup from before the erasure does not know it, and a vault
-  erased since is not remembered by a server restored from it.
+- **The server remembers the ids of vaults that were erased**, and whose
+  they were, so that nobody puts one back with an old chain; it does not
+  remember what was in them. Only a vault of the same person is refused, so
+  that a member who made a vault under the id of one the server had lost
+  cannot keep its owner from bringing hers back. A backup from before the
+  erasure does not know it, and a vault erased since is not remembered by a
+  server restored from it. An answer "erased" never makes a phone delete its
+  copy: the person does that.
 - **A person who is removed from the household** while they keep a child's
   vault can be named by an admin (`leave_vaults`): the vaults stay, and an
   admin of the child's household may erase those that no keeper reaches.
+  They do not stand in the way of setting the child up, and an admin
+  erases them with `health_erase_stranded`.
 - **A phone rings for a child's medicine only** once the keepers' keys have
   been checked by scanning codes, or when the person set the vaults up
   themself; a vault taken on the server's word does not ring.
@@ -105,7 +116,8 @@ run it whom you would also hand your family calendar to.
   old state to a phone that never saw a newer one cannot be told from the
   truth. A person brings lost health vaults back on command, area by area;
   one that another phone made anew meanwhile is not made twice, its entries
-  are copied over.
+  are copied over, but only into a vault that somebody who keeps the lost one
+  signed, and never into one shown as a second vault of its area.
 - **A server whose clock was ahead** can make one record wait until that
   time has passed on the phone; other records go on.
 - **At most 500 epochs** per vault: a vault that would pass this must be made anew.
