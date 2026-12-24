@@ -36,7 +36,7 @@ run it whom you would also hand your family calendar to.
 | Another user of the server's machine reads the data | The data folder is 0700 and the database 0600 (also `-wal` and `-shm`), whatever the umask; an older folder of the server's user is tightened at the next start. |
 | A restored backup brings back an ended sign-in | A restore ends every sign-in and unused invitation; everybody signs in again (`--keep-sign-ins` for a move to another machine). |
 | A harmful file as a photo | Only JPEG, PNG and WebP by their content, at most 8 MB, never served as anything a browser would run. |
-| A member who should not be one any more | An admin removes them; their phone deletes what the household shares at its next contact. What they saw or copied before, nobody can take back. |
+| A member who should not be one any more | An admin removes them; their phone deletes what the household shares at its next contact. Health vaults they keep stay on their phone, since they are theirs and may be the only copy. What they saw or copied before, nobody can take back. |
 | The push service of a closed app (optional, UnifiedPush) | It learns that a phone of the household was woken, and when: that something changed, never what or why. Every message is the same four bytes, encrypted for the phone. The service is the person's own choice (ntfy at home, or a public one). The server only calls `https` push addresses on the open internet, or hosts named in `push_hosts` (ADR 10). |
 
 ## Known limits
@@ -55,10 +55,15 @@ run it whom you would also hand your family calendar to.
   newer state. A phone that has just been recovered cannot know, and asks
   the person to check who may read. A server can also withhold or delete
   health data and show it a stale state. It cannot read entries. A phone that
-  knows the people involved does not accept a key, a reader or a vault it
-  made up; a phone that has never seen them takes the server's word (first
-  contact, above), and a server can keep a removal from reaching a phone or
-  show two guardians different states.
+  knows the people involved does not accept a vault that nobody it knows
+  signed, nor a roster that a keeper of the one before did not sign, nor a
+  key other than the one it remembered; a phone that has never seen them
+  takes the server's word (first contact, above). A server can keep a removal
+  from reaching a phone or show two guardians different states, and a
+  guardian whom a phone still lists as a keeper, because the removal has not
+  reached it, can sign with the server's help until the phone has made a new
+  key without them. A listing that does not open, whether it is locked or
+  garbled or withholds a grant, never replaces the keys a phone has.
 - **Who looks after a child's vaults** is decided when they are set up or a
   guardian is added. Changing a member's role later takes nothing away and
   gives nothing.
@@ -71,11 +76,36 @@ run it whom you would also hand your family calendar to.
   epochs they could read if the server helps.
 - **A recovery sheet that was replaced** still opens an older box that
   somebody kept, such as a backup of the server, and with it everything
-  written since. Only starting over closes that.
-- **Restoring the server from a backup** is noticed by the phones (a new
-  generation), which send again what they wrote; what other people wrote
-  and no phone holds any more is lost. A server that shows an old state
-  to a phone that never saw a newer one cannot be told from the truth.
+  written since. Only starting over closes that. A guardian who starts over
+  loses the right to keep a child's vaults, and another guardian adds her
+  again under her new key; she gets the vaults back, also on a new phone.
+- **The server remembers the ids of vaults that were erased**, so that
+  nobody puts one back with an old chain; it does not remember what was in
+  them. A backup from before the erasure does not know it, and a vault
+  erased since is not remembered by a server restored from it.
+- **A person who is removed from the household** while they keep a child's
+  vault can be named by an admin (`leave_vaults`): the vaults stay, and an
+  admin of the child's household may erase those that no keeper reaches.
+- **A phone rings for a child's medicine only** once the keepers' keys have
+  been checked by scanning codes, or when the person set the vaults up
+  themself; a vault taken on the server's word does not ring.
+- **Names are compared** without invisible characters and with the case
+  folded, but not by full Unicode normalisation: a name written with other
+  look-alike letters can be a new person. While somebody pinned has left the
+  household, every new person is shown as a changed key until accepted.
+- **Signing out asks** before it deletes a health key, and so does every
+  other end of a sign-in that would. The phone's own store holds what each
+  vault is for (the area), which the server never learns.
+- **Restoring the server from a backup** with `lafamilia-server restore`, at
+  the same address or another, is noticed by the phones (a new generation),
+  which send again what they hold of health vaults, whoever wrote it, and
+  what they wrote in the household; what other people wrote there and no
+  phone holds any more is lost. A data folder put back by hand, without the
+  command, has no new generation and is not noticed. A server that shows an
+  old state to a phone that never saw a newer one cannot be told from the
+  truth. A person brings lost health vaults back on command, area by area;
+  one that another phone made anew meanwhile is not made twice, its entries
+  are copied over.
 - **A server whose clock was ahead** can make one record wait until that
   time has passed on the phone; other records go on.
 - **At most 500 epochs** per vault: a vault that would pass this must be made anew.

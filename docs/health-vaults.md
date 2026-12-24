@@ -26,7 +26,7 @@ unencrypted, and it is not built until that is decided.
 1. **Emergency card in the clear.** It is the one exception to "the admin sees only ciphertext". It is built last and stands alone, so it can be dropped or changed cheaply.
 2. **QR direction.** The plan can be read as "the old phone shows the code". I reversed it, because then a photographed QR is worthless.
 3. **Children without a phone** become managed members. The plan names them, but they do not exist yet, and without them a toddler cannot have an illness diary. Task 2 adds them.
-4. The plan demands an **independent crypto review** before M6 ships. It has been done once; the findings are fixed as described below, and a second look at `trust.rs`, `change_members` and the server's shared check is still open.
+4. The plan demands an **independent crypto review** before M6 ships. It has been done once; the findings are fixed as described below, and the third review's findings are closed as described below, and a look at which vault is written to after a listing (`Session::load`) and at bringing vaults back (`restore_one`) is still wanted.
 
 ## 1. How vault data travels
 
@@ -94,6 +94,12 @@ A phone takes a key only if it matches the roster, whoever sealed it. It accepts
 
 Judged in this order: the chain verifies and is for this vault and subject (else `Untrusted`); it does not fall behind what the phone remembers, by epoch and digest (else `WentBack`); a roster signed by the phone's own key is accepted; a known signer must be the pinned key (else `KeyChanged`); otherwise first contact pins the signer. A listing that is refused never replaces an entry that was trusted; the entry is kept and flagged. A vault this person keeps that is missing from the listing is kept and flagged `Missing`, and what waits for it stays. Writing goes on under the newest key it knows, and waits in the outbox until the server shows an honest state.
 
+Rule 6 (the signers) starts after the last roster that was signed with a key pinned now: that roster's signer vouches for what came before, so a guardian who started over on a new phone, and anybody who has her new key pinned, accept a chain whose first roster carries her old key.
+
+**What the phone holds of a vault** (`Kept`): the last state that really opened here (chain, grant, boxes) with its area, and, beside it, the newest accepted listing if that has not opened. A listing replaces the state held only when it opens in an unlocked session, and the keys that opened before stay. While the phone is locked, or if the listing does not open (a grant that is garbled or withheld, a box that is wrong), both are kept: the state that opened is used and shown with the problem (`Unreadable`, `NotAllowed`), and the listing is tried again when it changes. A vault that does not open now still holds its area, which the phone's own store keeps: it is not secret from somebody who has the phone's database, and the server never learns it.
+
+**Which vault is written to.** Of the vaults of one person and area the first is the vault, and a second one is not trusted (`Untrusted`). First comes one that this person signed themself, then the order the vaults were accepted in. For their own vaults, one that the server still lists comes before one it lost (`Missing`). The area comes from the grant, or from what the phone kept when the vault did not open.
+
 ### Areas
 `1` fitness, `2` illness, `3` cycle, `4` cycle forecast. The area is inside the grant's plaintext, so the server never sees it. All four vaults are made together at set-up, in random order, so their existence says nothing.
 
@@ -113,9 +119,14 @@ Judged in this order: the chain verifies and is for this vault and subject (else
 
 **Sign-out rules**
 - An involuntary end, or another address, only locks. Identity, pins, sealed records and unsent edits stay. Otherwise an expired session could lose the only key, or a hostile server could force a fresh first-trust by answering 401.
-- `sign_out` and `forget_server` remove everything of health. Another person signing in does so only after `finish_sign_in` failed with `HealthOfOther { name }`, the app asked, and `allow_health_wipe()` was called (good for one sign-in, kept in memory only). The failed sign-in has dropped its tokens and spent its one-time code, so the app starts the sign-in again after the person agreed; nothing was changed before that.
+- `sign_out` and `forget_server` remove everything of health. Both fail with `HealthOfOther { name }` while a health identity is on the phone (one that cannot be read counts as there), whatever `health_state()` says: after a restore from before the set-up it says `NotSetUp` and the key is still here. The app asks, calls `allow_health_wipe()` and tries again; the CLI asks for `logout --delete-health-key`. Another person signing in does so likewise: `finish_sign_in` failed with `HealthOfOther { name }`, the app asked, and `allow_health_wipe()` was called. The consent is kept in memory only and ends with the next sign-in, sign-out or forgetting of the server, whatever comes of it. The failed sign-in has dropped its tokens and spent its one-time code, so the app starts the sign-in again after the person agreed; nothing was changed before that.
 - A vault this person keeps that is missing from the listing stays on the phone until they say it may go (`health_forget_vaults`). One they only read is removed. Every id let go of goes into `gone` and is never taken again. The phone also remembers, for each person, who kept their vaults last and with which keys (`keepers_of`), so that letting go of vaults never leads back to a first contact. Only `health_forget_person(person)` lets go of that, on purpose.
-- `health_restore_vaults(person)`, on the person's command only, makes vaults again on a server that lost them (a backup from before): the same id, the whole stored chain, grants for the last roster, then the phone sends its own slots again. After a restore from before the set-up, `health_set_up` with the identity still on the phone leads to these missing vaults, not to a second set.
+- `health_restore_vaults(person)`, on the person's command only, brings back vaults that a server lost (a backup from before), each area by itself:
+  - for an area of which the server lists another vault of the person, nothing is made: two vaults of one area split the people who use them for good. What the lost vault holds is copied into the listed one, through the ordinary merge of records, with the stamps inside and out kept where the slot allows it (a record the listed vault has read already adds nothing, so repeating changes nothing), and the lost one is let go of (`gone`). Both vaults must open here and the phone must keep the listed one.
+  - otherwise the vault is made again under the same id with the whole stored chain and grants for the last roster, and then the phone sends what it holds of the vault again: the slots and deletions of every device, not only its own, since a phone that took over the person's keys holds what the replaced ones wrote. A reader of the last roster who has left the household or has a new key does not stop it: the area first gets one more roster, signed by this person, in which that reader is listed without the key (`given: false`, not a keeper). The same step takes a reader out of a vault that is `Missing`; it is kept on the phone and goes with the chain.
+  - if the server answers 409 `erased`, a keeper erased the vault on purpose: the phone lets go of it and returns that error. The other areas are done first, and the first error is returned at the end.
+
+  After a restore from before the set-up, `health_set_up` with the identity still on the phone leads to these missing vaults, not to a second set.
 
 ### Set-up (first use only)
 1. Reuse the identity in SecureStore if it belongs to this person, else generate one and store it **first**.
@@ -151,6 +162,7 @@ A comparison code would add only the "photo plus hostile server" case, so it is 
 
 ### Trust in other people's keys
 - First sight pins the key the server gives (`New`, then `Unverified`), and the name the server gave with it. A pinned person is always shown under the pinned name. If the person is gone from the household, the server renamed them, or a new id carries a pinned name (trimmed, case-insensitive), trust is `Changed` and sharing refuses until `health_accept_key` (which stores the new name) or a scan of their code. A real rename is confirmed the same way.
+- Names are compared without control, format and variation characters and combining marks, with spaces of any kind made one, full-width forms as plain ones, accented Latin-1 letters as plain ones, and the case folded (ß as `ss`). A full NFKC would need a Unicode table, and no crate in the lockfile has one; the fold covers what a look-alike name needs and no more. While somebody pinned is gone from the household, every new id is `Changed` until it is accepted, whatever its name.
 - Verification QR: `lafamilia-verify:1:<person_id>:<b64url pk>`. Scanning compares with the server's key. Equal gives `Verified`, unequal gives `KeyMismatch` and changes nothing. Each side scans the other once.
 - If the server later shows another key, trust is `Changed`. Sharing refuses until the person accepts or verifies the new key.
 - A key swapped at **first** contact is found only by the QR check. The UI says "not checked yet".
@@ -166,12 +178,12 @@ A new reader sees the whole vault, past included; the UI says so. The removed pe
 
 **Who is a reader.** `HealthVault.readers` lists every member of the roster the phone accepted, also those the server does not list in the household (`known: false`, shown under the pinned name or a short id). Each can be taken out. When a person given a key no longer shares a household, a refresh on an unlocked keeper makes one epoch without them, once per roster, and a vault is repaired at most three times a day.
 
-**A server that was restored** gets a new random `generation` (in `meta`, renewed by `restore`), sent with every sync answer. A phone that sees it change forgets its cursors and queues every field and slot stamped by this device again, so what the old backup lacks is sent anew. The first generation a phone sees changes nothing.
+**A server that was restored** gets a new random `generation` (in `meta`, renewed by `restore`), sent with every sync answer. A phone that sees it change forgets its cursors and queues the operations of its records again, so what the old backup lacks is sent anew: in a household's space those stamped by this device, in a vault those of every device, deletions included. Connecting to another address does not forget the generation, so a server restored at a new address is noticed too. The first generation a phone sees changes nothing, and a second change in one sync ends the sync with an error (502 `generation`) instead of keeping it busy for ever.
 
 **Epochs never go back:** a listing below the highest seen (`WentBack`) is refused and the phone keeps its entry. If the listed chain is a true prefix of what the phone holds and it keeps the vault, it sends the missing epochs again, so a server restored from a backup is repaired.
 
 ### Losing everything
-`health_start_over` makes a new identity. In one transaction the server replaces the key, deletes the person's holder rows, their own vaults, and any child vault left without a keeper who holds the key. A child's vault survives if another guardian holds it. Readers of others' vaults must be re-shared, and everyone else sees `Changed` until they accept the new key. After a loss on the server, `health_restore_vaults(person)` makes the vaults again from the phone's chain, or `health_forget_vaults(person)` lets a phone give up the copies it kept. A guardian who started over is listed without the right to keep until they are added again, and the key they had signs nothing more.
+`health_start_over` makes a new identity. In one transaction the server replaces the key, deletes the person's holder rows, their own vaults, and any child vault left without a keeper who holds the key. A child's vault survives if another guardian holds it. Readers of others' vaults must be re-shared, and everyone else sees `Changed` until they accept the new key. After a loss on the server, `health_restore_vaults(person)` makes the vaults again from the phone's chain, or `health_forget_vaults(person)` lets a phone give up the copies it kept. A guardian who started over is listed without the right to keep until they are added again, and the key they had signs nothing more. Whoever is not given a new key keeps nothing in the roster, so a person who left the household cannot sign the next roster.
 
 A new recovery key replaces the box on the server. The old sheet still opens an older box that somebody kept (a backup of the server), and with it the identity and everything written since, because the identity itself does not change. Only `health_start_over` closes that.
 
@@ -261,6 +273,8 @@ CREATE TABLE vault_ops (
   seq INTEGER NOT NULL, record TEXT NOT NULL, field TEXT NOT NULL, stamp TEXT NOT NULL,
   body TEXT NOT NULL, PRIMARY KEY (vault_id, seq), UNIQUE (vault_id, stamp, record)) STRICT;
 CREATE INDEX vault_ops_by_record ON vault_ops(vault_id, record, field);
+-- a later entry: the ids of vaults a keeper erased
+CREATE TABLE erased_vaults (id TEXT PRIMARY KEY, erased_at INTEGER NOT NULL) STRICT;
 ```
 
 ### Permission helpers (`crates/server/src/vaults.rs`)
@@ -278,9 +292,9 @@ CREATE INDEX vault_ops_by_record ON vault_ops(vault_id, record, field);
 | `POST /v1/keys/links` | self | Store for 600 s, at most 5 per person (429 `too_many_links`) |
 | `GET`, `DELETE /v1/keys/links/{id}` | same person | 404 until present |
 | `GET /v1/vaults` | anyone signed in | Vaults where the caller holds the newest key: every roster, and the caller's grant |
-| `POST /v1/vaults` | the subject or an allowed guardian | Create a batch with first rosters; `known` must equal the subject's current number of vaults, else 409 `vaults_exist`; once the person has vaults only a keeper may make more; at most 8 per person. Answers 201 without a body |
+| `POST /v1/vaults` | the subject or an allowed guardian | Create a batch with first rosters, or a vault again with the chain its keeper holds; `known` must equal the subject's current number of vaults that some keeper reaches, else 409 `vaults_exist`; once the person has vaults only a keeper may make more; at most 8 per person. 409 `erased` for the id of a vault a keeper erased. Answers 201 without a body |
 | `POST /v1/vaults/{id}/epochs` | a keeper of the newest roster | The next epochs, the box of the previous key, and the grants of the last one, in one transaction. 409 `epoch`, 409 `key_changed`; 400 `invalid_roster`, `invalid_keeper`, `invalid_grant`, `invalid_recipient`, `too_many_epochs` |
-| `DELETE /v1/vaults/{id}` | a keeper | Erases vault and entries |
+| `DELETE /v1/vaults/{id}` | a keeper; an admin of a household of the subject, if no keeper reaches the vault any more | Erases vault and entries, and remembers its id |
 | `POST /v1/households/{id}/members` | household admin | `{name}`: a managed member with role `child`, no identity |
 
 The server checks the chain (signatures, digests, that the signer kept the roster before), that the caller keeps the vault, that every given member has a grant and nobody else has, that recipients share a household with the subject and have keys, and that the keys in the rosters are their current ones. It cannot check that a grant opens. Unknown and not-allowed vaults both answer 404. Creating, advancing and deleting send `live.changed(vault)`. `purge_expired` also clears `key_links`.
@@ -305,7 +319,7 @@ pub struct Vaults { pub vaults: Vec<Vault> }
 pub struct Vault { pub id: String, pub person_id: String, pub epochs: Vec<VaultEpoch>, pub grant: Option<String> }
 pub struct VaultEpoch { pub roster: String, pub signature: String, pub previous: Option<String> }  // previous: box of the key before
 pub struct NewVaults { pub person_id: String, pub known: u32, pub vaults: Vec<NewVault> }
-pub struct NewVault { pub id: String, pub first: VaultEpoch, pub grants: Vec<NewGrant> }
+pub struct NewVault { pub id: String, pub epochs: Vec<VaultEpoch>, pub grants: Vec<NewGrant> }  // one roster for a new vault, the whole chain for one made again
 pub struct NewGrant { pub person_id: String, pub sealed: String }
 pub struct AdvanceVault { pub epoch: u32, pub epochs: Vec<VaultEpoch>, pub grants: Vec<NewGrant> }
 pub struct NewManagedMember { pub name: String }
@@ -366,7 +380,7 @@ impl Core {
   pub async fn add_managed_member(&self, household: String, name: String) -> Result<(), CoreError>;
 }
 ```
-`HealthVault { person_id, name, area, can_write, readers: Vec<VaultReader { person_id, name, trust, manages }>, problem: Option<HealthProblem> }`. `readers` are the members of the newest trusted roster, without oneself. `HealthMember` carries the key shown, so that `health_accept_key(person, key)` accepts exactly what the person saw. `HealthState::Unlocked` has `readers_checked`, false after a recovery until `health_readers_checked()`. `HealthProblem` includes `Missing` and `Untrusted`.
+`HealthVault { person_id, name, area, can_write, readers: Vec<VaultReader { person_id, name, known, trust, needs_reshare, manages }>, problem: Option<HealthProblem>, unreadable, rings }`. `rings` says whether this phone rings for the medicine of the vault, so that the screen can say where it does not (see Medication reminders). `readers` are the members of the newest trusted roster, without oneself. `HealthMember` carries the key shown, so that `health_accept_key(person, key)` accepts exactly what the person saw. `HealthState::Unlocked` has `readers_checked`, false after a recovery until `health_readers_checked()`. `HealthProblem` includes `Missing` and `Untrusted`.
 
 **State from local facts:** no own key known is `NotSetUp`. Key known but no secret is `KeysElsewhere` or `WaitingForLink`. Secret's public key differs is `KeysReplaced`. Otherwise `Locked` or `Unlocked`.
 
@@ -422,7 +436,7 @@ Two choices: **"Dates and forecast only"** shares the forecast vault, **"Everyth
 
 ### Medication reminders while locked
 - `Core::reminders()` also returns doses when `person` is the signed-in person. It builds a **temporary** session from SecureStore, reads only illness vaults, and drops it. No plaintext schedule is ever stored.
-- A dose rings for the people in `remind`, unless an intake for that day and time exists.
+- A dose rings for the people in `remind`, unless an intake for that day and time exists. A phone rings only for an illness vault that opens and that its person set up themself, or whose keepers' keys they checked by scanning their codes (`HealthVault.rings`). A guardian's phone therefore rings for a child's medicine once the keepers' keys are checked, or the person set the vaults up themself; one that took the vaults on the server's word at first contact does not ring, and the screen where the people to remind are chosen says so.
 - New `AgendaKind::Medication`; `id` and `key` = `med|vault|medication|day|HH:MM`.
 - `title` is **empty** unless the person turned "discreet" off (`HealthPrefs { discreet: true, ask_to_unlock: false }`, per phone). The app then shows a neutral text.
 - The notification's "Taken" and "Skipped" call `answer_dose`.
@@ -469,8 +483,8 @@ bad8e9b008ffbf6ce1ab085eb1ee5a3e51a7b190cb53a8b8f564126ddc05e113
 (seal deterministically inside the test with the fixed nonce, compare the hash)
 previous (epoch 2 wraps epoch 1)
 01000102030405060708090a0b0c0d0e0f10111213141516170325fd52012a3807806f679302d87e6f6865b79e7b2479e93b74d0830c0fb1a896454b62854711eea00af50ac67f634e
-grant (epoch 1, subject ada, sender ada=A, recipient bea=B, area 3)
-017b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14d21cfd41199051c35612d43e5823bc4a516570c186bedf72d35a550430c65654804092a353ecb4af4b67c2e08b6a920d3b
+grant (HPKE Base, ephemeral key E; epoch 1, subject ada, recipient bea=B, area 3)
+017b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b1427da7367516957c0ec597a46b7ae047950a913a6030044408e6d64853cca721737a19866f83391eda9ffb9633dee9276ff
 recovery key of bytes 00..0f
 000G-40R4-0M30-E209-185G-R38E-1YTW-4545
 recovery wrap key for ada
