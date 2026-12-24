@@ -26,7 +26,7 @@ use crate::error::{ApiError, oauth_error, with_no_store};
 use crate::oidc::{Identity, OidcError};
 use crate::pages::{Problem, lang_of, problem};
 use crate::secrets;
-use crate::source::{client_ip, source_of};
+use crate::source::{client_ip, network_of, source_of};
 use crate::store::{
     self, Admission, CodeOutcome, CodeRow, NewTokens, PendingLogin, Person, Purpose, RefreshOutcome,
 };
@@ -251,9 +251,10 @@ pub async fn start_login(
         expires_at: now + store::PENDING_SECONDS,
     };
     let source_digest = state.key.source_digest(source_of(source));
+    let network_digest = state.key.source_digest(network_of(source));
     let admission = state
         .db
-        .call(move |conn| store::insert_pending(conn, &login, &source_digest, now))
+        .call(move |conn| store::insert_pending(conn, &login, &source_digest, &network_digest, now))
         .await
         .map_err(|error| {
             tracing::error!(%error, "a sign-in could not be remembered");

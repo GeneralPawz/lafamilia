@@ -394,6 +394,12 @@ const MIGRATIONS: &[&str] = &[
         failures INTEGER NOT NULL DEFAULT 0
     ) STRICT;
     ",
+    // 12: the network a pending sign-in started from (an IPv6 /48), so that
+    // one line with many /64 sources cannot fill the table.
+    "
+    ALTER TABLE pending_logins ADD COLUMN network_digest BLOB;
+    CREATE INDEX pending_logins_network ON pending_logins(network_digest);
+    ",
 ];
 
 /// The schema version this server writes and understands.

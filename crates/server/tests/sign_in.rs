@@ -810,6 +810,22 @@ async fn one_source_is_stopped_at_its_limit_while_another_goes_on() {
 }
 
 #[tokio::test]
+async fn one_ipv6_network_cannot_fill_the_room_with_many_sources() {
+    let (_provider, server) = one_provider().await;
+    // 20 hosts in each of 3 /64 networks of one /48 make 60, the limit of
+    // the /48; the fourth /64 is refused, though no source is over its own.
+    for net in 0..3 {
+        fill(&server, |host| format!("2001:db8:0:{net:x}::{:x}", host + 1)).await;
+    }
+    let (status, retry, _) = start_from(&server, Some("2001:db8:0:3::1")).await;
+    assert_eq!(status, 429);
+    assert!(retry.is_some());
+    // Somebody else, on IPv6 or IPv4, still signs in.
+    assert_eq!(start_from(&server, Some("2001:db8:1::1")).await.0, 302);
+    assert_eq!(start_from(&server, Some("198.51.100.7")).await.0, 302);
+}
+
+#[tokio::test]
 async fn finishing_a_sign_in_frees_its_place() {
     let (_provider, server) = one_provider().await;
     // Nineteen unfinished ones, then one that goes through to the end: that

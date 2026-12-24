@@ -16,6 +16,10 @@ type Result<T> = std::result::Result<T, rusqlite::Error>;
 pub const MAX_PENDING_LOGINS: i64 = 2_000;
 /// How many unfinished sign-ins one source may have.
 pub const MAX_PENDING_PER_SOURCE: i64 = 20;
+/// How many unfinished sign-ins one network (an IPv6 /48, or the IPv4
+/// address) may have: a /56 holds 256 sources, and a line must not be able
+/// to fill the table with them.
+pub const MAX_PENDING_PER_NETWORK: i64 = 60;
 /// A sign-in at the provider must come back within this time.
 pub const PENDING_SECONDS: i64 = 600;
 /// An app must redeem its code within this time.
@@ -229,7 +233,7 @@ pub struct PendingLogin {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Admission {
     Stored,
-    /// Too many are waiting for everybody together.
+    /// Too many are waiting for everybody together and none could make room.
     Busy,
     /// This source has too many waiting; a place frees in this many seconds.
     SourceBusy {
@@ -237,14 +241,18 @@ pub enum Admission {
     },
 }
 
-/// Remembers a sign-in that goes to the provider now, for the source whose
-/// digest is given. Counting the rows of a source needs nothing else: a row
-/// that finishes or expires is gone and no longer counts. The source's own
-/// limit is checked before the one for everybody.
+/// Remembers a sign-in that goes to the provider now, for the source and the
+/// network whose digests are given. Counting the rows needs nothing else: a
+/// row that finishes or expires is gone and no longer counts. The limits of
+/// the source and of its network are checked first. When the table is full,
+/// the oldest waiting row of the network that holds the most rows makes room,
+/// so whoever fills the table loses their own rows and nobody else is shut
+/// out.
 pub fn insert_pending(
     conn: &mut Connection,
     login: &PendingLogin,
     source_digest: &[u8],
+    network_digest: &[u8],
     now: i64,
 ) -> Result<Admission> {
     let tx = conn.transaction()?;
@@ -258,9 +266,30 @@ pub fn insert_pending(
         let retry_after = soonest.map_or(1, |at| (at - now + 1).max(1));
         return Ok(Admission::SourceBusy { retry_after });
     }
+    let (from_network, soonest): (i64, Option<i64>) = tx.query_row(
+        "SELECT count(*), min(expires_at) FROM pending_logins WHERE network_digest = ?1",
+        [network_digest],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if from_network >= MAX_PENDING_PER_NETWORK {
+        let retry_after = soonest.map_or(1, |at| (at - now + 1).max(1));
+        return Ok(Admission::SourceBusy { retry_after });
+    }
     let waiting: i64 = tx.query_row("SELECT count(*) FROM pending_logins", [], |row| row.get(0))?;
     if waiting >= MAX_PENDING_LOGINS {
-        return Ok(Admission::Busy);
+        // A row from before the networks were told counts as its own.
+        let evicted = tx.execute(
+            "DELETE FROM pending_logins WHERE rowid = (
+                 SELECT rowid FROM pending_logins
+                 WHERE coalesce(network_digest, source_digest, state_digest) = (
+                     SELECT coalesce(network_digest, source_digest, state_digest) AS net
+                     FROM pending_logins GROUP BY net ORDER BY count(*) DESC LIMIT 1)
+                 ORDER BY expires_at, rowid LIMIT 1)",
+            [],
+        )?;
+        if evicted == 0 {
+            return Ok(Admission::Busy);
+        }
     }
     let (purpose, client_id, redirect_uri, code_challenge, app_state, setup_digest) = match &login
         .purpose
@@ -283,8 +312,8 @@ pub fn insert_pending(
     tx.execute(
         "INSERT INTO pending_logins (state_digest, provider, nonce, pkce_verifier, browser_digest,
              purpose, client_id, redirect_uri, code_challenge, app_state, setup_digest, expires_at,
-             source_digest)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+             source_digest, network_digest)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             login.state_digest,
             login.provider,
@@ -298,7 +327,8 @@ pub fn insert_pending(
             app_state,
             setup_digest,
             login.expires_at,
-            source_digest
+            source_digest,
+            network_digest
         ],
     )?;
     tx.commit()?;
@@ -924,7 +954,7 @@ mod tests {
             expires_at: 1_600,
         };
         assert_eq!(
-            insert_pending(&mut conn, &login, b"x", 1_000).unwrap(),
+            insert_pending(&mut conn, &login, b"x", b"x", 1_000).unwrap(),
             Admission::Stored
         );
         let taken = take_pending(&mut conn, b"s1", 1_100).unwrap().unwrap();
@@ -934,7 +964,7 @@ mod tests {
         let mut late = login.clone();
         late.state_digest = b"s2".to_vec();
         assert_eq!(
-            insert_pending(&mut conn, &late, b"x", 1_000).unwrap(),
+            insert_pending(&mut conn, &late, b"x", b"x", 1_000).unwrap(),
             Admission::Stored
         );
         assert!(take_pending(&mut conn, b"s2", 1_601).unwrap().is_none());
@@ -1249,21 +1279,97 @@ mod tests {
             // Every one of its own source, so that only the global cap speaks.
             let source = n.to_be_bytes();
             assert_eq!(
-                insert_pending(&mut conn, &login, &source, 1_000).unwrap(),
+                insert_pending(&mut conn, &login, &source, &source, 1_000).unwrap(),
                 Admission::Stored
             );
         }
+        // A full table makes room instead of refusing; it stays at its size.
         login.state_digest = b"one more".to_vec();
         assert_eq!(
-            insert_pending(&mut conn, &login, b"new", 1_000).unwrap(),
-            Admission::Busy
-        );
-        // Once the old ones have run out there is room again.
-        login.expires_at = 3_000;
-        assert_eq!(
-            insert_pending(&mut conn, &login, b"new", 2_000).unwrap(),
+            insert_pending(&mut conn, &login, b"new", b"new", 1_000).unwrap(),
             Admission::Stored
         );
+        let waiting: i64 = conn
+            .query_row("SELECT count(*) FROM pending_logins", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(waiting, MAX_PENDING_LOGINS);
+    }
+
+    #[test]
+    fn one_network_is_stopped_at_its_limit_over_all_its_sources() {
+        let mut conn = conn();
+        let login = PendingLogin {
+            state_digest: Vec::new(),
+            provider: "kc".into(),
+            nonce: "n".into(),
+            pkce_verifier: "v".into(),
+            browser_digest: b"b".to_vec(),
+            purpose: Purpose::Claim {
+                setup_digest: b"d".to_vec(),
+            },
+            expires_at: 1_600,
+        };
+        for n in 0..MAX_PENDING_PER_NETWORK {
+            let login = PendingLogin {
+                state_digest: n.to_be_bytes().to_vec(),
+                ..login.clone()
+            };
+            // A source of its own each, so that only the network speaks.
+            let admitted =
+                insert_pending(&mut conn, &login, &n.to_be_bytes(), b"net", 1_000).unwrap();
+            assert_eq!(admitted, Admission::Stored);
+        }
+        let more = PendingLogin {
+            state_digest: b"more".to_vec(),
+            ..login.clone()
+        };
+        assert_eq!(
+            insert_pending(&mut conn, &more, b"another", b"net", 1_000).unwrap(),
+            Admission::SourceBusy { retry_after: 601 }
+        );
+        assert_eq!(
+            insert_pending(&mut conn, &more, b"another", b"other net", 1_000).unwrap(),
+            Admission::Stored
+        );
+    }
+
+    #[test]
+    fn a_full_table_drops_the_oldest_row_of_the_biggest_network() {
+        let mut conn = conn();
+        let mut login = PendingLogin {
+            state_digest: Vec::new(),
+            provider: "kc".into(),
+            nonce: "n".into(),
+            pkce_verifier: "v".into(),
+            browser_digest: b"b".to_vec(),
+            purpose: Purpose::Claim {
+                setup_digest: b"d".to_vec(),
+            },
+            expires_at: 1_600,
+        };
+        let mut put = |conn: &mut Connection, n: i64, network: &[u8], at: i64| {
+            login.state_digest = n.to_be_bytes().to_vec();
+            login.expires_at = at;
+            insert_pending(conn, &login, &n.to_be_bytes(), network, 1_000).unwrap()
+        };
+        let mut n = 0;
+        // One big network, then small ones of two rows each.
+        for _ in 0..MAX_PENDING_PER_NETWORK {
+            assert_eq!(put(&mut conn, n, b"flood", 1_100 + n), Admission::Stored);
+            n += 1;
+        }
+        let mut small = 0;
+        while n < MAX_PENDING_LOGINS {
+            let network = format!("n{}", small / 2).into_bytes();
+            assert_eq!(put(&mut conn, n, &network, 1_500), Admission::Stored);
+            n += 1;
+            small += 1;
+        }
+        // Somebody new gets in; the oldest flood row (the first) is gone.
+        assert_eq!(put(&mut conn, n, b"newcomer", 1_600), Admission::Stored);
+        assert!(take_pending(&mut conn, &0i64.to_be_bytes(), 1_000).unwrap().is_none());
+        assert!(take_pending(&mut conn, &1i64.to_be_bytes(), 1_000).unwrap().is_some());
+        assert!(take_pending(&mut conn, &n.to_be_bytes(), 1_000).unwrap().is_some());
     }
 
     #[test]
@@ -1283,17 +1389,17 @@ mod tests {
         for n in 0..MAX_PENDING_PER_SOURCE {
             login.state_digest = n.to_be_bytes().to_vec();
             login.expires_at = 1_600 + n;
-            let admitted = insert_pending(&mut conn, &login, b"loud", 1_000).unwrap();
+            let admitted = insert_pending(&mut conn, &login, b"loud", b"loud", 1_000).unwrap();
             assert_eq!(admitted, Admission::Stored);
         }
         login.state_digest = b"extra".to_vec();
         // The oldest of its sign-ins runs out at 1_600.
         assert_eq!(
-            insert_pending(&mut conn, &login, b"loud", 1_000).unwrap(),
+            insert_pending(&mut conn, &login, b"loud", b"loud", 1_000).unwrap(),
             Admission::SourceBusy { retry_after: 601 }
         );
         assert_eq!(
-            insert_pending(&mut conn, &login, b"quiet", 1_000).unwrap(),
+            insert_pending(&mut conn, &login, b"quiet", b"quiet", 1_000).unwrap(),
             Admission::Stored
         );
 
@@ -1305,11 +1411,11 @@ mod tests {
         );
         login.state_digest = b"again".to_vec();
         assert_eq!(
-            insert_pending(&mut conn, &login, b"loud", 1_000).unwrap(),
+            insert_pending(&mut conn, &login, b"loud", b"loud", 1_000).unwrap(),
             Admission::Stored
         );
         assert!(matches!(
-            insert_pending(&mut conn, &login, b"loud", 1_000).unwrap(),
+            insert_pending(&mut conn, &login, b"loud", b"loud", 1_000).unwrap(),
             Admission::SourceBusy { .. }
         ));
 
@@ -1317,7 +1423,7 @@ mod tests {
         login.state_digest = b"later".to_vec();
         login.expires_at = 5_000;
         assert_eq!(
-            insert_pending(&mut conn, &login, b"loud", 1_602).unwrap(),
+            insert_pending(&mut conn, &login, b"loud", b"loud", 1_602).unwrap(),
             Admission::Stored
         );
     }

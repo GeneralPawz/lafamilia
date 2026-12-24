@@ -136,6 +136,15 @@ pub fn source_of(address: IpAddr) -> IpAddr {
     }
 }
 
+/// The wider network a source belongs to: an IPv6 /48, the size a site is
+/// given, or the IPv4 address itself.
+pub fn network_of(address: IpAddr) -> IpAddr {
+    match canonical(address) {
+        IpAddr::V6(v6) => IpAddr::V6(Ipv6Addr::from(u128::from(v6) & (!0u128 << 80))),
+        v4 => v4,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
