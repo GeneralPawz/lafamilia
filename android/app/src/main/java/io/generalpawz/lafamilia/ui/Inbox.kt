@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.AppModel
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.UiState
+import io.generalpawz.lafamilia.core.CoreException
 import io.generalpawz.lafamilia.core.HealthState
 import io.generalpawz.lafamilia.core.ServerInfo
 import io.generalpawz.lafamilia.platform.Push
@@ -103,7 +104,21 @@ fun InboxPage(scope: Scope, server: ServerInfo) {
             )
         }
     }
-    if (leaving) SignOutSheet(scope.model, state, onDismiss = { leaving = false })
+    LeaveQuestion(scope.model, state, leaving, onDone = { leaving = false })
+}
+
+/**
+ * The question before signing out: when somebody wants to, and again when the
+ * core has refused because a health key turned out to be on the phone.
+ */
+@Composable
+fun LeaveQuestion(model: AppModel, state: UiState, leaving: Boolean, onDone: () -> Unit) {
+    val refused = state.error is CoreException.HealthOfOther
+    if (!leaving && !refused) return
+    SignOutSheet(model, state, refused, onDismiss = {
+        if (refused) model.clearError()
+        onDone()
+    })
 }
 
 /**
@@ -112,7 +127,7 @@ fun InboxPage(scope: Scope, server: ServerInfo) {
  * they would be gone for good, so that needs a second yes.
  */
 @Composable
-fun SignOutSheet(model: AppModel, state: UiState, onDismiss: () -> Unit) {
+private fun SignOutSheet(model: AppModel, state: UiState, refused: Boolean, onDismiss: () -> Unit) {
     // `null` until it is known: nobody signs out before.
     var sealed by remember { mutableStateOf<HealthState?>(null) }
     var known by remember { mutableStateOf(false) }
@@ -121,7 +136,8 @@ fun SignOutSheet(model: AppModel, state: UiState, onDismiss: () -> Unit) {
         sealed = model.health()
         known = true
     }
-    val keyHere = sealed is HealthState.Locked || sealed is HealthState.Unlocked
+    // What is not known counts as a key: better one question too many.
+    val keyHere = refused || known && (sealed == null || sealed is HealthState.Locked || sealed is HealthState.Unlocked)
     // Locked, the phone does not tell: then the person has to know.
     val onPaper = (sealed as? HealthState.Unlocked)?.recoveryConfirmed != false
     Sheet(
@@ -131,7 +147,7 @@ fun SignOutSheet(model: AppModel, state: UiState, onDismiss: () -> Unit) {
         canSave = known && (!keyHere || sure),
         onSave = {
             onDismiss()
-            model.signOut()
+            model.signOut(healthToo = keyHere && sure)
         },
     ) {
         Text(stringResource(R.string.shell_sign_out_text), style = MaterialTheme.typography.bodyLarge)

@@ -149,7 +149,7 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
         var leaving by rememberSaveable { mutableStateOf(false) }
         LaFamiliaTheme {
             NoHousehold(state, account, onFound = model::foundHousehold, onJoin = model::join, onSignOut = { leaving = true })
-            if (leaving) SignOutSheet(model, state, onDismiss = { leaving = false })
+            LeaveQuestion(model, state, leaving, onDone = { leaving = false })
         }
         return
     }
@@ -384,6 +384,8 @@ private fun Coming(section: String) {
 @Composable
 fun shellProblem(state: UiState): String? = when (val error = state.error) {
     null -> null
+    // Asked as a question of its own, see [LeaveQuestion].
+    is CoreException.HealthOfOther -> null
     is CoreException.Offline -> stringResource(R.string.shell_offline)
     is CoreException.Invalid -> stringResource(R.string.app_error_generic, error.reason)
     is CoreException.Health -> stringResource(

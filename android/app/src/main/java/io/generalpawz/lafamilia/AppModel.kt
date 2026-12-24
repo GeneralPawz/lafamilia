@@ -155,9 +155,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         null
     }
 
-    fun signOut() = run(Busy.Working) {
-        Push.stop(getApplication())
+    /** [healthToo] once the person has agreed that the health key on this phone goes with it. */
+    fun signOut(healthToo: Boolean) = run(Busy.Working) {
+        if (healthToo) it.allowHealthWipe()
         it.signOut()
+        Push.stop(getApplication())
         SyncWorker.cancel(getApplication())
     }
 
