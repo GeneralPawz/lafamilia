@@ -21,6 +21,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::AppState;
 use crate::auth::Caller;
+use crate::blobs;
 use crate::error::ApiError;
 use crate::secrets;
 use crate::vaults;
@@ -628,7 +629,7 @@ pub async fn remove_member(
     let person = caller.person.id;
     let grant = caller.grant_id;
     let (id, gone) = (household.clone(), member.clone());
-    state
+    let spaces = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
@@ -644,6 +645,14 @@ pub async fn remove_member(
                 return Ok(Err(not_found("member")));
             };
             let members = members_of(&tx, &household)?;
+            // The spaces that go: everything with the last member, else the
+            // personal one of whoever leaves.
+            let lost = tx
+                .prepare("SELECT id FROM spaces WHERE household_id = ?1 AND (?3 OR owner_id = ?2)")?
+                .query_map(params![household, member, members == 1], |row| {
+                    row.get::<_, String>(0)
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
             if members == 1 {
                 // Nobody is left to have the household.
                 tx.execute("DELETE FROM households WHERE id = ?1", [&household])?;
@@ -679,9 +688,15 @@ pub async fn remove_member(
                 )?;
             }
             tx.commit()?;
-            Ok(Ok(()))
+            Ok(Ok(lost))
         })
         .await??;
+    for space in spaces {
+        // What fails here the hourly clean-up does.
+        if let Err(error) = blobs::remove_space_files(&state.config.data_dir, &space) {
+            tracing::warn!(%error, "photos of a space that is gone could not be deleted");
+        }
+    }
     // The one who went no longer belongs, so they are named: their devices
     // are to hear it.
     state.live.household_left(&id, &gone, &grant);

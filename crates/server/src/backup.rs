@@ -402,6 +402,10 @@ fn list_files(
                 path.display()
             )));
         };
+        if part.starts_with('.') {
+            // Uploads that are not finished yet.
+            continue;
+        }
         let name = format!("{name}/{part}");
         let kind = entry.file_type().map_err(here)?;
         if kind.is_dir() {
@@ -781,6 +785,19 @@ mod tests {
         assert!(!is_backup_name("lafamilia-2023.tar.zst"));
         assert!(!is_backup_name("my-lafamilia-20231114T221320Z.tar.zst"));
         assert!(!is_backup_name("lafamilia-2023111aT221320Z.tar.zst"));
+    }
+
+    #[test]
+    fn an_upload_that_is_not_finished_is_no_part_of_a_backup() {
+        let source = data_folder("hunter2");
+        let tmp = source.path().join("blobs/.tmp");
+        std::fs::create_dir_all(&tmp).unwrap();
+        std::fs::write(tmp.join("half"), b"hal").unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let archive = archive_of(source.path());
+        restore(target.path(), &archive[..], false, 1_700_000_100).unwrap();
+        assert!(target.path().join("blobs/space-1/top").exists());
+        assert!(!target.path().join("blobs/.tmp").exists());
     }
 
     #[test]

@@ -623,3 +623,28 @@ async fn the_photos_of_a_removed_household_go_with_it() {
     family.server.state.clean_up().await.unwrap();
     assert!(!family.server.data_dir().join("blobs").join(&space).exists());
 }
+
+#[tokio::test]
+async fn photos_are_deleted_at_once_when_the_last_member_leaves() {
+    let (family, rosa) = Family::start().await;
+    let household = family.household(&rosa).await;
+    let space = space_of(&household, SpaceKind::Household);
+    rosa.store(&space, &jpeg(1, 100)).await;
+    let folder = family.server.data_dir().join("blobs").join(&space);
+    assert!(folder.exists());
+    let left = rosa
+        .http
+        .delete(format!(
+            "{}{}/{}/members/{}",
+            rosa.server,
+            family_paths::HOUSEHOLDS,
+            household.id,
+            household.members[0].person_id
+        ))
+        .bearer_auth(&rosa.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(left.status(), 204);
+    assert!(!folder.exists());
+}
