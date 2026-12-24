@@ -55,6 +55,7 @@ import com.google.zxing.BarcodeFormat
 import com.journeyapps.barcodescanner.BarcodeEncoder
 import io.generalpawz.lafamilia.Note
 import io.generalpawz.lafamilia.R
+import io.generalpawz.lafamilia.core.CoreException
 import io.generalpawz.lafamilia.core.InvitationInfo
 import io.generalpawz.lafamilia.core.MemberInfo
 import io.generalpawz.lafamilia.core.MemberRole
@@ -240,6 +241,8 @@ fun Members(scope: Scope) {
     var leaving by rememberSaveable { mutableStateOf(false) }
     var addingChild by rememberSaveable { mutableStateOf(false) }
     var open by remember { mutableStateOf<MemberInfo?>(null) }
+    // Who was to go, in case the server says what would be left behind.
+    var removed by remember { mutableStateOf<MemberInfo?>(null) }
     var invitations by remember { mutableStateOf<List<OpenInvitation>>(emptyList()) }
     LaunchedEffect(scope.state.revision, scope.state.invitation) {
         if (admin) invitations = scope.model.quietly { core, _ -> core.invitations(household.id) }.orEmpty()
@@ -339,7 +342,18 @@ fun Members(scope: Scope) {
             },
         ) { Field(name, { name = it }, stringResource(R.string.shell_household_name), first = true) }
     }
-    open?.let { MemberSheet(scope, it, onDismiss = { open = null }) }
+    open?.let { MemberSheet(scope, it, onRemove = { removed = it }, onDismiss = { open = null }) }
+    removed?.takeIf { (scope.state.error as? CoreException.Server)?.code == "vaults_left_behind" }?.let { member ->
+        val name = member.name.substringBefore(' ')
+        Sheet(
+            stringResource(R.string.shell_remove_question, name), onDismiss = { removed = null; scope.model.clearError() }, save = stringResource(R.string.health_remove_anyway),
+            onSave = {
+                removed = null
+                scope.model.clearError()
+                scope.model.administer { core, here -> core.removeMember(here.id, member.personId, true) }
+            },
+        ) { Text(stringResource(R.string.health_left_behind), style = MaterialTheme.typography.bodyLarge) }
+    }
     if (leaving) {
         val last = household.members.size == 1
         Sheet(
@@ -358,7 +372,7 @@ fun Members(scope: Scope) {
 
 /** What an admin can do about somebody. Removing is asked twice, for it cannot be taken back. */
 @Composable
-private fun MemberSheet(scope: Scope, member: MemberInfo, onDismiss: () -> Unit) {
+private fun MemberSheet(scope: Scope, member: MemberInfo, onRemove: () -> Unit, onDismiss: () -> Unit) {
     var role by rememberSaveable { mutableStateOf(member.role) }
     var removing by rememberSaveable { mutableStateOf(false) }
     val name = member.name.substringBefore(' ')
@@ -369,6 +383,7 @@ private fun MemberSheet(scope: Scope, member: MemberInfo, onDismiss: () -> Unit)
             save = stringResource(R.string.shell_remove),
             onSave = {
                 onDismiss()
+                onRemove()
                 scope.model.administer { core, here -> core.removeMember(here.id, member.personId, false) }
             },
         ) { Text(stringResource(R.string.shell_remove_text, name), style = MaterialTheme.typography.bodyLarge) }

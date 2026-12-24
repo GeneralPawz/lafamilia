@@ -1102,7 +1102,13 @@ impl Family {
 async fn forgetting_the_server_removes_the_identity() {
     let (_family, rosa) = Family::start().await;
     rosa.set_up().await;
+    // Not unasked: it may be the only key there is.
+    assert!(matches!(
+        rosa.core.forget_server().await,
+        Err(CoreError::HealthOfOther { name }) if name == "Rosa"
+    ));
     assert!(identity_kept(&rosa));
+    rosa.core.allow_health_wipe();
     rosa.core.forget_server().await.unwrap();
     assert!(!identity_kept(&rosa));
 }

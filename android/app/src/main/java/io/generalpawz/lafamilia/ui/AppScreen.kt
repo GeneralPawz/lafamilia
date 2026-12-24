@@ -35,7 +35,7 @@ fun AppScreen(model: AppModel) {
         else -> LaFamiliaTheme {
             when (status) {
                 null -> Starting(state)
-                is Status.SignedOut -> SignIn(status.server, state, onSignIn = model::signIn, onOtherServer = model::forgetServer)
+                is Status.SignedOut -> SignIn(status.server, state, onSignIn = model::signIn, onOtherServer = model::forgetServer, onWipe = model::wipeAndGoOn, onKeep = model::clearError)
                 else -> Connect(state, onConnect = model::connect)
             }
         }

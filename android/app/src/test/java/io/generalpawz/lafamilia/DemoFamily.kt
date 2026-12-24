@@ -57,7 +57,7 @@ private class DemoServer(private val household: Boolean) : Transport {
                     val vault = made.getJSONObject(i)
                     vaults += JSONObject()
                         .put("id", vault.getString("id")).put("person_id", body.getString("person_id"))
-                        .put("epochs", JSONArray().put(vault.getJSONObject("first"))).put("grant", mine(vault))
+                        .put("epochs", vault.getJSONArray("epochs")).put("grant", mine(vault))
                 }
             }
             path.endsWith("/epochs") -> vaults.first { it.getString("id") in path }.let { vault ->

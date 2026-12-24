@@ -818,6 +818,22 @@ impl Core {
         Ok(())
     }
 
+    /// Refuses what would wipe the health identity on this phone, whoever
+    /// it belongs to, unless the person has just agreed.
+    pub(crate) fn health_may_go(&self) -> Result<(), CoreError> {
+        let held = keys::stored_person(self).ok().flatten().is_some();
+        if !held || std::mem::take(&mut self.live().allow_wipe) {
+            return Ok(());
+        }
+        Err(CoreError::HealthOfOther {
+            name: self
+                .local
+                .get::<Pins>(KEY_PINS)?
+                .map(|pins| pins.name)
+                .unwrap_or_default(),
+        })
+    }
+
     /// Remembers the signed-in person's name with their health records, to
     /// say whose they are if somebody else signs in on this phone later.
     pub(crate) fn health_note_name(&self, account: &Account) -> Result<(), CoreError> {

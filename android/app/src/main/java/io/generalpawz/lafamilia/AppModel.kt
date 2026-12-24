@@ -125,7 +125,22 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun connect(address: String) = run(Busy.Connecting) { it.connect(address) }
 
-    fun signIn(providerId: String?) = run(Busy.Working) { _browser.send(it.beginSignIn(providerId)) }
+    fun signIn(providerId: String?) {
+        again = { signIn(providerId) }
+        run(Busy.Working) { _browser.send(it.beginSignIn(providerId)) }
+    }
+
+    /** What was tried when the core asked about health entries that would go with it. */
+    private var again: () -> Unit = {}
+
+    /** Does it all the same. A sign-in begins afresh, since its one-time code is spent. */
+    fun wipeAndGoOn() {
+        clearError()
+        viewModelScope.launch {
+            onCore { it.allowHealthWipe() }
+            again()
+        }
+    }
 
     /** The browser has handed the sign-in back. This is never dropped. */
     fun finishSignIn(callback: String) = run(Busy.SigningIn, always = true) {
@@ -146,9 +161,12 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         SyncWorker.cancel(getApplication())
     }
 
-    fun forgetServer() = run(Busy.Working) {
-        Push.stop(getApplication())
-        it.forgetServer()
+    fun forgetServer() {
+        again = ::forgetServer
+        run(Busy.Working) {
+            it.forgetServer()
+            Push.stop(getApplication())
+        }
     }
 
     /** Opens a page of the web, as the sign-in does. */

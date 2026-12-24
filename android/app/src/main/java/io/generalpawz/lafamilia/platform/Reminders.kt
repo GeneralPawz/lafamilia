@@ -55,7 +55,7 @@ object Reminders {
         val now = System.currentTimeMillis()
         val since = store.getLong(SHOWN, now).coerceIn(now - STALE, now)
         val (due, coming) = upcoming(core, since, now + 7 * DAY).partition { it.atMs <= now }
-        if (allowed(context)) due.forEach { show(context, it) }
+        if (allowed(context)) due.forEach { show(context, it, whose(core, it)) }
         store.edit().putLong(SHOWN, now).apply()
 
         val alarms = context.getSystemService(AlarmManager::class.java)
@@ -80,7 +80,21 @@ object Reminders {
         emptyList()
     }
 
-    private fun show(context: Context, reminder: Reminder) {
+    /** The first name of somebody else whose medicine it is; `null` for one's own. */
+    private fun whose(core: Core, reminder: Reminder): String? = try {
+        val me = (core.status() as? Status.SignedIn)?.account?.personId
+        core.households().flatMap { it.members }.firstOrNull { it.personId == reminder.person && it.personId != me }?.name?.substringBefore(' ')
+    } catch (_: CoreException) {
+        null
+    }
+
+    private fun medicineTitle(context: Context, reminder: Reminder, whose: String?): String = when {
+        whose == null -> reminder.title.ifEmpty { context.getString(R.string.health_reminder) }
+        reminder.title.isEmpty() -> context.getString(R.string.health_reminder_for, whose)
+        else -> "$whose: ${reminder.title}"
+    }
+
+    private fun show(context: Context, reminder: Reminder, whose: String?) {
         val manager = NotificationManagerCompat.from(context)
         manager.createNotificationChannel(
             NotificationChannel(CHANNEL, context.getString(R.string.shell_reminders), NotificationManager.IMPORTANCE_HIGH),
@@ -110,7 +124,7 @@ object Reminders {
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             // A discreet medication reminder has no title: it says only that there is one.
-            .setContentTitle(if (reminder.kind == AgendaKind.MEDICATION) reminder.title.ifEmpty { context.getString(R.string.health_reminder) } else reminder.title)
+            .setContentTitle(if (reminder.kind == AgendaKind.MEDICATION) medicineTitle(context, reminder, whose) else reminder.title)
             .setContentText(listOfNotNull(kind, time, reminder.place.ifEmpty { null }).joinToString(" · "))
             .setWhen(reminder.startMs)
             .setCategory(if (reminder.kind == AgendaKind.TASK) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_EVENT)

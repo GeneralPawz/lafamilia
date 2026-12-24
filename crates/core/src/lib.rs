@@ -540,8 +540,11 @@ impl Core {
         Ok(server.info())
     }
 
-    /// Forgets the server and whoever was signed in.
+    /// Forgets the server and whoever was signed in. Where a health identity
+    /// is on the phone, perhaps the only key to those records, it refuses
+    /// first (`HealthOfOther`): ask, call `allow_health_wipe`, try again.
     pub async fn forget_server(&self) -> Result<(), CoreError> {
+        self.health_may_go()?;
         let mut tokens = self.tokens.lock().await;
         self.clear_session(&mut tokens, Ending::Voluntary)?;
         self.local.forget_generation()?;

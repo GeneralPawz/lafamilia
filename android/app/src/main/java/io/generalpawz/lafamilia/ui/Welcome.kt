@@ -51,8 +51,10 @@ import io.generalpawz.lafamilia.ui.kit.MainButton
 import io.generalpawz.lafamilia.ui.kit.Mark
 import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.QuietButton
+import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.kit.SwitchLine
 import io.generalpawz.lafamilia.ui.kit.rememberScanner
 
 /** The screens before the family is there: one thing to do on each, in the middle of the page. */
@@ -122,7 +124,7 @@ fun Connect(state: UiState, onConnect: (String) -> Unit) {
 }
 
 @Composable
-fun SignIn(server: ServerInfo, state: UiState, onSignIn: (String?) -> Unit, onOtherServer: () -> Unit) {
+fun SignIn(server: ServerInfo, state: UiState, onSignIn: (String?) -> Unit, onOtherServer: () -> Unit, onWipe: () -> Unit, onKeep: () -> Unit) {
     val busy = state.busy != null
     Welcome(state, server.name, server.url.removePrefix("https://")) {
         if (state.busy == Busy.SigningIn) {
@@ -132,6 +134,13 @@ fun SignIn(server: ServerInfo, state: UiState, onSignIn: (String?) -> Unit, onOt
         } else {
             for (provider in server.providers) {
                 MainButton(stringResource(R.string.app_sign_in_with, provider.name), { onSignIn(provider.id) }, enabled = !busy)
+            }
+        }
+        (state.error as? CoreException.HealthOfOther)?.let { other ->
+            var sure by rememberSaveable { mutableStateOf(false) }
+            Sheet(stringResource(R.string.health_other_title), onDismiss = onKeep, save = stringResource(R.string.health_other_do), canSave = sure, onSave = onWipe) {
+                Text(stringResource(R.string.health_other, other.name), style = MaterialTheme.typography.bodyLarge)
+                SwitchLine(stringResource(R.string.health_other_sure), sure, { sure = it })
             }
         }
         Problem(problem(state))
@@ -222,6 +231,7 @@ private fun problem(state: UiState): String? {
         is CoreException.Storage -> stringResource(R.string.app_error_generic, error.reason)
         is CoreException.Health -> stringResource(R.string.app_error_generic, "health ${error.problem}")
         // The screen that asks, then calls allowHealthWipe, is the user's to write.
-        is CoreException.HealthOfOther -> stringResource(R.string.app_error_generic, "health of ${error.name}")
+        // Asked in a sheet of its own.
+        is CoreException.HealthOfOther -> null
     }
 }

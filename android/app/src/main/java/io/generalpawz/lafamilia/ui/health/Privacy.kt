@@ -94,7 +94,7 @@ private fun sees(vaults: List<HealthVault>, owner: String, area: HealthArea, who
 }
 
 /** Somebody who could see an area, or does. */
-private class Seer(val personId: String, val name: String, val trust: KeyTrust, val key: String?, val sees: Sees)
+private class Seer(val personId: String, val name: String, val trust: KeyTrust, val key: String?, val sees: Sees, val known: Boolean = true)
 
 /**
  * Everybody the area is about: those who hold its key first, whether or not
@@ -105,7 +105,7 @@ private fun seers(vaults: List<HealthVault>, members: List<HealthMember>, owner:
     val areas = if (area == HealthArea.CYCLE) setOf(area, HealthArea.CYCLE_FORECAST) else setOf(area)
     val holders = vaults.filter { it.personId == owner && it.area in areas }.flatMap { it.readers }.distinctBy { it.personId }
     val known = members.associateBy { it.personId }
-    return holders.map { Seer(it.personId, it.name, known[it.personId]?.trust ?: it.trust, known[it.personId]?.key, sees(vaults, owner, area, it.personId)) } +
+    return holders.map { Seer(it.personId, it.name, known[it.personId]?.trust ?: it.trust, known[it.personId]?.key, sees(vaults, owner, area, it.personId), it.known) } +
         members.filter { member -> holders.none { it.personId == member.personId } }.map { Seer(it.personId, it.name, it.trust, it.key, Sees.Nothing) }
             .filter { it.personId != owner && it.personId != me }
 }
@@ -156,7 +156,15 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
             ListRow(
                 vault.name, supporting = stringResource(if (vault.problem == HealthProblem.MISSING) R.string.health_problem_missing else if (vault.problem == HealthProblem.UNTRUSTED) R.string.health_problem_untrusted else R.string.health_problem_back),
                 whole = true, shape = shape, leading = { Avatar(vault.name, vault.personId) },
-                below = { QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm) },
+                below = {
+                    Row(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        // Another who looks after them may have erased it on purpose: so only on command.
+                        if (vault.problem == HealthProblem.MISSING && vault.canWrite) {
+                            SideButton(stringResource(R.string.health_restore), { scope.model.follow { core, _ -> core.healthRestoreVaults(vault.personId) } })
+                        }
+                        QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm)
+                    }
+                },
             )
         }
         // Oneself first, then the children one looks after.
@@ -232,10 +240,19 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
         scope.model.follow { core, _ -> for (each in who) core.healthAddGuardian(child, each) }
     } }
     forgetting?.let { vault ->
+        var person by remember(vault) { mutableStateOf(false) }
         Sheet(stringResource(R.string.health_forget), onDismiss = { forgetting = null }, save = stringResource(R.string.health_forget), onSave = {
             forgetting = null
-            scope.model.follow { core, _ -> core.healthForgetVaults(vault.personId) }
-        }) { Text(stringResource(R.string.health_forget_text), style = MaterialTheme.typography.bodyLarge) }
+            scope.model.follow { core, _ ->
+                core.healthForgetVaults(vault.personId)
+                if (person) core.healthForgetPerson(vault.personId)
+            }
+        }) {
+            Text(stringResource(R.string.health_forget_text), style = MaterialTheme.typography.bodyLarge)
+            if (vault.problem == HealthProblem.UNTRUSTED) {
+                SwitchLine(stringResource(R.string.health_forget_person), person, { person = it }, supporting = stringResource(R.string.health_forget_person_text, vault.name.substringBefore(' ')))
+            }
+        }
     }
     if (checking) CheckSheet(scope, members, onChange = { changes++ }, onDismiss = { checking = false })
     if (newKey) {
@@ -335,7 +352,7 @@ private fun ShareSheet(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
                     Avatar(member.name, member.personId, size = 40.dp)
                     Text(member.name, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-                    TrustPill(member.trust)
+                    if (member.known) TrustPill(member.trust) else Pill(stringResource(R.string.health_not_here), Mood.Alarm)
                 }
                 if (member.trust == KeyTrust.CHANGED) {
                     Text(stringResource(R.string.health_changed_text, member.name.substringBefore(' ')), style = MaterialTheme.typography.bodyMedium)
