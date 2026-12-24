@@ -21,6 +21,9 @@ const WORKOUT: &str = "workout";
 const WEIGHT: &str = "weight";
 const SLEEP: &str = "sleep";
 const STEPS: &str = "steps";
+/// What is left of an imported entry that the person deleted: its kind and
+/// source, so that the next import does not bring it back.
+const IMPORT_GONE: &str = "import_gone";
 
 const SPORTS: [&str; 9] = [
     "walk", "run", "cycle", "swim", "strength", "yoga", "ball", "hike", "other",
@@ -395,8 +398,9 @@ fn in_days<T>(
         .collect()
 }
 
-/// Whether an entry that was imported before is in the vault, by its id and
-/// what it is. Steps count as known unless the new count is larger.
+/// Whether an entry that was imported before is in the vault, or was and
+/// was deleted, by its id and what it is. Steps count as known unless the
+/// new count is larger than the one held: that one is then updated.
 fn known(entries: &[VaultEntry], entry: &ImportedEntry) -> bool {
     let (kind, steps) = match &entry.data {
         ImportedData::Workout { .. } => (WORKOUT, None),
@@ -404,11 +408,25 @@ fn known(entries: &[VaultEntry], entry: &ImportedEntry) -> bool {
         ImportedData::Sleep { .. } => (SLEEP, None),
         ImportedData::Steps { count, .. } => (STEPS, Some(*count)),
     };
-    of_kind(entries, kind).any(|held| {
-        let f = Fields(held);
-        f.str("source") == entry.source
-            && steps.is_none_or(|count| f.small("count", MAX_STEPS).unwrap_or(0) >= count)
-    })
+    let deleted = of_kind(entries, IMPORT_GONE).any(|gone| {
+        let f = Fields(gone);
+        f.str("of") == kind && f.str("source") == entry.source
+    });
+    deleted
+        || of_kind(entries, kind).any(|held| {
+            let f = Fields(held);
+            f.str("source") == entry.source
+                && steps.is_none_or(|count| f.small("count", MAX_STEPS).unwrap_or(0) >= count)
+        })
+}
+
+/// The record of the steps a source gave before, if there is one: the one
+/// that a larger count of the same source updates.
+fn steps_of_source<'a>(entries: &'a [VaultEntry], entry: &ImportedEntry) -> Option<&'a VaultEntry> {
+    if !matches!(entry.data, ImportedData::Steps { .. }) {
+        return None;
+    }
+    of_kind(entries, STEPS).find(|held| Fields(held).str("source") == entry.source)
 }
 
 fn imported_fields(entry: &ImportedEntry) -> Result<(&'static str, Pairs), CoreError> {
@@ -443,6 +461,33 @@ fn imported_fields(entry: &ImportedEntry) -> Result<(&'static str, Pairs), CoreE
     })
 }
 
+impl Core {
+    /// Deletes a record. If it came from an import, what it was and its source
+    /// are kept in a small record of the vault first, so that importing the
+    /// same entry again does not bring it back.
+    fn delete_imported(
+        &self,
+        vault: &super::VaultHandle,
+        entries: &[VaultEntry],
+        kind: &str,
+        id: &str,
+    ) -> Result<(), CoreError> {
+        let source = of_kind(entries, kind)
+            .find(|entry| entry.id == id)
+            .map(|entry| Fields(entry).str("source").to_owned())
+            .unwrap_or_default();
+        let kept = of_kind(entries, IMPORT_GONE).any(|gone| {
+            let f = Fields(gone);
+            f.str("of") == kind && f.str("source") == source
+        });
+        if !source.is_empty() && !kept {
+            let fields = pairs([("of", json!(kind)), ("source", json!(source))]);
+            self.put_kind(vault, entries, IMPORT_GONE, "", fields)?;
+        }
+        self.delete_kind(vault, entries, kind, id)
+    }
+}
+
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl Core {
     /// The workouts on the days `from..=to` (at most 400), the latest first.
@@ -475,7 +520,7 @@ impl Core {
 
     pub fn delete_workout(&self, person: String, id: String) -> Result<(), CoreError> {
         let (vault, entries) = self.area_records(&person, HealthArea::Fitness)?;
-        self.delete_kind(&vault, &entries, WORKOUT, &id)
+        self.delete_imported(&vault, &entries, WORKOUT, &id)
     }
 
     /// The weights on the days `from..=to` (at most 400), the latest first.
@@ -507,7 +552,7 @@ impl Core {
 
     pub fn delete_weight(&self, person: String, id: String) -> Result<(), CoreError> {
         let (vault, entries) = self.area_records(&person, HealthArea::Fitness)?;
-        self.delete_kind(&vault, &entries, WEIGHT, &id)
+        self.delete_imported(&vault, &entries, WEIGHT, &id)
     }
 
     /// The sleeps that ended on the days `from..=to` (at most 400), the
@@ -540,7 +585,7 @@ impl Core {
 
     pub fn delete_sleep(&self, person: String, id: String) -> Result<(), CoreError> {
         let (vault, entries) = self.area_records(&person, HealthArea::Fitness)?;
-        self.delete_kind(&vault, &entries, SLEEP, &id)
+        self.delete_imported(&vault, &entries, SLEEP, &id)
     }
 
     /// The steps of each day `from..=to` (at most 400) that has any, the
@@ -575,12 +620,13 @@ impl Core {
 
     pub fn delete_steps(&self, person: String, id: String) -> Result<(), CoreError> {
         let (vault, entries) = self.area_records(&person, HealthArea::Fitness)?;
-        self.delete_kind(&vault, &entries, STEPS, &id)
+        self.delete_imported(&vault, &entries, STEPS, &id)
     }
 
     /// Adds what a health service delivered and the vault does not hold yet
-    /// by its `source` id; returns how many were added. Everything is
-    /// checked first: one bad entry adds none.
+    /// by its `source` id, and has not held and lost to a deletion; returns
+    /// how many were added or, for steps, updated. Everything is checked
+    /// first: one bad entry adds none.
     pub fn fitness_import(
         &self,
         person: String,
@@ -602,7 +648,9 @@ impl Core {
             if known(&held, entry) || !seen.insert((kind, &entry.source)) {
                 continue;
             }
-            self.put_kind(&vault, &held, kind, "", fields)?;
+            // A higher count of a day updates the one record of it.
+            let update = steps_of_source(&held, entry).map(|held| held.id.clone());
+            self.put_kind(&vault, &held, kind, update.as_deref().unwrap_or(""), fields)?;
             added += 1;
         }
         Ok(added)
