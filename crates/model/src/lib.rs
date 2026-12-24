@@ -3,7 +3,8 @@
 //! A [`Day`] is a calendar date with no zone, a [`Time`] a minute of the
 //! day. A [`Series`] says on which days something repeats; an [`Event`] is
 //! a series with times and a zone, and shows itself in the viewer's zone; a
-//! [`Feed`] writes entries as an `.ics` file. [`read`] turns a typed line
+//! [`Feed`] writes entries as an `.ics` file and [`read_calendar`] reads
+//! the file of somebody else's calendar. [`read`] turns a typed line
 //! such as `Zahnarzt morgen 15:30` into those parts, in German and English.
 //!
 //! Nothing here reads a clock, a file or the network: "today" is always a
@@ -16,6 +17,8 @@ pub mod cycle;
 mod day;
 mod event;
 mod ics;
+mod ics_read;
+mod ics_rule;
 mod quick;
 pub mod recipe;
 mod repeat;
@@ -31,6 +34,10 @@ pub use calendar::{
 pub use day::{Day, DayError, Time};
 pub use event::{Event, EventError, MAX_EVENT_DAYS, Occurrence, Shown};
 pub use ics::{Entry, Feed, When};
+pub use ics_read::{
+    MAX_EVENTS, MAX_FILE_BYTES, MAX_OCCURRENCES, OutsideCalendar, OutsideError, OutsideEvent,
+    OutsideOccurrence, read_calendar,
+};
 pub use quick::{Amount, Found, Person, Quick, What, read, read_amount};
 pub use repeat::{Due, MAX_EVERY, Repeat, RepeatError, Series, counts_for, next_due, open_on};
 pub use shop::{OTHER, SECTIONS, guess_section, normalise};

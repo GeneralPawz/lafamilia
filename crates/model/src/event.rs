@@ -116,7 +116,43 @@ pub(crate) fn civil(day: Day, time: Time) -> Option<DateTime> {
     .ok()
 }
 
-fn from_civil(dt: DateTime) -> Option<(Day, Time)> {
+/// An occurrence in its own zone `own`, as a viewer in `viewer` sees it.
+pub(crate) fn show(occurrence: Occurrence, own: &TimeZone, viewer: &TimeZone) -> Option<Shown> {
+    let (Some(start_time), Some(end_time)) = (occurrence.start_time, occurrence.end_time) else {
+        return Some(Shown {
+            day: occurrence.day,
+            start: occurrence.start,
+            start_time: None,
+            end: occurrence.end,
+            end_time: None,
+            start_ms: occurrence.start.epoch_days() * MS_PER_DAY,
+            end_ms: (occurrence.end.epoch_days() + 1) * MS_PER_DAY,
+            all_day: true,
+        });
+    };
+    let starts = own
+        .to_zoned_datetime(civil(occurrence.start, start_time)?)
+        .ok()?;
+    let ends = own
+        .to_zoned_datetime(civil(occurrence.end, end_time)?)
+        .ok()?;
+    let (start, start_time) = from_civil(starts.with_time_zone(viewer.clone()).datetime())?;
+    let (end, end_time) = from_civil(ends.with_time_zone(viewer.clone()).datetime())?;
+    let start_ms = starts.timestamp().as_millisecond();
+    let end_ms = ends.timestamp().as_millisecond().max(start_ms);
+    Some(Shown {
+        day: occurrence.day,
+        start,
+        start_time: Some(start_time),
+        end,
+        end_time: Some(end_time),
+        start_ms,
+        end_ms,
+        all_day: false,
+    })
+}
+
+pub(crate) fn from_civil(dt: DateTime) -> Option<(Day, Time)> {
     let day = Day::new(
         i32::from(dt.year()),
         u8::try_from(dt.month()).ok()?,
@@ -193,40 +229,7 @@ impl Event {
     }
 
     fn shown(&self, occurrence: Occurrence, viewer: &TimeZone) -> Option<Shown> {
-        let (Some(start_time), Some(end_time)) = (occurrence.start_time, occurrence.end_time)
-        else {
-            return Some(Shown {
-                day: occurrence.day,
-                start: occurrence.start,
-                start_time: None,
-                end: occurrence.end,
-                end_time: None,
-                start_ms: occurrence.start.epoch_days() * MS_PER_DAY,
-                end_ms: (occurrence.end.epoch_days() + 1) * MS_PER_DAY,
-                all_day: true,
-            });
-        };
-        let own = zone(&self.zone);
-        let starts = own
-            .to_zoned_datetime(civil(occurrence.start, start_time)?)
-            .ok()?;
-        let ends = own
-            .to_zoned_datetime(civil(occurrence.end, end_time)?)
-            .ok()?;
-        let (start, start_time) = from_civil(starts.with_time_zone(viewer.clone()).datetime())?;
-        let (end, end_time) = from_civil(ends.with_time_zone(viewer.clone()).datetime())?;
-        let start_ms = starts.timestamp().as_millisecond();
-        let end_ms = ends.timestamp().as_millisecond().max(start_ms);
-        Some(Shown {
-            day: occurrence.day,
-            start,
-            start_time: Some(start_time),
-            end,
-            end_time: Some(end_time),
-            start_ms,
-            end_ms,
-            all_day: false,
-        })
+        show(occurrence, &zone(&self.zone), viewer)
     }
 
     /// What a viewer in `viewer` (an IANA name; unknown is UTC) sees on the
