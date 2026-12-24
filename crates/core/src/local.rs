@@ -57,7 +57,27 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (space, hash)
     ) STRICT;
     ",
+    "
+    -- The calendars of others (`outside_calendar` records) as this phone
+    -- fetched them: the text, what the server said to ask again with, and how
+    -- the last tries went. Not synced; each phone fetches for itself.
+    CREATE TABLE outside_cache (
+        space TEXT NOT NULL,
+        id TEXT NOT NULL,
+        url TEXT NOT NULL,
+        body TEXT,
+        etag TEXT,
+        modified TEXT,
+        fetched INTEGER,
+        tried INTEGER NOT NULL,
+        problem TEXT,
+        PRIMARY KEY (space, id)
+    ) STRICT;
+    ",
 ];
+
+mod outside;
+pub use outside::Cached;
 
 pub struct Local {
     conn: Mutex<Connection>,
@@ -65,6 +85,9 @@ pub struct Local {
     /// The spaces that are health vaults. Their records are sealed, so only
     /// [`Local::edit_with`] may write to them, and nothing else may.
     vaults: Mutex<HashSet<String>>,
+    /// The calendars of others, parsed, by space and id; dropped when their
+    /// row in `outside_cache` changes.
+    parsed: outside::Parsed,
 }
 
 /// How many edits can be taken back.
@@ -129,6 +152,7 @@ impl Local {
             conn: Mutex::new(conn),
             journal: Mutex::default(),
             vaults: Mutex::new(known),
+            parsed: outside::Parsed::default(),
         })
     }
 
@@ -776,9 +800,10 @@ impl Local {
                 entry.forgotten = true;
             }
         }
+        self.parsed.drop_space(space);
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            for table in ["records", "outbox", "cursors"] {
+            for table in ["records", "outbox", "cursors", "outside_cache"] {
                 tx.execute(&format!("DELETE FROM {table} WHERE space = ?1"), [space])?;
             }
             tx.commit()
@@ -791,9 +816,11 @@ impl Local {
         journal.first += journal.entries.len() as u64;
         journal.entries.clear();
         drop(journal);
+        self.parsed.drop_all();
         self.with(|conn| {
             conn.execute_batch(
-                "DELETE FROM records; DELETE FROM outbox; DELETE FROM cursors; DELETE FROM photos;",
+                "DELETE FROM records; DELETE FROM outbox; DELETE FROM cursors; DELETE FROM photos;
+                 DELETE FROM outside_cache;",
             )
         })
     }

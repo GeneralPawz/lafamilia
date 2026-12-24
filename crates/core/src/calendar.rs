@@ -5,15 +5,17 @@
 //! how they are read are `lafamilia-model`'s, shared with the server that
 //! writes the feeds. This module turns them into what a screen shows (an
 //! agenda per day, in the viewer's zone), writes edits, and asks the server
-//! for feeds. Days are `YYYY-MM-DD`, times `HH:MM`; "today" and the viewer's
-//! zone are always handed in.
+//! for feeds. The entries of calendars of others (`crate::outside`) are in
+//! the agenda and the reminders too, but not in the server's feeds. Days are
+//! `YYYY-MM-DD`, times `HH:MM`; "today" and the viewer's zone are always
+//! handed in.
 
 use std::collections::BTreeMap;
 
 use lafamilia_api::{Feed, Feeds, NewFeed, feed_paths};
 use lafamilia_model::{
     BIRTHDAY, BirthdayRecord, Day, EVENT, Event, EventRecord, MAX_REMIND_MINUTES, MAX_REMINDERS,
-    Repeat, Time, birthday_alarms, event_alarms, known_zone, last_day, local_ms, skip_field,
+    Repeat, Shown, Time, birthday_alarms, event_alarms, known_zone, last_day, local_ms, skip_field,
     utc_day,
 };
 use serde_json::{Value, json};
@@ -46,6 +48,10 @@ pub enum AgendaKind {
     /// A dose of a medicine, from the health vaults. Its title is empty
     /// unless the person turned discretion off.
     Medication,
+    /// An entry of a calendar of others the household subscribes to. Read
+    /// only; `id` is the subscription's, and `series_day` the file's UID
+    /// and the day of the occurrence.
+    Outside,
 }
 
 /// One thing on one day.
@@ -348,8 +354,45 @@ fn rank(entry: &AgendaEntry, day: &str) -> u8 {
     match (entry.kind, entry.starts.is_some()) {
         (AgendaKind::Birthday, _) => 0,
         (_, true) => 3,
-        (AgendaKind::Event, false) if entry.all_day || entry.first_day != day => 1,
+        (AgendaKind::Event | AgendaKind::Outside, false)
+            if entry.all_day || entry.first_day != day =>
+        {
+            1
+        }
         _ => 2,
+    }
+}
+
+/// Puts an occurrence on each of the days it falls on within `from..=to`,
+/// the times where it starts and ends. `base` has what does not depend on
+/// the day.
+fn spread(
+    days: &mut BTreeMap<Day, Vec<AgendaEntry>>,
+    base: AgendaEntry,
+    shown: &Shown,
+    from: Day,
+    to: Day,
+) {
+    let last = last_day(shown);
+    let mut day = shown.start.max(from);
+    while day <= last.min(to) {
+        let mut entry = base.clone();
+        entry.all_day = shown.all_day;
+        entry.start_ms = shown.start_ms;
+        entry.end_ms = shown.end_ms;
+        entry.first_day = shown.start.to_string();
+        entry.last_day = last.to_string();
+        if day == shown.start {
+            entry.starts = shown.start_time.map(|t| t.to_string());
+        }
+        if day == shown.end {
+            entry.ends = shown.end_time.map(|t| t.to_string());
+        }
+        days.entry(day).or_default().push(entry);
+        match day.plus_days(1) {
+            Some(next) => day = next,
+            None => break,
+        }
     }
 }
 
@@ -586,32 +629,17 @@ impl Core {
 
         for record in self.events_of(&space)? {
             for shown in record.event.occurrences_in(from, to, zone) {
-                let last = last_day(&shown);
-                let mut day = shown.start.max(from);
-                while day <= last.min(to) {
-                    let mut entry = agenda_entry(AgendaKind::Event, &record.id, "", day);
-                    entry.title = record.event.title.clone();
-                    entry.place = record.event.place.clone();
-                    entry.who = record.who.clone();
-                    entry.all_day = shown.all_day;
-                    entry.start_ms = shown.start_ms;
-                    entry.end_ms = shown.end_ms;
-                    entry.first_day = shown.start.to_string();
-                    entry.last_day = last.to_string();
-                    entry.series_day = shown.day.to_string();
-                    entry.repeats = record.event.repeat != Repeat::Never;
-                    if day == shown.start {
-                        entry.starts = shown.start_time.map(|t| t.to_string());
-                    }
-                    if day == shown.end {
-                        entry.ends = shown.end_time.map(|t| t.to_string());
-                    }
-                    days.entry(day).or_default().push(entry);
-                    match day.plus_days(1) {
-                        Some(next) => day = next,
-                        None => break,
-                    }
-                }
+                let mut entry = agenda_entry(
+                    AgendaKind::Event,
+                    &record.id,
+                    &record.event.title,
+                    shown.start,
+                );
+                entry.place = record.event.place.clone();
+                entry.who = record.who.clone();
+                entry.series_day = shown.day.to_string();
+                entry.repeats = record.event.repeat != Repeat::Never;
+                spread(&mut days, entry, &shown, from, to);
             }
         }
         for record in self.birthdays_of(&space)? {
@@ -620,6 +648,22 @@ impl Core {
                 entry.repeats = true;
                 entry.age = record.born.turns(day);
                 days.entry(day).or_default().push(entry);
+            }
+        }
+        for (sub, occurrences) in self.outside_shown(&space, from, to, zone)? {
+            for occurrence in occurrences {
+                let day = occurrence.shown.day;
+                let mut entry = agenda_entry(
+                    AgendaKind::Outside,
+                    &sub.id,
+                    &occurrence.title,
+                    occurrence.shown.start,
+                );
+                entry.place = occurrence.place;
+                entry.who = sub.who.clone();
+                entry.series_day = format!("{}:{day}", occurrence.uid);
+                entry.repeats = occurrence.repeats;
+                spread(&mut days, entry, &occurrence.shown, from, to);
             }
         }
         for entry in self
@@ -899,6 +943,7 @@ impl Core {
                 start_ms: alarm.start_ms,
                 all_day: alarm.all_day,
             })
+            .chain(self.outside_reminders(&space, &person, from_ms, to_ms, zone)?)
             .chain(self.task_reminders(&space, &person, from_ms, to_ms, zone)?)
             .chain(self.document_reminders(&space, &person, from_ms, to_ms, zone)?)
             .chain(self.medication_reminders(&person, from_ms, to_ms, zone)?)

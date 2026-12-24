@@ -90,7 +90,7 @@ object Reminders {
             AgendaKind.BIRTHDAY -> "calendar_birthdays"
             AgendaKind.MAINTENANCE -> "home_maintenance"
             AgendaKind.DOCUMENT -> "family_documents"
-            AgendaKind.EVENT -> "calendar_agenda"
+            AgendaKind.EVENT, AgendaKind.OUTSIDE -> "calendar_agenda"
             AgendaKind.MEDICATION -> "health_illness"
         }
         val id = reminder.key.hashCode()

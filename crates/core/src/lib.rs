@@ -25,6 +25,7 @@ mod kitchen;
 mod lists;
 mod local;
 mod nav;
+mod outside;
 mod photos;
 mod platform;
 mod quick;
@@ -34,6 +35,7 @@ mod start;
 mod stock;
 mod tasks;
 mod upkeep;
+mod web;
 
 use std::net::Ipv4Addr;
 use std::sync::Arc;
@@ -88,6 +90,9 @@ pub use crate::lists::{
 };
 use crate::local::Local;
 pub use crate::nav::{NavModule, navigation};
+pub use crate::outside::{
+    OutsideDraft, OutsideInfo, OutsidePreview, OutsidePreviewEntry, OutsideProblem, outside_icons,
+};
 pub use crate::platform::{
     HttpHeader, HttpRequest, HttpResponse, SecureStore, StoreError, Transport, TransportError,
 };

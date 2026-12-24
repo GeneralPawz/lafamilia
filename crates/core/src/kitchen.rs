@@ -24,13 +24,14 @@ use lafamilia_model::recipe::{
 };
 use lafamilia_sync::Record;
 use serde_json::{Value, json};
-use url::{Host, Url};
+use url::Url;
 
 use crate::family::now_millis;
 use crate::home::{number, text};
 use crate::photos::{photo_change, photo_in, photo_of};
-use crate::platform::{HttpHeader, HttpRequest, HttpResponse};
+use crate::platform::HttpResponse;
 use crate::stock::ItemInfo;
+use crate::web::{MOST_BODY, header};
 use crate::{Core, CoreError};
 
 const RECIPE: &str = "recipe";
@@ -49,8 +50,6 @@ const MOST_SERVINGS: f64 = 1000.0;
 /// The most minutes a recipe may take, about ten weeks.
 const MOST_MINUTES: u32 = 100_000;
 /// The most a page may weigh, and the redirects followed to reach it.
-const MOST_BODY: usize = 4 * 1024 * 1024;
-const MOST_REDIRECTS: usize = 5;
 /// What is left of a quantity is nothing below this.
 const TINY: f64 = 1e-6;
 
@@ -542,44 +541,6 @@ impl Pantry {
     }
 }
 
-/// Where a link may not lead. The core runs on the phone, which is inside
-/// the home network: a web address that names a device (an IP number,
-/// `localhost`, a name with no dot, `.local`, `.lan`) could make the phone
-/// read the router, a camera or a server in the house and hand what it
-/// finds to the recipe. Only names of the open internet are fetched.
-fn check_address(url: &Url) -> Result<(), CoreError> {
-    if url.scheme() != "https" {
-        return Err(CoreError::Insecure);
-    }
-    if !url.username().is_empty() || url.password().is_some() {
-        return Err(invalid("an address with a password is not fetched"));
-    }
-    if url.port().is_some() {
-        return Err(invalid("only the usual port of a web page is fetched"));
-    }
-    let device = || invalid("only pages on the internet can be imported, not devices at home");
-    match url.host() {
-        None => Err(CoreError::BadAddress),
-        Some(Host::Ipv4(_) | Host::Ipv6(_)) => Err(device()),
-        Some(Host::Domain(domain)) => {
-            let domain = domain.trim_end_matches('.').to_lowercase();
-            let local = !domain.contains('.')
-                || [
-                    ".localhost",
-                    ".local",
-                    ".lan",
-                    ".internal",
-                    ".home.arpa",
-                    ".localdomain",
-                    ".intranet",
-                ]
-                .iter()
-                .any(|suffix| domain.ends_with(suffix));
-            if local { Err(device()) } else { Ok(()) }
-        }
-    }
-}
-
 /// The address as `https`: a plain `http` address of a recipe is upgraded.
 fn secure(address: &str) -> Result<Url, CoreError> {
     let mut url = Url::parse(address.trim()).map_err(|_| CoreError::BadAddress)?;
@@ -591,14 +552,6 @@ fn secure(address: &str) -> Result<Url, CoreError> {
         return Err(CoreError::BadAddress);
     }
     Ok(url)
-}
-
-fn header<'a>(response: &'a HttpResponse, name: &str) -> Option<&'a str> {
-    response
-        .headers
-        .iter()
-        .find(|header| header.name.eq_ignore_ascii_case(name))
-        .map(|header| header.value.as_str())
 }
 
 /// A page's text: UTF-8 unless the answer says it is Latin-1.
@@ -1227,54 +1180,28 @@ impl Core {
     /// through at most five redirects, which also have to be `https`; a page
     /// may weigh 4 MB, and an address that names a device at home is refused.
     pub async fn import_recipe(&self, url: String) -> Result<RecipeDraft, CoreError> {
-        let mut url = secure(&url)?;
+        let url = secure(&url)?;
         let requested = url.to_string();
-        for _ in 0..=MOST_REDIRECTS {
-            check_address(&url)?;
-            let request = HttpRequest {
-                method: "GET".to_owned(),
-                url: url.to_string(),
-                headers: vec![
-                    HttpHeader {
-                        name: "Accept".to_owned(),
-                        value: "text/html".to_owned(),
-                    },
-                    HttpHeader {
-                        name: "User-Agent".to_owned(),
-                        value: format!("{}/{}", self.config.client_id, self.config.app_version),
-                    },
-                ],
-                body: None,
-            };
-            let response = self.transport.send(request).await?;
-            if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
-                let target = header(&response, "location")
-                    .and_then(|location| url.join(location.trim()).ok())
-                    .ok_or_else(|| invalid("the page sent us on to nowhere"))?;
-                url = target;
-                continue;
-            }
-            if !(200..300).contains(&response.status) {
-                return Err(invalid(&format!(
-                    "the page answered {} instead of the recipe",
-                    response.status
-                )));
-            }
-            if response.body.len() > MOST_BODY {
-                return Err(invalid("the page is larger than 4 MB"));
-            }
-            if let Some(kind) = header(&response, "content-type")
-                && !["html", "xml"]
-                    .iter()
-                    .any(|ok| kind.to_lowercase().contains(ok))
-            {
-                return Err(invalid("that address is not a web page"));
-            }
-            let imported = import(&page_text(&response), &requested)
-                .ok_or_else(|| invalid("no recipe found on this page"))?;
-            return Ok(draft_of(imported));
+        let response = self.fetch(url, "text/html", Vec::new()).await?;
+        if !(200..300).contains(&response.status) {
+            return Err(invalid(&format!(
+                "the page answered {} instead of the recipe",
+                response.status
+            )));
         }
-        Err(invalid("the address sent us on too many times"))
+        if response.body.len() > MOST_BODY {
+            return Err(invalid("the page is larger than 4 MB"));
+        }
+        if let Some(kind) = header(&response, "content-type")
+            && !["html", "xml"]
+                .iter()
+                .any(|ok| kind.to_lowercase().contains(ok))
+        {
+            return Err(invalid("that address is not a web page"));
+        }
+        let imported = import(&page_text(&response), &requested)
+            .ok_or_else(|| invalid("no recipe found on this page"))?;
+        Ok(draft_of(imported))
     }
 
     /// The meals from one day to another, both included, by day and slot.
@@ -1667,7 +1594,7 @@ mod tests {
     use super::*;
 
     fn checked(address: &str) -> Result<(), CoreError> {
-        check_address(&secure(address)?)
+        crate::web::check_address(&secure(address)?).map_err(CoreError::from)
     }
 
     #[test]

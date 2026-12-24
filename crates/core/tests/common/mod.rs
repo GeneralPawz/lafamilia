@@ -29,7 +29,12 @@ pub struct Http {
     pub before: Mutex<Option<Rewrite>>,
     /// Changes an answer on its way in: a hostile server.
     pub after: Mutex<Option<Tamper>>,
+    /// Answers for addresses on the open internet (recipes, calendars of
+    /// others), played by the test: what it declines goes on to the network.
+    pub web: Mutex<Option<Web>>,
 }
+
+pub type Web = Box<dyn Fn(&HttpRequest) -> Option<HttpResponse> + Send + Sync>;
 
 pub type Rewrite = Box<dyn Fn(&mut HttpRequest) + Send + Sync>;
 pub type Tamper = Box<dyn Fn(&HttpRequest, HttpResponse) -> HttpResponse + Send + Sync>;
@@ -81,6 +86,11 @@ impl Transport for Http {
             request.url.clone(),
             request.body.clone().unwrap_or_default(),
         ));
+        if let Some(web) = self.web.lock().unwrap().as_ref()
+            && let Some(answer) = web(&request)
+        {
+            return Ok(answer);
+        }
         let asked = request.clone();
         let failed = |e: reqwest::Error| TransportError::Failed {
             reason: e.to_string(),
