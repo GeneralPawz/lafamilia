@@ -75,7 +75,18 @@ make smoke         # sign in against it, as the app would
 make android       # build the debug app
 make android-test  # test the bindings on this machine's JVM
 make install       # put the app on your phone
+make reverse       # let the phone reach the dev server on its own loopback
 ```
+
+Without Tailscale or a certificate, run the dev server over plain http on the
+loopback: put `LAFAMILIA_PUBLIC_URL=http://127.0.0.1:8787`,
+`DEX_ISSUER=http://127.0.0.1:5556/dex` and `LAFAMILIA_ALLOW_HTTP=true` in
+`local.env` (see `local.env.example`), run `make dev`, and on a phone
+`make reverse`; an emulator reaches the machine as `10.0.2.2` or, after
+`make reverse`, as `127.0.0.1`. Only the debug app speaks plain http, and
+only to `localhost`, `127.0.0.1`, `[::1]` and `10.0.2.2`: the core
+(`PlainHttp::Loopback`) and the debug network security config both enforce
+it. The release app refuses plain http.
 
 The debug app is called "La Familia dev" and has its own id, so it lives
 beside a real install without touching it.

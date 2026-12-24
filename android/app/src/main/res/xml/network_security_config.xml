@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The family's server speaks https only. The debug build has its own copy
+     of this file (src/debug/res/xml) that lets it reach the development
+     machine. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+</network-security-config>

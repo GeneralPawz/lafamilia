@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Development builds may speak plain http to this machine and nothing else:
+     its loopback (a phone reaches it through `adb reverse`, see `make
+     reverse`) and the emulator's name for its host. The core enforces the same
+     list (PlainHttp.LOOPBACK); the release build allows no cleartext at all. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">::1</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+</network-security-config>

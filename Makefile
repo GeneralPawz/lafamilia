@@ -10,13 +10,16 @@ CARGO ?= cargo
 ADB ?= adb
 COMPOSE_DEV := docker compose --project-name lafamilia-dev --file deploy/compose.dev.yml
 
+DEV_SERVER_PORT ?= 8787
+DEV_DEX_PORT ?= 5556
+
 HOST_LIB := target/debug/liblafamilia_ffi.$(if $(filter Darwin,$(shell uname -s)),dylib,so)
 BINDINGS := android/bridge/src/generated/kotlin
 JNI_LIBS := android/bridge/src/main/jniLibs
 APK := android/app/build/outputs/apk/debug/app-debug.apk
 
 .DEFAULT_GOAL := help
-.PHONY: help test bindings android-libs android android-test install dev dev-logs dev-down smoke seed shots
+.PHONY: help test bindings android-libs android android-test install dev dev-logs dev-down reverse smoke seed shots
 
 help: ## List the commands
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{ printf "  %-14s %s\n", $$1, $$2 }'
@@ -59,6 +62,10 @@ dev-logs: ## Follow the development server's log
 
 dev-down: ## Stop the development server; its data stays
 	$(COMPOSE_DEV) down
+
+reverse: ## Let the phone reach the development server and Dex on its own loopback (adb reverse)
+	$(ADB) reverse tcp:$(DEV_SERVER_PORT) tcp:$(DEV_SERVER_PORT)
+	$(ADB) reverse tcp:$(DEV_DEX_PORT) tcp:$(DEV_DEX_PORT)
 
 smoke: ## Sign in through Dex against the running development server
 	scripts/smoke.sh

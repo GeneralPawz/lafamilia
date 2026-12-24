@@ -42,7 +42,11 @@ class BindingsTest {
         }
     }
 
-    private fun open(transport: Transport, secrets: SecureStore = Secrets()): Core {
+    private fun open(
+        transport: Transport,
+        secrets: SecureStore = Secrets(),
+        plainHttp: PlainHttp = PlainHttp.NEVER,
+    ): Core {
         val dir = Files.createTempDirectory("lafamilia-bindings")
         dir.toFile().deleteOnExit()
         return Core.open(
@@ -51,7 +55,7 @@ class BindingsTest {
                 clientId = "lafamilia-android",
                 redirectUri = "io.generalpawz.lafamilia.dev:/oauth",
                 appVersion = "test",
-                allowHttp = false,
+                plainHttp = plainHttp,
             ),
             transport,
             secrets,
@@ -73,6 +77,18 @@ class BindingsTest {
         assertEquals("unplugged", error.reason)
         assertEquals(listOf("GET $server/.well-known/oauth-authorization-server"), transport.asked)
         assertThrows(CoreException.Insecure::class.java) { runBlocking { core.connect("http://family.example.org") } }
+    }
+
+    @Test
+    fun plainHttpReachesOnlyThisMachineWhenTheAppAllowsIt() {
+        val transport = Answers(emptyMap())
+        val core = open(transport, plainHttp = PlainHttp.LOOPBACK)
+        assertThrows(CoreException.Insecure::class.java) { runBlocking { core.connect("http://192.168.1.2:8787") } }
+        assertThrows(CoreException.Offline::class.java) { runBlocking { core.connect("http://127.0.0.1:8787") } }
+        assertEquals(listOf("GET http://127.0.0.1:8787/.well-known/oauth-authorization-server"), transport.asked)
+        assertThrows(CoreException.Insecure::class.java) {
+            runBlocking { open(Answers(emptyMap())).connect("http://127.0.0.1:8787") }
+        }
     }
 
     @Test

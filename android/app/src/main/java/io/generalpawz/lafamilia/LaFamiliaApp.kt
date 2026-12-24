@@ -3,6 +3,7 @@ package io.generalpawz.lafamilia
 import android.app.Application
 import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreConfig
+import io.generalpawz.lafamilia.core.PlainHttp
 import io.generalpawz.lafamilia.platform.KeystoreSecureStore
 import io.generalpawz.lafamilia.platform.Live
 import io.generalpawz.lafamilia.platform.OkHttpTransport
@@ -25,7 +26,9 @@ open class LaFamiliaApp : Application() {
                 // The manifest claims this scheme for MainActivity.
                 redirectUri = "${BuildConfig.APPLICATION_ID}:/oauth",
                 appVersion = BuildConfig.VERSION_NAME,
-                allowHttp = false,
+                // Plain http to this machine, in debug builds only; the debug
+                // network security config allows the same hosts.
+                plainHttp = if (BuildConfig.DEBUG) PlainHttp.LOOPBACK else PlainHttp.NEVER,
             ),
             OkHttpTransport(),
             KeystoreSecureStore(this),

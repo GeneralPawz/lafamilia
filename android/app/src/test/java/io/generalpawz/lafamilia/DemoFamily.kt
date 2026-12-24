@@ -4,6 +4,7 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreConfig
+import io.generalpawz.lafamilia.core.PlainHttp
 import io.generalpawz.lafamilia.core.HttpHeader
 import io.generalpawz.lafamilia.core.HttpRequest
 import io.generalpawz.lafamilia.core.HttpResponse
@@ -80,7 +81,7 @@ enum class Stage { Fresh, SignedOut, NoHousehold, EmptyHome, Full }
 fun demoCore(stage: Stage): Core {
     val dir = Files.createTempDirectory("lafamilia-shots").toFile().apply { deleteOnExit() }
     val core = Core.open(
-        CoreConfig(File(dir, "app.db").path, "lafamilia-android", REDIRECT, "test", false),
+        CoreConfig(File(dir, "app.db").path, "lafamilia-android", REDIRECT, "test", PlainHttp.NEVER),
         DemoServer(household = stage >= Stage.EmptyHome),
         Memory(),
     )
