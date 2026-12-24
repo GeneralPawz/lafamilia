@@ -113,7 +113,7 @@ impl ServerKey {
         let cipher = XChaCha20Poly1305::new(&self.0);
         let sealed = cipher
             .encrypt(
-                XNonce::from_slice(&nonce),
+                &XNonce::from(nonce),
                 chacha20poly1305::aead::Payload {
                     msg: secret.as_bytes(),
                     aad: context.as_bytes(),
@@ -150,10 +150,11 @@ impl ServerKey {
             return Err(KeyError::Open);
         }
         let (nonce, ciphertext) = sealed.split_at(24);
+        let nonce = XNonce::try_from(nonce).map_err(|_| KeyError::Open)?;
         let cipher = XChaCha20Poly1305::new(&self.0);
         let plain = cipher
             .decrypt(
-                XNonce::from_slice(nonce),
+                &nonce,
                 chacha20poly1305::aead::Payload {
                     msg: ciphertext,
                     aad: context.as_bytes(),
@@ -236,5 +237,19 @@ mod tests {
                 .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+    }
+
+    /// Sealed by the code before chacha20poly1305 0.11, with the key 32 x `07`.
+    /// The format must not change, or every stored provider secret is lost.
+    #[test]
+    fn a_secret_sealed_before_the_upgrade_still_opens() {
+        const OLD: &str = "1aeacce916e4dad64886261ef74d9e92514008a7c0e22f51fd233c453bfd4d7fdf397b18a2078a52641cbe403097eb";
+        let sealed: Vec<u8> = (0..OLD.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&OLD[i..i + 2], 16).unwrap())
+            .collect();
+        let key = ServerKey(Key::from([7u8; 32]));
+        assert_eq!(key.open("provider:keycloak", &sealed).unwrap(), "hunter2");
+        assert!(key.open("provider:other", &sealed).is_err());
     }
 }

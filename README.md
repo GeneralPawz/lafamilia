@@ -23,6 +23,7 @@ order.
 | `crates/cli` | `lafamilia`, the core on the command line: for tests, scripting and the terminal. |
 | `crates/sync` | How edits from different devices become one state: clock, operations, merge. |
 | `crates/plan` | A home's floor plan: the rules of its geometry, what a touch on it means, and its 3D model. |
+| `crates/crypto` | The sealed formats of the health vaults: entries, grants, keys, the recovery key and the link between two phones. Pure bytes, no I/O. |
 | `crates/model` | Days, recurrence and calendar files: when a repeating thing falls, what an event looks like in another time zone, and the `.ics` text. Pure, shared by core and server. |
 | `crates/api` | The types that server and core exchange. |
 | `crates/i18n`, `i18n/` | Every text, in English and German, from one source. |

@@ -1,0 +1,28 @@
+[package]
+name = "lafamilia-crypto"
+description = "The sealed formats of the health vaults: entries, grants, keys, recovery and device links"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64.workspace = true
+thiserror.workspace = true
+chacha20poly1305.workspace = true
+getrandom.workspace = true
+hkdf.workspace = true
+hpke.workspace = true
+sha2.workspace = true
+subtle.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+lafamilia-sync.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
