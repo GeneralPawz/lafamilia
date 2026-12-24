@@ -9,6 +9,11 @@
 # The first start writes a setup link to the log (`docker compose logs
 # server`). Open it to enter your identity provider (Keycloak, Authentik and
 # the like) and to become the administrator.
+#
+# Through Docker's bridge the proxy on this host reaches the server from the
+# bridge's address (172.16.0.0/12), not from loopback, so that range is
+# listed as a trusted proxy: the server reads X-Forwarded-For from it to tell
+# people apart. Change LAFAMILIA_TRUSTED_PROXIES if your proxy runs elsewhere.
 services:
   server:
     build:
@@ -16,6 +21,7 @@ services:
       dockerfile: deploy/Dockerfile
     restart: unless-stopped
     environment:
+      LAFAMILIA_TRUSTED_PROXIES: ${LAFAMILIA_TRUSTED_PROXIES:-127.0.0.0/8,::1,172.16.0.0/12}
       LAFAMILIA_NAME: ${LAFAMILIA_NAME:-Our family}
       LAFAMILIA_PUBLIC_URL: ${LAFAMILIA_PUBLIC_URL:?set LAFAMILIA_PUBLIC_URL to the https address of the server}
     ports:

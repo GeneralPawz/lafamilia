@@ -13,6 +13,7 @@ pub mod oidc;
 mod pages;
 pub mod secrets;
 pub mod setup;
+mod source;
 pub mod store;
 #[cfg(feature = "test-support")]
 pub mod testing;

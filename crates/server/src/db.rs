@@ -152,6 +152,12 @@ const MIGRATIONS: &[&str] = &[
         UNIQUE (space_id, stamp, record)
     ) STRICT;
     ",
+    // 3: who started a pending sign-in, as a keyed digest of its source, so
+    // that one source cannot fill the room of everybody else.
+    "
+    ALTER TABLE pending_logins ADD COLUMN source_digest BLOB;
+    CREATE INDEX pending_logins_source ON pending_logins(source_digest);
+    ",
 ];
 
 /// A handle on the one connection. Queries are short, so they take turns.

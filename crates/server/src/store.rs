@@ -14,6 +14,8 @@ type Result<T> = std::result::Result<T, rusqlite::Error>;
 /// At most this many sign-ins may be at a provider at once. Starting one
 /// needs no credentials, so the table must not grow without bound.
 pub const MAX_PENDING_LOGINS: i64 = 2_000;
+/// How many unfinished sign-ins one source may have.
+pub const MAX_PENDING_PER_SOURCE: i64 = 20;
 /// A sign-in at the provider must come back within this time.
 pub const PENDING_SECONDS: i64 = 600;
 /// An app must redeem its code within this time.
@@ -200,14 +202,42 @@ pub struct PendingLogin {
     pub expires_at: i64,
 }
 
-/// Remembers a sign-in that goes to the provider now. `false` when too many
-/// are waiting already.
-pub fn insert_pending(conn: &mut Connection, login: &PendingLogin, now: i64) -> Result<bool> {
+/// What became of a sign-in that asked to start.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    Stored,
+    /// Too many are waiting for everybody together.
+    Busy,
+    /// This source has too many waiting; a place frees in this many seconds.
+    SourceBusy {
+        retry_after: i64,
+    },
+}
+
+/// Remembers a sign-in that goes to the provider now, for the source whose
+/// digest is given. Counting the rows of a source needs nothing else: a row
+/// that finishes or expires is gone and no longer counts. The source's own
+/// limit is checked before the one for everybody.
+pub fn insert_pending(
+    conn: &mut Connection,
+    login: &PendingLogin,
+    source_digest: &[u8],
+    now: i64,
+) -> Result<Admission> {
     let tx = conn.transaction()?;
     tx.execute("DELETE FROM pending_logins WHERE expires_at < ?1", [now])?;
+    let (from_source, soonest): (i64, Option<i64>) = tx.query_row(
+        "SELECT count(*), min(expires_at) FROM pending_logins WHERE source_digest = ?1",
+        [source_digest],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    if from_source >= MAX_PENDING_PER_SOURCE {
+        let retry_after = soonest.map_or(1, |at| (at - now + 1).max(1));
+        return Ok(Admission::SourceBusy { retry_after });
+    }
     let waiting: i64 = tx.query_row("SELECT count(*) FROM pending_logins", [], |row| row.get(0))?;
     if waiting >= MAX_PENDING_LOGINS {
-        return Ok(false);
+        return Ok(Admission::Busy);
     }
     let (purpose, client_id, redirect_uri, code_challenge, app_state, setup_digest) = match &login
         .purpose
@@ -229,8 +259,9 @@ pub fn insert_pending(conn: &mut Connection, login: &PendingLogin, now: i64) -> 
     };
     tx.execute(
         "INSERT INTO pending_logins (state_digest, provider, nonce, pkce_verifier, browser_digest,
-             purpose, client_id, redirect_uri, code_challenge, app_state, setup_digest, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             purpose, client_id, redirect_uri, code_challenge, app_state, setup_digest, expires_at,
+             source_digest)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             login.state_digest,
             login.provider,
@@ -243,11 +274,12 @@ pub fn insert_pending(conn: &mut Connection, login: &PendingLogin, now: i64) -> 
             code_challenge,
             app_state,
             setup_digest,
-            login.expires_at
+            login.expires_at,
+            source_digest
         ],
     )?;
     tx.commit()?;
-    Ok(true)
+    Ok(Admission::Stored)
 }
 
 /// Takes a sign-in out, so its `state` works once. An expired one is gone.
@@ -700,14 +732,20 @@ mod tests {
             },
             expires_at: 1_600,
         };
-        assert!(insert_pending(&mut conn, &login, 1_000).unwrap());
+        assert_eq!(
+            insert_pending(&mut conn, &login, b"x", 1_000).unwrap(),
+            Admission::Stored
+        );
         let taken = take_pending(&mut conn, b"s1", 1_100).unwrap().unwrap();
         assert_eq!(taken.purpose, login.purpose);
         assert!(take_pending(&mut conn, b"s1", 1_100).unwrap().is_none());
 
         let mut late = login.clone();
         late.state_digest = b"s2".to_vec();
-        assert!(insert_pending(&mut conn, &late, 1_000).unwrap());
+        assert_eq!(
+            insert_pending(&mut conn, &late, b"x", 1_000).unwrap(),
+            Admission::Stored
+        );
         assert!(take_pending(&mut conn, b"s2", 1_601).unwrap().is_none());
     }
 
@@ -1017,13 +1055,80 @@ mod tests {
         };
         for n in 0..MAX_PENDING_LOGINS {
             login.state_digest = n.to_be_bytes().to_vec();
-            assert!(insert_pending(&mut conn, &login, 1_000).unwrap());
+            // Every one of its own source, so that only the global cap speaks.
+            let source = n.to_be_bytes();
+            assert_eq!(
+                insert_pending(&mut conn, &login, &source, 1_000).unwrap(),
+                Admission::Stored
+            );
         }
         login.state_digest = b"one more".to_vec();
-        assert!(!insert_pending(&mut conn, &login, 1_000).unwrap());
+        assert_eq!(
+            insert_pending(&mut conn, &login, b"new", 1_000).unwrap(),
+            Admission::Busy
+        );
         // Once the old ones have run out there is room again.
         login.expires_at = 3_000;
-        assert!(insert_pending(&mut conn, &login, 2_000).unwrap());
+        assert_eq!(
+            insert_pending(&mut conn, &login, b"new", 2_000).unwrap(),
+            Admission::Stored
+        );
+    }
+
+    #[test]
+    fn a_source_is_stopped_at_its_limit_and_others_go_on() {
+        let mut conn = conn();
+        let mut login = PendingLogin {
+            state_digest: Vec::new(),
+            provider: "kc".into(),
+            nonce: "n".into(),
+            pkce_verifier: "v".into(),
+            browser_digest: b"b".to_vec(),
+            purpose: Purpose::Claim {
+                setup_digest: b"d".to_vec(),
+            },
+            expires_at: 1_600,
+        };
+        for n in 0..MAX_PENDING_PER_SOURCE {
+            login.state_digest = n.to_be_bytes().to_vec();
+            login.expires_at = 1_600 + n;
+            let admitted = insert_pending(&mut conn, &login, b"loud", 1_000).unwrap();
+            assert_eq!(admitted, Admission::Stored);
+        }
+        login.state_digest = b"extra".to_vec();
+        // The oldest of its sign-ins runs out at 1_600.
+        assert_eq!(
+            insert_pending(&mut conn, &login, b"loud", 1_000).unwrap(),
+            Admission::SourceBusy { retry_after: 601 }
+        );
+        assert_eq!(
+            insert_pending(&mut conn, &login, b"quiet", 1_000).unwrap(),
+            Admission::Stored
+        );
+
+        // Finishing one frees a place.
+        assert!(
+            take_pending(&mut conn, &0i64.to_be_bytes(), 1_000)
+                .unwrap()
+                .is_some()
+        );
+        login.state_digest = b"again".to_vec();
+        assert_eq!(
+            insert_pending(&mut conn, &login, b"loud", 1_000).unwrap(),
+            Admission::Stored
+        );
+        assert!(matches!(
+            insert_pending(&mut conn, &login, b"loud", 1_000).unwrap(),
+            Admission::SourceBusy { .. }
+        ));
+
+        // Expiry frees places: the second one has run out by 1_602.
+        login.state_digest = b"later".to_vec();
+        login.expires_at = 5_000;
+        assert_eq!(
+            insert_pending(&mut conn, &login, b"loud", 1_602).unwrap(),
+            Admission::Stored
+        );
     }
 
     #[test]

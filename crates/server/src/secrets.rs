@@ -5,6 +5,7 @@
 //! folder beside the database, not in it.
 
 use std::io::Write;
+use std::net::IpAddr;
 use std::path::Path;
 
 use base64::Engine;
@@ -122,6 +123,28 @@ impl ServerKey {
         [nonce.as_slice(), &sealed].concat()
     }
 
+    /// A keyed digest of a request's source (HMAC-SHA256 under a key derived
+    /// from this one), so the database counts sources without holding an
+    /// address that anybody could read off a copy of it.
+    pub fn source_digest(&self, source: IpAddr) -> Vec<u8> {
+        let mut key = Sha256::new()
+            .chain_update(b"lafamilia/source-digest")
+            .chain_update(self.0.as_slice())
+            .finalize()
+            .to_vec();
+        key.resize(64, 0);
+        let pad = |byte: u8| key.iter().map(|k| k ^ byte).collect::<Vec<u8>>();
+        let inner = Sha256::new()
+            .chain_update(pad(0x36))
+            .chain_update(source.to_string().as_bytes())
+            .finalize();
+        Sha256::new()
+            .chain_update(pad(0x5c))
+            .chain_update(inner)
+            .finalize()
+            .to_vec()
+    }
+
     pub fn open(&self, context: &str, sealed: &[u8]) -> Result<String, KeyError> {
         if sealed.len() < 24 {
             return Err(KeyError::Open);
@@ -144,6 +167,20 @@ impl ServerKey {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_source_has_one_digest_under_one_key() {
+        let key = ServerKey::for_tests();
+        let a: IpAddr = "192.0.2.1".parse().unwrap();
+        let b: IpAddr = "192.0.2.2".parse().unwrap();
+        assert_eq!(key.source_digest(a), key.source_digest(a));
+        assert_ne!(key.source_digest(a), key.source_digest(b));
+        assert_ne!(
+            key.source_digest(a),
+            ServerKey::for_tests().source_digest(a)
+        );
+        assert_eq!(key.source_digest(a).len(), 32);
+    }
 
     #[test]
     fn tokens_are_long_distinct_and_prefixed() {

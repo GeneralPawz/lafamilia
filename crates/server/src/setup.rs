@@ -3,9 +3,10 @@
 //! administrator. Once there is an administrator these pages are closed.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 
 use axum::Form;
-use axum::extract::{Query, State};
+use axum::extract::{ConnectInfo, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use lafamilia_i18n::{Lang, fill, texts};
@@ -15,13 +16,14 @@ use qrcode::render::svg;
 use subtle::ConstantTimeEq;
 
 use crate::AppState;
-use crate::auth::{StartError, start_login};
+use crate::auth::{StartError, start_login, too_many_from_source};
 use crate::config::{
     ProviderConfig, check_provider_id, checked_issuer, checked_name, checked_scopes,
 };
 use crate::db::DbError;
 use crate::pages::{Problem, lang_of, page, problem, respond};
 use crate::secrets;
+use crate::source::client_ip;
 use crate::store::{self, Person, Purpose, StoredProvider};
 
 const SETUP_KEY: &str = "setup_token_digest";
@@ -251,6 +253,7 @@ pub async fn add_provider(
 /// comes back becomes the administrator.
 pub async fn claim(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -267,10 +270,12 @@ pub async fn claim(
     let Ok(Some(provider)) = provider else {
         return problem(lang, Problem::Request);
     };
-    match start_login(&state, &provider, Purpose::Claim { setup_digest }).await {
+    let source = client_ip(peer.ip(), &headers, &state.config.trusted_proxies);
+    match start_login(&state, &provider, Purpose::Claim { setup_digest }, source).await {
         Ok(response) => response,
         Err(StartError::Provider) => problem(lang, Problem::Provider),
         Err(StartError::Busy) => problem(lang, Problem::Busy),
+        Err(StartError::SourceBusy { retry_after }) => too_many_from_source(lang, retry_after),
         Err(StartError::Internal) => internal(),
     }
 }

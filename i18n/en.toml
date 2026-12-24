@@ -60,6 +60,7 @@ provider = "The identity provider cannot be reached right now. Try again in a mo
 refused = "The identity provider did not confirm the sign-in."
 request = "The request is not complete."
 busy = "Too many sign-ins are waiting. Try again in a few minutes."
+source_busy = "Too many sign-ins were started from your connection and none has finished. Wait a few minutes, then try again."
 
 [connect]
 title = "Connect a phone"

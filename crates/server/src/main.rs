@@ -99,9 +99,12 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         state.config.name,
         state.config.public_url
     );
-    axum::serve(listener, router(state))
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown())
+    .await?;
     Ok(())
 }
 

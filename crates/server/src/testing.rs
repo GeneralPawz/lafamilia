@@ -270,6 +270,15 @@ pub struct TestServer {
 impl TestServer {
     /// Starts a server that knows the given providers, each under its id.
     pub async fn start(providers: &[(&str, &TestProvider)]) -> Self {
+        Self::start_trusting(providers, None).await
+    }
+
+    /// Like [`TestServer::start`], with the `trusted_proxies` setting given
+    /// (`None` leaves the default: this machine only).
+    pub async fn start_trusting(
+        providers: &[(&str, &TestProvider)],
+        trusted_proxies: Option<&[&str]>,
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a free port");
@@ -281,6 +290,8 @@ impl TestServer {
             listen: Some(addr.to_string()),
             data_dir: Some(data.path().to_owned()),
             allow_http: true,
+            trusted_proxies: trusted_proxies
+                .map(|list| list.iter().map(|net| (*net).to_owned()).collect()),
             oidc: providers
                 .iter()
                 .map(|(id, provider)| provider.as_config(id))
@@ -293,7 +304,11 @@ impl TestServer {
         let setup_link = crate::setup::prepare(&state).await.expect("a setup link");
         let app = router(state.clone());
         tokio::spawn(async move {
-            let _ = axum::serve(listener, app).await;
+            let _ = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await;
         });
         Self {
             url,

@@ -59,6 +59,7 @@ provider = "Der Identitätsanbieter ist gerade nicht erreichbar. Versuche es gle
 refused = "Der Identitätsanbieter hat die Anmeldung nicht bestätigt."
 request = "Die Anfrage ist unvollständig."
 busy = "Es warten zu viele Anmeldungen. Versuche es in ein paar Minuten erneut."
+source_busy = "Von deinem Anschluss wurden zu viele Anmeldungen gestartet und keine abgeschlossen. Warte ein paar Minuten und versuche es dann erneut."
 
 [connect]
 title = "Telefon verbinden"

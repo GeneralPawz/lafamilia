@@ -593,3 +593,104 @@ async fn a_provider_that_changed_its_signing_key_still_signs_people_in() {
         app.me(&before.access_token).await.unwrap().person_id
     );
 }
+
+/// Starts a sign-in the way a browser behind a proxy does, and says how the
+/// server answered: the status and the `Retry-After` header.
+async fn start_from(server: &TestServer, forwarded: Option<&str>) -> (u16, Option<String>, String) {
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let mut request = http.get(App::new(server).authorize_url(&[]));
+    if let Some(forwarded) = forwarded {
+        request = request.header("x-forwarded-for", forwarded);
+    }
+    let response = request.send().await.unwrap();
+    let status = response.status().as_u16();
+    let retry = response
+        .headers()
+        .get("retry-after")
+        .map(|v| v.to_str().unwrap().to_owned());
+    (status, retry, response.text().await.unwrap())
+}
+
+/// Fills a source's room: 20 sign-ins that start and are never finished.
+async fn fill(server: &TestServer, forwarded: impl Fn(usize) -> String) {
+    for n in 0..20 {
+        let (status, ..) = start_from(server, Some(&forwarded(n))).await;
+        assert_eq!(status, 302, "sign-in {n}");
+    }
+}
+
+#[tokio::test]
+async fn one_source_is_stopped_at_its_limit_while_another_goes_on() {
+    let (_provider, server) = one_provider().await;
+    fill(&server, |_| "198.51.100.1".to_owned()).await;
+
+    let (status, retry, page) = start_from(&server, Some("198.51.100.1")).await;
+    assert_eq!(status, 429);
+    assert_eq!(retry.unwrap(), "601");
+    assert!(page.contains("Too many sign-ins were started"), "{page}");
+    assert_eq!(start_from(&server, Some("198.51.100.2")).await.0, 302);
+
+    // The pending ones run out, and the source may start again.
+    server.state.clock.advance(601);
+    assert_eq!(start_from(&server, Some("198.51.100.1")).await.0, 302);
+}
+
+#[tokio::test]
+async fn finishing_a_sign_in_frees_its_place() {
+    let (_provider, server) = one_provider().await;
+    // Nineteen unfinished ones, then one that goes through to the end: that
+    // is twenty started, so a twenty-first fits only because one finished.
+    for _ in 0..19 {
+        assert_eq!(start_from(&server, None).await.0, 302);
+    }
+    App::new(&server).sign_in(&mut Browser::new()).await;
+    assert_eq!(start_from(&server, None).await.0, 302);
+    assert_eq!(start_from(&server, None).await.0, 429);
+}
+
+#[tokio::test]
+async fn a_forged_forwarded_address_from_an_untrusted_peer_is_ignored() {
+    let provider = TestProvider::start().await;
+    // This machine is not a trusted proxy here.
+    let server = TestServer::start_trusting(&[("test", &provider)], Some(&["10.0.0.0/8"])).await;
+    fill(&server, |n| format!("198.51.100.{n}")).await;
+    assert_eq!(start_from(&server, Some("203.0.113.77")).await.0, 429);
+    assert_eq!(start_from(&server, None).await.0, 429);
+}
+
+#[tokio::test]
+async fn a_chain_of_trusted_proxies_is_read_from_the_right() {
+    let (_provider, server) = one_provider().await;
+    // The left-most address is the client's own claim and changes; the
+    // right-most that is not a proxy of ours is the source.
+    fill(&server, |n| format!("10.9.9.{n}, 203.0.113.5, 127.0.0.2")).await;
+    assert_eq!(
+        start_from(&server, Some("1.1.1.1, 203.0.113.5, 127.0.0.3"))
+            .await
+            .0,
+        429
+    );
+    assert_eq!(
+        start_from(&server, Some("1.1.1.1, 203.0.113.6, 127.0.0.3"))
+            .await
+            .0,
+        302
+    );
+}
+
+#[tokio::test]
+async fn an_ipv6_network_is_one_source() {
+    let (_provider, server) = one_provider().await;
+    fill(&server, |n| format!("2001:db8:1:2::{n:x}")).await;
+    assert_eq!(
+        start_from(&server, Some("2001:db8:1:2:ffff::9")).await.0,
+        429
+    );
+    assert_eq!(start_from(&server, Some("2001:db8:1:3::1")).await.0, 302);
+    // IPv4 in its IPv6 form is the IPv4 address.
+    fill(&server, |_| "::ffff:192.0.2.1".to_owned()).await;
+    assert_eq!(start_from(&server, Some("192.0.2.1")).await.0, 429);
+}

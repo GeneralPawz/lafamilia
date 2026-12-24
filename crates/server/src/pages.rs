@@ -79,6 +79,8 @@ pub enum Problem {
     Refused,
     Request,
     Busy,
+    /// One source has started too many sign-ins.
+    SourceBusy,
 }
 
 impl Problem {
@@ -91,6 +93,7 @@ impl Problem {
             Problem::Refused => t.problem_refused,
             Problem::Request => t.problem_request,
             Problem::Busy => t.problem_busy,
+            Problem::SourceBusy => t.problem_source_busy,
         }
     }
 
@@ -98,6 +101,7 @@ impl Problem {
         match self {
             Problem::Provider => StatusCode::BAD_GATEWAY,
             Problem::Busy => StatusCode::SERVICE_UNAVAILABLE,
+            Problem::SourceBusy => StatusCode::TOO_MANY_REQUESTS,
             _ => StatusCode::BAD_REQUEST,
         }
     }

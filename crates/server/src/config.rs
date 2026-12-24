@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use url::Url;
 
+use crate::source::{Cidr, default_trusted};
+
 /// The app clients that ship with La Familia. A public client has no secret,
 /// so its redirect addresses are what identifies it.
 const BUILT_IN_CLIENTS: &[(&str, &str, &[&str])] = &[(
@@ -47,6 +49,9 @@ pub struct RawConfig {
     #[serde(default)]
     pub allow_http: bool,
     pub extra_ca_file: Option<PathBuf>,
+    /// The reverse proxies whose `X-Forwarded-For` is believed: addresses or
+    /// networks. Without it, this machine only.
+    pub trusted_proxies: Option<Vec<String>>,
     #[serde(default)]
     pub sessions: RawSessions,
     #[serde(default)]
@@ -94,6 +99,7 @@ pub struct Config {
     pub data_dir: PathBuf,
     pub allow_http: bool,
     pub extra_ca_file: Option<PathBuf>,
+    pub trusted_proxies: Vec<Cidr>,
     pub sessions: Sessions,
     pub providers: Vec<ProviderConfig>,
     pub clients: Vec<ClientConfig>,
@@ -185,6 +191,9 @@ impl Config {
         if let Some(v) = env("LAFAMILIA_ALLOW_HTTP") {
             raw.allow_http = matches!(v.as_str(), "1" | "true" | "yes");
         }
+        if let Some(v) = env("LAFAMILIA_TRUSTED_PROXIES") {
+            raw.trusted_proxies = Some(v.split(',').map(|part| part.trim().to_owned()).collect());
+        }
         Self::from_raw(raw, &|name| std::env::var(name).ok())
     }
 
@@ -203,6 +212,15 @@ impl Config {
             .map_err(|_| ConfigError::Invalid(format!("listen is not an address: {listen}")))?;
         let Some(data_dir) = raw.data_dir else {
             return invalid("data_dir is missing: the folder for the database, files and keys");
+        };
+
+        let trusted_proxies = match &raw.trusted_proxies {
+            Some(list) => list
+                .iter()
+                .map(|text| Cidr::parse(text))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(ConfigError::Invalid)?,
+            None => default_trusted(),
         };
 
         let defaults = Sessions::default();
@@ -309,6 +327,7 @@ impl Config {
             data_dir,
             allow_http: raw.allow_http,
             extra_ca_file: raw.extra_ca_file,
+            trusted_proxies,
             sessions,
             providers,
             clients,
@@ -455,6 +474,48 @@ mod tests {
         assert_eq!(config.listen.port(), 8787);
         assert_eq!(config.sessions, Sessions::default());
         assert!(config.client("lafamilia-android").is_some());
+    }
+
+    #[test]
+    fn trusted_proxies_default_to_this_machine_and_are_checked() {
+        let config = Config::from_raw(raw(BASE), &no_env).unwrap();
+        assert!(
+            config
+                .trusted_proxies
+                .iter()
+                .any(|n| n.contains("127.0.0.9".parse().unwrap()))
+        );
+        assert!(
+            config
+                .trusted_proxies
+                .iter()
+                .any(|n| n.contains("::1".parse().unwrap()))
+        );
+        assert!(
+            !config
+                .trusted_proxies
+                .iter()
+                .any(|n| n.contains("172.18.0.1".parse().unwrap()))
+        );
+
+        let set = format!("{BASE}trusted_proxies = [\"172.16.0.0/12\"]\n");
+        let config = Config::from_raw(raw(&set), &no_env).unwrap();
+        assert!(
+            config
+                .trusted_proxies
+                .iter()
+                .any(|n| n.contains("172.18.0.1".parse().unwrap()))
+        );
+        assert!(
+            !config
+                .trusted_proxies
+                .iter()
+                .any(|n| n.contains("127.0.0.1".parse().unwrap()))
+        );
+
+        let bad = format!("{BASE}trusted_proxies = [\"10.0.0.0/8\", \"proxy\"]\n");
+        let error = Config::from_raw(raw(&bad), &no_env).unwrap_err();
+        assert!(error.to_string().contains("trusted_proxies"), "{error}");
     }
 
     #[test]

@@ -8,13 +8,15 @@
 //! app, and the app never sees the provider's tokens.
 
 use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
 
-use axum::extract::{FromRequestParts, Path, Query, State};
+use axum::extract::{ConnectInfo, FromRequestParts, Path, Query, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
 use lafamilia_api::{AuthServerMetadata, Me, Provider, Providers, TokenResponse, paths, tokens};
+use lafamilia_i18n::Lang;
 use subtle::ConstantTimeEq;
 use url::Url;
 
@@ -24,8 +26,9 @@ use crate::error::{ApiError, oauth_error, with_no_store};
 use crate::oidc::OidcError;
 use crate::pages::{Problem, lang_of, problem};
 use crate::secrets;
+use crate::source::{client_ip, source_of};
 use crate::store::{
-    self, CodeOutcome, CodeRow, NewTokens, PendingLogin, Person, Purpose, RefreshOutcome,
+    self, Admission, CodeOutcome, CodeRow, NewTokens, PendingLogin, Person, Purpose, RefreshOutcome,
 };
 
 /// The cookie that ties a sign-in to the browser it started in.
@@ -109,6 +112,7 @@ fn is_unreserved(text: &str, min: usize, max: usize) -> bool {
 /// `GET /v1/auth/app/authorize`: where an app sends the browser.
 pub async fn authorize(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
@@ -183,13 +187,15 @@ pub async fn authorize(
         code_challenge: challenge.to_owned(),
         app_state: app_state.to_owned(),
     };
-    match start_login(&state, &provider, purpose).await {
+    let source = client_ip(peer.ip(), &headers, &state.config.trusted_proxies);
+    match start_login(&state, &provider, purpose, source).await {
         Ok(response) => response,
         Err(StartError::Provider) => refuse(
             "temporarily_unavailable",
             "the identity provider cannot be reached",
         ),
         Err(StartError::Busy) => refuse("temporarily_unavailable", "too many sign-ins are waiting"),
+        Err(StartError::SourceBusy { retry_after }) => too_many_from_source(lang, retry_after),
         Err(StartError::Internal) => refuse("server_error", "the server could not answer"),
     }
 }
@@ -197,7 +203,21 @@ pub async fn authorize(
 pub enum StartError {
     Provider,
     Busy,
+    /// This source has started too many sign-ins that are not finished.
+    SourceBusy {
+        retry_after: i64,
+    },
     Internal,
+}
+
+/// The answer to a source that has too many sign-ins waiting: a page for
+/// the person at the browser, and when to try again.
+pub fn too_many_from_source(lang: Lang, retry_after: i64) -> Response {
+    let mut response = problem(lang, Problem::SourceBusy);
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
+    response
 }
 
 /// Remembers a sign-in and sends the browser to the provider.
@@ -205,6 +225,7 @@ pub async fn start_login(
     state: &AppState,
     provider: &ProviderConfig,
     purpose: Purpose,
+    source: IpAddr,
 ) -> Result<Response, StartError> {
     let begun = state
         .oidc
@@ -225,16 +246,21 @@ pub async fn start_login(
         purpose,
         expires_at: now + store::PENDING_SECONDS,
     };
-    let stored = state
+    let source_digest = state.key.source_digest(source_of(source));
+    let admission = state
         .db
-        .call(move |conn| store::insert_pending(conn, &login, now))
+        .call(move |conn| store::insert_pending(conn, &login, &source_digest, now))
         .await
         .map_err(|error| {
             tracing::error!(%error, "a sign-in could not be remembered");
             StartError::Internal
         })?;
-    if !stored {
-        return Err(StartError::Busy);
+    match admission {
+        Admission::Stored => {}
+        Admission::Busy => return Err(StartError::Busy),
+        Admission::SourceBusy { retry_after } => {
+            return Err(StartError::SourceBusy { retry_after });
+        }
     }
     let mut response = found(&begun.url);
     response.headers_mut().insert(

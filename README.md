@@ -44,6 +44,17 @@ https in front of it. Open the setup link, enter your identity provider and
 sign in: you are the administrator. The page then shows the code that phones
 scan to connect.
 
+The server limits how many sign-ins one source may start without finishing
+(20), by the client's address (an IPv6 network counts by its /64). It reads
+the client's address from `X-Forwarded-For` only when the peer that connected
+is listed in `trusted_proxies` (or `LAFAMILIA_TRUSTED_PROXIES`, comma
+separated): addresses or networks, by default `127.0.0.0/8` and `::1`. Behind
+Docker's bridge, or any proxy on another host, the connection comes from the
+proxy's address, not from loopback: list it, for example
+`LAFAMILIA_TRUSTED_PROXIES=127.0.0.0/8,::1,172.16.0.0/12`. Unlisted, every
+person counts as the proxy and shares one allowance. An address that is not
+valid makes the server refuse to start.
+
 From source: `cargo run -p lafamilia-server -- serve`, with the same
 `LAFAMILIA_*` variables or a configuration file (`--config`).
 
