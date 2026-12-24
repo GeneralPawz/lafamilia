@@ -50,7 +50,7 @@ pub use crate::calendar::{
     AgendaDay, AgendaEntry, AgendaKind, BirthdayInfo, EventDraft, EventInfo, FeedInfo, Reminder,
 };
 pub use crate::family::{
-    HouseholdInfo, InvitationInfo, MemberInfo, MemberRole, RecordView, SyncSummary,
+    HouseholdInfo, InvitationInfo, MemberInfo, MemberRole, OpenInvitation, RecordView, SyncSummary,
 };
 pub use crate::folks::{
     ActivityInfo, ActivityKind, ContactDraft, ContactInfo, DocumentDraft, DocumentInfo,

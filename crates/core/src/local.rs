@@ -70,6 +70,8 @@ struct Entry {
     field: Option<String>,
     /// What the record held before.
     before: BTreeMap<String, Value>,
+    /// The space was forgotten since, and there is nothing to take back.
+    forgotten: bool,
 }
 
 fn storage(error: impl std::fmt::Display) -> CoreError {
@@ -341,6 +343,7 @@ impl Local {
                 field,
                 // What the record held before the first of them.
                 before: before.clone(),
+                forgotten: false,
             });
         }
         while journal.entries.len() > JOURNAL {
@@ -372,7 +375,7 @@ impl Local {
         // that were touched since; `None` when it was deleted.
         type Before = (BTreeMap<String, Value>, Option<BTreeSet<String>>);
         let mut records: BTreeMap<(String, String), Before> = BTreeMap::new();
-        for entry in undone {
+        for entry in undone.into_iter().filter(|entry| !entry.forgotten) {
             let (_, touched) = records
                 .entry((entry.space, entry.record))
                 .or_insert_with(|| (entry.before, Some(BTreeSet::new())));
@@ -544,6 +547,24 @@ impl Local {
         })
     }
 
+    /// Forgets one space: its records, what waits in the outbox for it and
+    /// how far it was read. Edits that were not sent are dropped and cannot
+    /// be taken back. For a space the person no longer belongs to.
+    pub fn forget_space(&self, space: &str) -> Result<(), CoreError> {
+        for entry in &mut self.journal().entries {
+            if entry.space == space {
+                entry.forgotten = true;
+            }
+        }
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            for table in ["records", "outbox", "cursors"] {
+                tx.execute(&format!("DELETE FROM {table} WHERE space = ?1"), [space])?;
+            }
+            tx.commit()
+        })
+    }
+
     /// Forgets the family's data: for signing out and changing servers.
     pub fn clear_family(&self) -> Result<(), CoreError> {
         let mut journal = self.journal();
@@ -661,5 +682,48 @@ mod tests {
                 ("milk.note".to_owned(), "\"from Grace\"".to_owned()),
             ]
         );
+    }
+
+    #[test]
+    fn a_forgotten_space_leaves_nothing_behind_and_the_others_stay() {
+        let local = Local::open(":memory:").unwrap();
+        local
+            .edit(
+                "gone",
+                "milk",
+                Change::Set {
+                    field: "name".to_owned(),
+                    value: "Milk".into(),
+                },
+                1_000,
+            )
+            .unwrap();
+        local.edit("gone", "milk", Change::Delete, 1_000).unwrap();
+        local
+            .edit(
+                "kept",
+                "eggs",
+                Change::Set {
+                    field: "name".to_owned(),
+                    value: "Eggs".into(),
+                },
+                1_000,
+            )
+            .unwrap();
+        local.receive("gone", &[], 7, 0, 1_000).unwrap();
+        assert_eq!(local.cursor("gone").unwrap(), 7);
+
+        local.forget_space("gone").unwrap();
+
+        assert!(local.records("gone").unwrap().is_empty());
+        assert!(local.outbox("gone", 100).unwrap().0.is_empty());
+        assert_eq!(local.cursor("gone").unwrap(), 0);
+        assert_eq!(local.records("kept").unwrap().len(), 1);
+        assert_eq!(local.outbox("kept", 100).unwrap().0.len(), 1);
+        assert_eq!(local.waiting().unwrap(), 1);
+        // Taking edits back does not bring the space's records back.
+        local.undo_to(0, 2_000).unwrap();
+        assert!(local.records("gone").unwrap().is_empty());
+        assert!(local.outbox("gone", 100).unwrap().0.is_empty());
     }
 }

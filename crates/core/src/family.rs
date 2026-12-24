@@ -8,8 +8,9 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lafamilia_api::{
-    AcceptInvitation, Household, Households, Invitation, NewHousehold, NewInvitation, Role,
-    SpaceKind, SyncRequest, SyncResponse, family_paths, tokens,
+    AcceptInvitation, ChangeRole, Household, Households, Invitation, NewHousehold, NewInvitation,
+    OpenInvitations, RenameHousehold, Role, SpaceKind, SyncRequest, SyncResponse, family_paths,
+    tokens,
 };
 use lafamilia_sync::Change;
 use lafamilia_sync::Op;
@@ -121,6 +122,23 @@ pub struct InvitationInfo {
 }
 
 /// A record with the fields that have a value, as a JSON object.
+/// An invitation that can still be used. Its code is not part of it: that
+/// was shown once, when the invitation was made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct OpenInvitation {
+    /// Names the invitation for [`Core::withdraw_invitation`].
+    pub id: String,
+    /// The role the person who accepts it gets.
+    pub role: MemberRole,
+    /// Milliseconds since 1970.
+    pub created_ms: i64,
+    /// Milliseconds since 1970.
+    pub expires_ms: i64,
+    pub created_by: String,
+    pub created_by_name: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RecordView {
@@ -177,6 +195,31 @@ fn checked_id(text: &str, what: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
+/// An id that is one piece of a path.
+fn path_part(text: &str, what: &str) -> Result<(), CoreError> {
+    checked_id(text, what)?;
+    if text.contains(['/', '?', '#', '%']) {
+        return Err(CoreError::Invalid {
+            reason: format!("a {what} is not a path"),
+        });
+    }
+    Ok(())
+}
+
+fn household_path(household: &str) -> Result<String, CoreError> {
+    path_part(household, "household id")?;
+    Ok(format!("{}/{household}", family_paths::HOUSEHOLDS))
+}
+
+fn member_path(household: &str, person: &str) -> Result<String, CoreError> {
+    path_part(person, "person id")?;
+    Ok(format!(
+        "{}{}/{person}",
+        household_path(household)?,
+        family_paths::MEMBERS_SUFFIX
+    ))
+}
+
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 impl Core {
     /// The person's households, as last heard from the server.
@@ -193,6 +236,23 @@ impl Core {
         let answer: Households = self
             .call("GET", family_paths::HOUSEHOLDS, None::<&()>)
             .await?;
+        // What the person no longer belongs to is not theirs to keep. Only
+        // an answer that came decides this: with none, nothing is removed.
+        let before = self
+            .local
+            .get::<Vec<Household>>(KEY_HOUSEHOLDS)?
+            .unwrap_or_default();
+        let still: std::collections::HashSet<&str> = answer
+            .households
+            .iter()
+            .flat_map(|household| &household.spaces)
+            .map(|space| space.id.as_str())
+            .collect();
+        for space in before.iter().flat_map(|household| &household.spaces) {
+            if !still.contains(space.id.as_str()) {
+                self.local.forget_space(&space.id)?;
+            }
+        }
         self.local.set(KEY_HOUSEHOLDS, &answer.households)?;
         self.households()
     }
@@ -248,6 +308,100 @@ impl Core {
             .await?;
         self.refresh_households().await?;
         info(joined).ok_or(CoreError::NotLaFamilia)
+    }
+
+    /// Gives the household another name. An admin may.
+    pub async fn rename_household(
+        &self,
+        household_id: String,
+        name: String,
+    ) -> Result<Vec<HouseholdInfo>, CoreError> {
+        let path = household_path(&household_id)?;
+        let _: Household = self
+            .call("POST", &path, Some(&RenameHousehold { name }))
+            .await?;
+        self.refresh_households().await
+    }
+
+    /// Gives a member another role. An admin may; the last admin stays one
+    /// (`last_admin`, 409).
+    pub async fn set_role(
+        &self,
+        household_id: String,
+        person_id: String,
+        role: MemberRole,
+    ) -> Result<Vec<HouseholdInfo>, CoreError> {
+        let path = member_path(&household_id, &person_id)?;
+        let _: Household = self
+            .call("POST", &path, Some(&ChangeRole { role: role.into() }))
+            .await?;
+        self.refresh_households().await
+    }
+
+    /// Removes a member. An admin may; the last admin cannot be removed
+    /// while others are left (`last_admin`, 409).
+    pub async fn remove_member(
+        &self,
+        household_id: String,
+        person_id: String,
+    ) -> Result<Vec<HouseholdInfo>, CoreError> {
+        let path = member_path(&household_id, &person_id)?;
+        self.call_empty("DELETE", &path).await?;
+        self.refresh_households().await
+    }
+
+    /// Leaves a household. This phone forgets its records, including edits
+    /// that were not sent yet. The last admin cannot leave while others are
+    /// left (`last_admin`, 409); the last member who leaves closes it.
+    pub async fn leave_household(
+        &self,
+        household_id: String,
+    ) -> Result<Vec<HouseholdInfo>, CoreError> {
+        let Some(account) = self.local.get::<crate::Account>(crate::KEY_ACCOUNT)? else {
+            return Err(CoreError::SignInRequired);
+        };
+        self.remove_member(household_id, account.person_id).await
+    }
+
+    /// The invitations of a household that can still be used. An admin sees
+    /// them.
+    pub async fn invitations(
+        &self,
+        household_id: String,
+    ) -> Result<Vec<OpenInvitation>, CoreError> {
+        let path = format!(
+            "{}{}",
+            household_path(&household_id)?,
+            family_paths::INVITATIONS_SUFFIX
+        );
+        let open: OpenInvitations = self.call("GET", &path, None::<&()>).await?;
+        Ok(open
+            .invitations
+            .into_iter()
+            .map(|i| OpenInvitation {
+                id: i.id,
+                role: i.role.into(),
+                created_ms: i.created_ms,
+                expires_ms: i.expires_ms,
+                created_by: i.created_by,
+                created_by_name: i.created_by_name,
+            })
+            .collect())
+    }
+
+    /// Takes an invitation back: its code stops working. An admin may.
+    pub async fn withdraw_invitation(
+        &self,
+        household_id: String,
+        invitation_id: String,
+    ) -> Result<(), CoreError> {
+        path_part(&invitation_id, "invitation id")?;
+        let path = format!(
+            "{}{}/{invitation_id}",
+            household_path(&household_id)?,
+            family_paths::INVITATIONS_SUFFIX
+        );
+        self.call_empty("DELETE", &path).await
     }
 
     /// An id for a new record. Random, so that two phones never pick the
@@ -548,6 +702,17 @@ impl Core {
             return Err(refusal(&response));
         }
         parse(&response).ok_or(CoreError::NotLaFamilia)
+    }
+
+    /// Like [`Core::call`], for an answer that has no body.
+    async fn call_empty(&self, method: &str, path: &str) -> Result<(), CoreError> {
+        let url = format!("{}{path}", self.server()?.url);
+        let response = self.authorized(method, &url, None).await?;
+        if (200..300).contains(&response.status) {
+            Ok(())
+        } else {
+            Err(refusal(&response))
+        }
     }
 }
 

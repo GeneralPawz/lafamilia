@@ -85,6 +85,9 @@ lafamilia --json event list --days 14
 `household create`, `find`, `invite`, `join`, `records` and `watch`. Run it against a development server with
 `--allow-http`.
 
+The roles in a household and who may do what are in
+[`docs/roles.md`](docs/roles.md).
+
 ## Develop
 
 You need Rust (the version in `rust-toolchain.toml`), and for the app a JDK,
