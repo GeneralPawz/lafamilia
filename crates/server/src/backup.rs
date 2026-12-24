@@ -478,9 +478,12 @@ pub struct Restored {
     pub manifest: Manifest,
     /// Where the data that was there before went; none if the folder was empty.
     pub moved_aside: Option<PathBuf>,
+    /// Whether every sign-in and unused invitation was ended on the way.
+    pub sign_ins_ended: bool,
 }
 
-/// Puts the backup read from `input` into the data folder.
+/// Puts the backup read from `input` into the data folder, and ends every
+/// sign-in in it: see [`restore_with`].
 ///
 /// Nothing in the folder changes until the whole archive has been read and
 /// every file in it matches the manifest.
@@ -489,6 +492,22 @@ pub fn restore<R: Read>(
     input: R,
     force: bool,
     now: i64,
+) -> Result<Restored, BackupError> {
+    restore_with(data_dir, input, force, now, false)
+}
+
+/// Like [`restore`]. A backup holds the sign-ins that were open when it was
+/// made, and one that was ended since (a lost phone, a person who left)
+/// would work again, so they are ended: grants, codes, waiting sign-ins and
+/// consents, with the push targets that go with the grants, and invitations
+/// that nobody used. Everybody signs in again. `keep_sign_ins` is for moving
+/// a server to another machine, where nothing was ended in between.
+pub fn restore_with<R: Read>(
+    data_dir: &Path,
+    input: R,
+    force: bool,
+    now: i64,
+    keep_sign_ins: bool,
 ) -> Result<Restored, BackupError> {
     let _lock = DataLock::acquire(data_dir)?;
     let old = existing_data(data_dir)?;
@@ -504,6 +523,9 @@ pub fn restore<R: Read>(
         .map_err(io_at(format!("cannot write in {}", data_dir.display())))?;
     let manifest = unpack(input, staging.path())?;
     check_staged(&manifest, staging.path())?;
+    if !keep_sign_ins {
+        end_sign_ins(&staging.path().join(DB_FILE))?;
+    }
 
     let aside = if old.is_empty() {
         None
@@ -550,7 +572,28 @@ pub fn restore<R: Read>(
     Ok(Restored {
         manifest,
         moved_aside: aside,
+        sign_ins_ended: !keep_sign_ins,
     })
+}
+
+/// Ends every sign-in and unused invitation in an unpacked database. The
+/// push targets go with their grants.
+fn end_sign_ins(database: &Path) -> Result<(), BackupError> {
+    let conn = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    conn.execute_batch(
+        "BEGIN;
+         DELETE FROM grants;
+         DELETE FROM auth_codes;
+         DELETE FROM pending_logins;
+         DELETE FROM pending_consents;
+         DELETE FROM invitations WHERE used_by IS NULL;
+         COMMIT;",
+    )?;
+    Ok(())
 }
 
 /// What is in the data folder that a restore would replace: everything

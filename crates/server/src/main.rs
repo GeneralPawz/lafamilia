@@ -59,6 +59,12 @@ enum Command {
         /// aside into `before-restore-<time>`, not deleted.
         #[arg(long)]
         force: bool,
+        /// Keep the sign-ins and open invitations the backup holds. Without
+        /// it everybody signs in again, since a sign-in ended after the
+        /// backup was made would work again. For moving a server to another
+        /// machine.
+        #[arg(long)]
+        keep_sign_ins: bool,
     },
     /// Who administers the server.
     Admin {
@@ -116,7 +122,11 @@ fn main() -> ExitCode {
     match cli.command {
         Command::Check => check(&config, json),
         Command::Backup { target, keep } => finish(backup_command(&config, &target, keep, json)),
-        Command::Restore { file, force } => finish(restore_command(&config, &file, force, json)),
+        Command::Restore {
+            file,
+            force,
+            keep_sign_ins,
+        } => finish(restore_command(&config, &file, force, keep_sign_ins, json)),
         Command::Admin { action } => finish(admin_command(&config, &action, json)),
         Command::People => finish(people_command(&config, json)),
         Command::Households => finish(households_command(&config, json)),
@@ -261,16 +271,29 @@ fn backup_command(
     Ok(())
 }
 
-fn restore_command(config: &Config, file: &str, force: bool, json: bool) -> Result<(), Failure> {
+fn restore_command(
+    config: &Config,
+    file: &str,
+    force: bool,
+    keep_sign_ins: bool,
+    json: bool,
+) -> Result<(), Failure> {
     let restored = if file == "-" {
-        backup::restore(&config.data_dir, std::io::stdin().lock(), force, now())?
+        backup::restore_with(
+            &config.data_dir,
+            std::io::stdin().lock(),
+            force,
+            now(),
+            keep_sign_ins,
+        )?
     } else {
         let input = std::fs::File::open(file).map_err(|e| format!("cannot read {file}: {e}"))?;
-        backup::restore(
+        backup::restore_with(
             &config.data_dir,
             std::io::BufReader::new(input),
             force,
             now(),
+            keep_sign_ins,
         )?
     };
     if json {
@@ -284,6 +307,12 @@ fn restore_command(config: &Config, file: &str, force: bool, json: bool) -> Resu
     );
     if let Some(aside) = &restored.moved_aside {
         println!("The data that was there is in {}.", aside.display());
+    }
+    if restored.sign_ins_ended {
+        println!(
+            "Every sign-in and open invitation was ended: everybody signs in again. \
+             Use --keep-sign-ins to keep them when moving a server to another machine."
+        );
     }
     println!("Run `check`, then start the server.");
     Ok(())

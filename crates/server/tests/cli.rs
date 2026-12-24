@@ -134,6 +134,15 @@ fn a_server_that_runs_is_backed_up_but_not_restored_over() {
     let people = run(fresh.path(), &["people", "--json"]);
     let people: serde_json::Value = serde_json::from_slice(&people.stdout).unwrap();
     assert_eq!(people[0]["id"], "ada");
+    // It says that everybody signs in again, unless it was told to keep them.
+    assert!(text(&restored.stdout).contains("everybody signs in again"));
+    let kept = tempfile::tempdir().unwrap();
+    let moved = run(
+        kept.path(),
+        &["restore", file.to_str().unwrap(), "--keep-sign-ins"],
+    );
+    assert!(moved.status.success(), "{}", text(&moved.stderr));
+    assert!(!text(&moved.stdout).contains("signs in again"));
 
     let over = run(data.path(), &["restore", file.to_str().unwrap()]);
     assert!(!over.status.success());

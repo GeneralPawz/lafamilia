@@ -728,3 +728,77 @@ async fn an_invitation_stops_working_when_its_maker_is_no_longer_an_admin() {
     );
     assert!(friend.households().await.is_empty());
 }
+
+/// A copy of the server's data as a backup archive.
+fn archive_of(family: &Family) -> Vec<u8> {
+    let mut archive = Vec::new();
+    let now = family.server.state.clock.now();
+    lafamilia_server::backup::write(family.server.data_dir(), &mut archive, now).unwrap();
+    archive
+}
+
+fn signed_in(family: &Family, data: &std::path::Path, device: &Device) -> bool {
+    let conn = lafamilia_server::admin::open(data).unwrap();
+    let digest = lafamilia_server::secrets::digest(&device.token);
+    lafamilia_server::store::caller(
+        &conn,
+        &digest,
+        family.server.state.clock.now(),
+        &family.server.state.config.sessions,
+    )
+    .unwrap()
+    .is_some()
+}
+
+#[tokio::test]
+async fn a_restore_ends_every_sign_in_and_unused_invitation_unless_told_to_keep_them() {
+    let (family, rosa) = Family::start().await;
+    let household = family.household(&rosa).await;
+    rosa.invite(&household.id, Role::Guest).await.unwrap();
+    let archive = archive_of(&family);
+    // The sign-in is ended after the backup was made.
+    let mut conn = lafamilia_server::admin::open(family.server.data_dir()).unwrap();
+    assert!(lafamilia_server::admin::sign_out(&mut conn, &rosa.person).unwrap() > 0);
+    let now = family.server.state.clock.now();
+
+    let elsewhere = tempfile::tempdir().unwrap();
+    let restored =
+        lafamilia_server::backup::restore(elsewhere.path(), archive.as_slice(), false, now)
+            .unwrap();
+    assert!(restored.sign_ins_ended);
+    assert!(!signed_in(&family, elsewhere.path(), &rosa));
+    let conn = lafamilia_server::admin::open(elsewhere.path()).unwrap();
+    let count = |table: &str| -> i64 {
+        conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    for table in [
+        "grants",
+        "auth_codes",
+        "pending_logins",
+        "pending_consents",
+        "push_targets",
+    ] {
+        assert_eq!(count(table), 0, "{table}");
+    }
+    assert_eq!(count("invitations"), 0);
+    // What is not a sign-in stays.
+    assert_eq!(count("households"), 1);
+    assert_eq!(count("people"), 1);
+
+    // Moving a server keeps what the backup holds: the sign-in was still
+    // open when it was made.
+    let kept = tempfile::tempdir().unwrap();
+    let restored =
+        lafamilia_server::backup::restore_with(kept.path(), archive.as_slice(), false, now, true)
+            .unwrap();
+    assert!(!restored.sign_ins_ended);
+    assert!(signed_in(&family, kept.path(), &rosa));
+    let conn = lafamilia_server::admin::open(kept.path()).unwrap();
+    let invitations: i64 = conn
+        .query_row("SELECT count(*) FROM invitations", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(invitations, 1);
+}
