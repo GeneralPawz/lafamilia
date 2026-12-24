@@ -412,9 +412,10 @@ impl Wishes {
         by.post(&self.shares_path(), &serde_json::json!({})).await
     }
 
-    /// The link of a new share and the part that is the token.
+    /// The link of a new share (made by Opa: the owner makes none) and the
+    /// part that is the token.
     async fn link(&self) -> (WishShare, String, String) {
-        let share = self.share(&self.rosa).await.unwrap();
+        let share = self.share(&self.opa).await.unwrap();
         let url = share.url.clone().unwrap();
         let token = url.rsplit('/').next().unwrap().to_owned();
         (share, url, token)
@@ -598,7 +599,9 @@ async fn the_name_of_the_owner_is_text_in_the_header() {
         ],
     )
     .await;
-    let share: WishShare = rosa
+    // The owner makes no link of their own list: Opa does.
+    let opa = family.join(&rosa, &household, "opa", Role::Adult).await;
+    let share: WishShare = opa
         .post(
             &format!("/v1/spaces/{space}/wishlists/l/shares"),
             &serde_json::json!({}),
@@ -783,9 +786,13 @@ async fn guests_and_children_make_no_links_and_outsiders_see_no_list() {
 
 #[tokio::test]
 async fn shares_are_listed_to_their_makers_and_to_an_admin_and_ended_by_them() {
-    let w = Wishes::start().await;
+    let mut w = Wishes::start().await;
+    let papa = w
+        .family
+        .join(&w.rosa, &w.household, "papa", Role::Admin)
+        .await;
     let opas = w.share(&w.opa).await.unwrap();
-    let rosas = w.share(&w.rosa).await.unwrap();
+    let rosas = w.share(&papa).await.unwrap();
     let ids =
         |shares: WishShares| -> Vec<String> { shares.shares.into_iter().map(|s| s.id).collect() };
     assert_eq!(
@@ -796,7 +803,7 @@ async fn shares_are_listed_to_their_makers_and_to_an_admin_and_ended_by_them() {
         ids(w.rosa.get(&w.shares_path()).await.unwrap()),
         [opas.id.clone(), rosas.id.clone()]
     );
-    // Opa cannot end Rosa's share, Rosa (an admin) can end Opa's.
+    // Opa cannot end Papa's share, Rosa (an admin) can end Opa's.
     assert_eq!(
         w.opa
             .delete(&format!("{}/{}", w.shares_path(), rosas.id))
@@ -821,9 +828,9 @@ async fn shares_are_listed_to_their_makers_and_to_an_admin_and_ended_by_them() {
 async fn a_wishlist_has_at_most_ten_shares() {
     let w = Wishes::start().await;
     for _ in 0..10 {
-        w.share(&w.rosa).await.unwrap();
+        w.share(&w.opa).await.unwrap();
     }
-    assert_eq!(w.share(&w.rosa).await.unwrap_err().1, "too_many_shares");
+    assert_eq!(w.share(&w.opa).await.unwrap_err().1, "too_many_shares");
 }
 
 #[tokio::test]
@@ -1205,7 +1212,8 @@ async fn only_who_promised_a_wish_takes_it_back_among_members() {
             .await,
         204
     );
-    // A web giver's promise is not a member's to take back.
+    // A promise from the page has no member behind it: a member (not the
+    // owner) takes it back, for when its giver has lost the browser.
     let mut oma = Visitor::new();
     oma.post(
         &w.page_of(&token, "/reserve"),
@@ -1214,11 +1222,19 @@ async fn only_who_promised_a_wish_takes_it_back_among_members() {
     )
     .await;
     assert_eq!(
-        w.opa
+        w.rosa
             .send(&w.reservations_path(), &promise(false, &w.bike))
             .await,
         403
     );
+    assert_eq!(
+        w.opa
+            .send(&w.reservations_path(), &promise(false, &w.bike))
+            .await,
+        204
+    );
+    let held: Reservations = w.opa.get(&w.reservations_path()).await.unwrap();
+    assert_eq!(held.reservations.len(), 1, "only the guest's own is left");
 }
 
 #[tokio::test]
@@ -1411,4 +1427,48 @@ async fn the_page_of_a_list_with_no_open_wish_says_so() {
     let page = Visitor::new().get(&url, None).await.body;
     assert!(page.contains("There is nothing on this list yet."));
     assert!(!page.contains("<form"));
+}
+
+#[tokio::test]
+async fn the_owner_stays_the_owner_after_writing_the_field_away() {
+    let mut w = Wishes::start().await;
+    let path = w.reservations_path();
+    assert_eq!(w.opa.send(&path, &promise(true, &w.bike)).await, 204);
+    let now = w.family.now();
+    let space = w.space.clone();
+    let me = w.rosa.person.clone();
+    // The merged owner is empty for a moment, and then somebody else's.
+    w.rosa
+        .write(&space, now, "list1", &[("owner", json!(""))])
+        .await;
+    assert_eq!(w.rosa.get::<Reservations>(&path).await.unwrap_err().0, 403);
+    assert_eq!(w.rosa.send(&path, &promise(false, &w.bike)).await, 403);
+    let opa = w.opa.person.clone();
+    w.rosa
+        .write(&space, now, "list1", &[("owner", json!(opa))])
+        .await;
+    assert_eq!(w.rosa.get::<Reservations>(&path).await.unwrap_err().0, 403);
+    // Back again, and the previous owner (Opa now) is refused as well.
+    w.rosa
+        .write(&space, now, "list1", &[("owner", json!(me))])
+        .await;
+    assert_eq!(w.opa.get::<Reservations>(&path).await.unwrap_err().0, 403);
+}
+
+#[tokio::test]
+async fn the_owner_makes_no_link_to_their_own_list_but_another_adult_does() {
+    let mut w = Wishes::start().await;
+    let refused = w.share(&w.rosa).await.unwrap_err();
+    assert_eq!(refused.0, 403);
+    assert!(w.share(&w.opa).await.is_ok());
+    // Not by emptying the field either.
+    let now = w.family.now();
+    let space = w.space.clone();
+    w.rosa
+        .write(&space, now, "list1", &[("owner", json!(""))])
+        .await;
+    assert_eq!(w.share(&w.rosa).await.unwrap_err().0, 403);
+    // The owner still sees and ends the shares there are.
+    let shares: WishShares = w.rosa.get(&w.shares_path()).await.unwrap();
+    assert_eq!(shares.shares.len(), 1);
 }

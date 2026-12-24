@@ -126,8 +126,13 @@ impl Wishes {
 #[tokio::test]
 async fn a_wishlist_is_shared_shown_and_ended_from_the_phone() {
     let w = Wishes::start().await;
-    let share = w
-        .rosa
+    // The owner makes no link of their own list: another adult does.
+    assert!(matches!(
+        w.rosa.share_wishlist(w.space.clone(), w.list.clone()).await,
+        Err(CoreError::Server { status: 403, .. })
+    ));
+    let (_opa_phone, opa) = w.opa().await;
+    let share = opa
         .share_wishlist(w.space.clone(), w.list.clone())
         .await
         .unwrap();
@@ -138,8 +143,7 @@ async fn a_wishlist_is_shared_shown_and_ended_from_the_phone() {
     assert!(page.contains("Wishlist of Rosa") && page.contains("Fahrradhelm"));
     assert!(page.contains("Größe M") && page.contains("49.90 €"));
 
-    let listed = w
-        .rosa
+    let listed = opa
         .wishlist_shares(w.space.clone(), w.list.clone())
         .await
         .unwrap();
@@ -150,21 +154,18 @@ async fn a_wishlist_is_shared_shown_and_ended_from_the_phone() {
     );
     assert!(listed[0].last_read_ms.is_some());
 
-    w.rosa
-        .unshare_wishlist(w.space.clone(), w.list.clone(), share.id.clone())
+    opa.unshare_wishlist(w.space.clone(), w.list.clone(), share.id.clone())
         .await
         .unwrap();
     assert_eq!(reqwest::get(&url).await.unwrap().status(), 404);
     assert!(
-        w.rosa
-            .wishlist_shares(w.space.clone(), w.list.clone())
+        opa.wishlist_shares(w.space.clone(), w.list.clone())
             .await
             .unwrap()
             .is_empty()
     );
     assert!(matches!(
-        w.rosa
-            .unshare_wishlist(w.space.clone(), w.list.clone(), share.id)
+        opa.unshare_wishlist(w.space.clone(), w.list.clone(), share.id)
             .await,
         Err(CoreError::Server { status: 404, .. })
     ));
@@ -173,8 +174,8 @@ async fn a_wishlist_is_shared_shown_and_ended_from_the_phone() {
 #[tokio::test]
 async fn a_list_that_is_deleted_ends_its_link() {
     let w = Wishes::start().await;
-    let url = w
-        .rosa
+    let (_opa_phone, opa) = w.opa().await;
+    let url = opa
         .share_wishlist(w.space.clone(), w.list.clone())
         .await
         .unwrap()
@@ -218,15 +219,14 @@ async fn only_a_wishlist_is_shared_and_a_bad_id_never_leaves_the_phone() {
 #[tokio::test]
 async fn a_member_promises_a_gift_and_the_owners_phone_cannot_learn_of_it() {
     let w = Wishes::start().await;
-    let url = w
-        .rosa
-        .share_wishlist(w.space.clone(), w.list.clone())
+    let (_opa_phone, opa) = w.opa().await;
+    let space = space(&opa);
+    let url = opa
+        .share_wishlist(space.clone(), w.list.clone())
         .await
         .unwrap()
         .url
         .unwrap();
-    let (_opa_phone, opa) = w.opa().await;
-    let space = space(&opa);
 
     opa.reserve(space.clone(), w.list.clone(), w.wish.clone(), true)
         .await

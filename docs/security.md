@@ -27,7 +27,7 @@ run it whom you would also hand your family calendar to.
 | A stolen token | Access tokens last 15 minutes. A refresh token works once; using it twice ends the sign-in. The database holds digests only, the phone keeps tokens under a Keystore key. |
 | A lost phone | Whoever unlocks it sees what the person sees. An administrator ends its sign-ins with `lafamilia-server sign-out`. |
 | Plain http by mistake | The app refuses it, except to its own device in development builds. |
-| A calendar or wishlist link that gets around | It opens one calendar or one list, read only. It can be ended at any time, and ends by itself when its maker leaves. |
+| A calendar or wishlist link that gets around | It opens one calendar or one list, read only. It can be ended at any time, and ends by itself when its maker leaves. The owner of a wishlist makes no link to it, because the page shows what is taken. |
 | Guessing such links | 256 random bits, one answer for every link that does not work. |
 | Pages of the server misused by other sites | No scripts, a strict content policy, no framing, forms accepted from the page itself only. |
 | Swamping the server with sign-ins | A limit per source and one overall. |
@@ -36,6 +36,10 @@ run it whom you would also hand your family calendar to.
 | The push service of a closed app (optional, UnifiedPush) | It learns that a phone of the household was woken, and when: that something changed, never what or why. Every message is the same four bytes, encrypted for the phone. The service is the person's own choice (ntfy at home, or a public one). The server only calls `https` push addresses on the open internet, or hosts named in `push_hosts` (ADR 10). |
 
 ## Known limits
+
+- **Whoever holds a wishlist link can promise every wish** on it under a
+  made-up name, at most 30 tries an hour per source. Any member of the
+  household but the list's owner can take such a promise back.
 
 - **The server's owner is trusted** with everything but health, and can
   delete anything, health included.

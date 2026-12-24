@@ -117,7 +117,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.wishlists(scope: Scop
         )
     }
 
-/** A wishlist. Its owner writes it and shares it; the others see what is taken, the owner does not. */
+/** A wishlist. Its owner writes it; the others share it and see what is taken, the owner does neither (the page shows what is taken). */
 @Composable
 private fun Wishlist(scope: Scope, id: String) {
     val view = scope.loaded(id) { core, space -> core.list(space, id) } ?: return
@@ -137,7 +137,7 @@ private fun Wishlist(scope: Scope, id: String) {
         list.name,
         subtitle = if (mine) stringResource(R.string.lists_wishes_mine) else stringResource(R.string.lists_wishes_of, scope.member(list.owner)?.name.orEmpty()),
         actions = {
-            if (scope.canEdit) RoundButton(Icons.Filled.Share, stringResource(R.string.lists_share), { sharing = true })
+            if (scope.canEdit && !mine) RoundButton(Icons.Filled.Share, stringResource(R.string.lists_share), { sharing = true })
             if (scope.canEdit && mine) RoundButton(Icons.Filled.Edit, stringResource(R.string.shell_edit), { editingList = true })
         },
     ) {

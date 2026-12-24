@@ -29,8 +29,13 @@ idea what they mean.
   reservations`.
 - Those routes refuse the list's owner. The server decides who the owner is
   from the list's own record (`owner`), the one piece of the list it has to
-  read. Everybody else in the household, guests included, may read and make
-  promises; only who made a promise takes it back.
+  read, and it reads every stored operation on that field, not the merged
+  value: whoever any operation has named as owner stays refused, so writing
+  the field empty for a while gains nothing. An owner makes no share link of
+  their own list either, since the page shows what is taken; another adult
+  makes it. Everybody else in the household, guests included, may read and
+  make promises; only who made a promise takes it back, and any of them may
+  take back one that was made on the public page, whose browser may be gone.
 - A promise is made by a member under their name, or on the public page
   under a name the visitor types. The visitor gets a cookie, scoped to that
   one link, whose digest is stored with the promise; only that browser gets

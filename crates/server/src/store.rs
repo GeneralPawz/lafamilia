@@ -1367,9 +1367,21 @@ mod tests {
         }
         // Somebody new gets in; the oldest flood row (the first) is gone.
         assert_eq!(put(&mut conn, n, b"newcomer", 1_600), Admission::Stored);
-        assert!(take_pending(&mut conn, &0i64.to_be_bytes(), 1_000).unwrap().is_none());
-        assert!(take_pending(&mut conn, &1i64.to_be_bytes(), 1_000).unwrap().is_some());
-        assert!(take_pending(&mut conn, &n.to_be_bytes(), 1_000).unwrap().is_some());
+        assert!(
+            take_pending(&mut conn, &0i64.to_be_bytes(), 1_000)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            take_pending(&mut conn, &1i64.to_be_bytes(), 1_000)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            take_pending(&mut conn, &n.to_be_bytes(), 1_000)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

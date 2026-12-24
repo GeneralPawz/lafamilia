@@ -27,7 +27,7 @@ use lafamilia_api::{
     WishShares, tokens, wish_paths,
 };
 use lafamilia_i18n::{Lang, Texts, fill, texts};
-use lafamilia_sync::{Op, Record};
+use lafamilia_sync::{Change, Op, Record};
 use maud::{Html as Markup, html};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
@@ -131,6 +131,28 @@ fn load_wishlist(conn: &Connection, space: &str, list: &str) -> rusqlite::Result
         owner: (!owner.is_empty()).then_some(owner),
         wishes,
     }))
+}
+
+/// Everybody whom any stored operation of the list has named as its owner.
+/// The merged value is not enough: the owner can write the field away, read
+/// the promises while it is empty, and write it back. Whoever was named once
+/// stays the owner for this purpose.
+fn owners_ever(conn: &Connection, space: &str, list: &str) -> rusqlite::Result<HashSet<String>> {
+    let mut owners = HashSet::new();
+    let mut statement =
+        conn.prepare("SELECT body FROM changes WHERE space_id = ?1 AND record = ?2")?;
+    for body in statement.query_map(params![space, list], |row| row.get::<_, String>(0))? {
+        if let Ok(Op {
+            change: Change::Set { field, value },
+            ..
+        }) = serde_json::from_str::<Op>(&body?)
+            && field == "owner"
+            && let Some(owner) = value.as_str().filter(|owner| !owner.is_empty())
+        {
+            owners.insert(owner.to_owned());
+        }
+    }
+    Ok(owners)
 }
 
 /// A promise for a wish that is ticked off or deleted is dropped.
@@ -239,6 +261,13 @@ pub async fn share(
                 if !may_share(standing.role) {
                     return Ok(Err(forbidden("guests and children do not make links")));
                 }
+                // The page shows which wishes are taken, which the owner
+                // must not learn, so another adult makes the link.
+                if owners_ever(&tx, &space, &list)?.contains(&person) {
+                    return Ok(Err(forbidden(
+                        "the owner of a wishlist does not make links to it",
+                    )));
+                }
                 let have: i64 = tx.query_row(
                     "SELECT count(*) FROM wish_shares WHERE space_id = ?1 AND list_id = ?2",
                     [&space, &list],
@@ -322,7 +351,7 @@ pub async fn reservations(
                 Ok(found) => found,
                 Err(error) => return Ok(Err(error)),
             };
-            if wishlist.owner.as_deref() == Some(person.as_str()) {
+            if owners_ever(conn, &space, &list)?.contains(&person) {
                 return Ok(Err(not_for_the_owner()));
             }
             drop_stale(conn, &space, &list, &wishlist)?;
@@ -366,7 +395,7 @@ pub async fn reserve_as_member(
                 Ok(found) => found,
                 Err(error) => return Ok(Err(error)),
             };
-            if wishlist.owner.as_deref() == Some(person.as_str()) {
+            if owners_ever(&tx, &space, &list)?.contains(&person) {
                 return Ok(Err(not_for_the_owner()));
             }
             drop_stale(&tx, &space, &list, &wishlist)?;
@@ -397,7 +426,10 @@ pub async fn reserve_as_member(
                     "somebody else has promised this wish",
                 )),
                 (false, None) => Ok(()),
-                (false, Some(by)) if by.as_deref() == Some(person.as_str()) => {
+                // A promise made on the page has no member behind it: any
+                // member but the owner may release it, since nobody else can
+                // when its giver has lost the browser.
+                (false, Some(by)) if by.is_none() || by.as_deref() == Some(person.as_str()) => {
                     tx.execute(
                         "DELETE FROM wish_reservations WHERE space_id = ?1 AND entry_id = ?2",
                         params![space, request.entry],

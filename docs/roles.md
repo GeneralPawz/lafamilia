@@ -11,7 +11,7 @@ its households.) What each role may do, as the server enforces it
 | Read the household's shared space | yes | yes | yes | yes | yes |
 | Write the shared space | yes | yes | yes | yes | no |
 | Use their own personal space | yes | yes | yes | yes | yes |
-| Make calendar links and wishlist links | yes | yes | yes | no | no |
+| Make calendar links and wishlist links (not the links of a wishlist they own) | yes | yes | yes | no | no |
 | End their own links | yes | yes | yes | no | no |
 | See and end everybody's links | yes | no | no | no | no |
 | Rename the household | yes | no | no | no | no |

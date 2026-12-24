@@ -815,7 +815,10 @@ async fn one_ipv6_network_cannot_fill_the_room_with_many_sources() {
     // 20 hosts in each of 3 /64 networks of one /48 make 60, the limit of
     // the /48; the fourth /64 is refused, though no source is over its own.
     for net in 0..3 {
-        fill(&server, |host| format!("2001:db8:0:{net:x}::{:x}", host + 1)).await;
+        fill(&server, |host| {
+            format!("2001:db8:0:{net:x}::{:x}", host + 1)
+        })
+        .await;
     }
     let (status, retry, _) = start_from(&server, Some("2001:db8:0:3::1")).await;
     assert_eq!(status, 429);

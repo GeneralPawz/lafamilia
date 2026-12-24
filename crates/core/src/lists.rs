@@ -1102,7 +1102,8 @@ impl Core {
     }
 
     /// Makes a link to a wishlist's page, for people who have no account.
-    /// The answer holds the address, once.
+    /// The answer holds the address, once. The server refuses the list's
+    /// owner, whose page would show what is taken: another adult makes it.
     pub async fn share_wishlist(
         &self,
         space: String,
