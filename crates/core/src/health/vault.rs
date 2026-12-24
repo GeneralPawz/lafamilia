@@ -1351,6 +1351,27 @@ impl Core {
         first.map_or(Ok(()), Err)
     }
 
+    /// Adds somebody without a phone of their own to a household: a child
+    /// whose health records the household's grown-ups manage. An admin may.
+    pub async fn add_managed_member(
+        &self,
+        household: String,
+        name: String,
+    ) -> Result<(), CoreError> {
+        let path = format!(
+            "{}{}",
+            crate::family::household_path(&household)?,
+            family_paths::MEMBERS_SUFFIX
+        );
+        let _: Member = self
+            .call("POST", &path, Some(&NewManagedMember { name }))
+            .await?;
+        self.refresh_households().await?;
+        Ok(())
+    }
+}
+
+impl Core {
     /// One lost vault: copied into its twin, or made again.
     async fn restore_one(
         &self,
@@ -1561,10 +1582,10 @@ impl Core {
                     let (mut now, _) = session.read(into, &id, outer).map_err(problem)?;
                     for (before, change) in theirs.all_ops() {
                         let mut probe = now.clone();
-                        if probe.apply(before, &change) {
-                            if let Change::Set { field, value } = change {
-                                now.apply(stamp, &Change::Set { field, value });
-                            }
+                        if probe.apply(before, &change)
+                            && let Change::Set { field, value } = change
+                        {
+                            now.apply(stamp, &Change::Set { field, value });
                         }
                     }
                     Ok(Change::Set {
@@ -1576,27 +1597,6 @@ impl Core {
         Ok(())
     }
 
-    /// Adds somebody without a phone of their own to a household: a child
-    /// whose health records the household's grown-ups manage. An admin may.
-    pub async fn add_managed_member(
-        &self,
-        household: String,
-        name: String,
-    ) -> Result<(), CoreError> {
-        let path = format!(
-            "{}{}",
-            crate::family::household_path(&household)?,
-            family_paths::MEMBERS_SUFFIX
-        );
-        let _: Member = self
-            .call("POST", &path, Some(&NewManagedMember { name }))
-            .await?;
-        self.refresh_households().await?;
-        Ok(())
-    }
-}
-
-impl Core {
     /// The id of the vault of `person` for `area` that this phone may
     /// change.
     fn writable_vault(&self, person: &str, area: HealthArea) -> Result<String, CoreError> {
