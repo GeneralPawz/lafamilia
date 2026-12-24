@@ -30,7 +30,11 @@ run it whom you would also hand your family calendar to.
 | A calendar or wishlist link that gets around | It opens one calendar or one list, read only. It can be ended at any time, and ends by itself when its maker leaves. The owner of a wishlist makes no link to it, because the page shows what is taken. |
 | Guessing such links | 256 random bits, one answer for every link that does not work. |
 | Pages of the server misused by other sites | No scripts, a strict content policy, no framing, forms accepted from the page itself only. |
-| Swamping the server with sign-ins | A limit per source and one overall. |
+| Swamping the server with sign-ins | A limit per source (20), per IPv6 /48 (60) and one overall; when the table is full, the network with the most waiting sign-ins loses its oldest one, so nobody else is shut out. |
+| Swamping the server through a calendar link | A feed cuts titles and places at 200 characters and notes at 1000, holds 20,000 entries and 8 MB at most (the earliest days win), is made for two links at a time (sixteen wait, the rest get 503 with `Retry-After`), and is served again from memory for a minute while nothing in the space changed. |
+| One space growing without end | The stored operations of a space may add up to 256 MB (`space_quota_mb`); over it a request that sets something gets `507 space_full`, deletions still pass. One sync answer carries at most 4 MB of operations. |
+| Another user of the server's machine reads the data | The data folder is 0700 and the database 0600 (also `-wal` and `-shm`), whatever the umask; an older folder of the server's user is tightened at the next start. |
+| A restored backup brings back an ended sign-in | A restore ends every sign-in and unused invitation; everybody signs in again (`--keep-sign-ins` for a move to another machine). |
 | A harmful file as a photo | Only JPEG, PNG and WebP by their content, at most 8 MB, never served as anything a browser would run. |
 | A member who should not be one any more | An admin removes them; their phone deletes what the household shares at its next contact. What they saw or copied before, nobody can take back. |
 | The push service of a closed app (optional, UnifiedPush) | It learns that a phone of the household was woken, and when: that something changed, never what or why. Every message is the same four bytes, encrypted for the phone. The service is the person's own choice (ntfy at home, or a public one). The server only calls `https` push addresses on the open internet, or hosts named in `push_hosts` (ADR 10). |
