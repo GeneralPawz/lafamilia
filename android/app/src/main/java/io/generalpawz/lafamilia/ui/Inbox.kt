@@ -1,0 +1,127 @@
+package io.generalpawz.lafamilia.ui
+
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudSync
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import io.generalpawz.lafamilia.R
+import io.generalpawz.lafamilia.UiState
+import io.generalpawz.lafamilia.core.ServerInfo
+import io.generalpawz.lafamilia.ui.kit.Avatar
+import io.generalpawz.lafamilia.ui.kit.Badge
+import io.generalpawz.lafamilia.ui.kit.Card
+import io.generalpawz.lafamilia.ui.kit.Empty
+import io.generalpawz.lafamilia.ui.kit.ListRow
+import io.generalpawz.lafamilia.ui.kit.Look
+import io.generalpawz.lafamilia.ui.kit.Mood
+import io.generalpawz.lafamilia.ui.kit.Page
+import io.generalpawz.lafamilia.ui.kit.Pill
+import io.generalpawz.lafamilia.ui.kit.QuietButton
+import io.generalpawz.lafamilia.ui.kit.Sheet
+import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.kit.groupShape
+import io.generalpawz.lafamilia.ui.kit.section
+
+/** What waits for the person, and below it who they are here. */
+@Composable
+fun InboxPage(scope: Scope, server: ServerInfo) {
+    val state = scope.state
+    var leaving by rememberSaveable { mutableStateOf(false) }
+    val account = stringResource(R.string.shell_account)
+    Page(stringResource(R.string.shell_inbox)) {
+        item(key = "nothing") {
+            Empty(Icons.Outlined.Inbox, stringResource(R.string.shell_nothing_new), stringResource(R.string.shell_nothing_new_text))
+        }
+        section(account)
+        item(key = "account") {
+            Card {
+                Row(Modifier.fillMaxWidth().padding(Space.l), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(scope.account.name, scope.account.personId, size = 56.dp)
+                    Column(Modifier.weight(1f).padding(start = Space.l)) {
+                        Text(scope.account.name, style = MaterialTheme.typography.titleLarge)
+                        scope.account.email?.let {
+                            Text(it, style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
+                        }
+                        if (scope.account.instanceAdmin) {
+                            Pill(stringResource(R.string.app_administrator), Mood.Accent, Modifier.padding(top = Space.s))
+                        }
+                    }
+                }
+            }
+        }
+        item(key = "sync") { Column(Modifier.padding(top = Space.m)) { SyncRow(state, scope.model::sync) } }
+        item(key = "server") {
+            ListRow(server.name, supporting = server.url, shape = groupShape(1, 3), leading = { Badge(Icons.Filled.Dns) }, modifier = Modifier.padding(top = 3.dp))
+        }
+        item(key = "leave") {
+            ListRow(
+                stringResource(R.string.app_sign_out),
+                shape = groupShape(2, 3),
+                leading = { Badge(Icons.AutoMirrored.Filled.Logout) },
+                onClick = { leaving = true },
+                modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+    }
+    if (leaving) {
+        Sheet(
+            stringResource(R.string.shell_sign_out_question),
+            onDismiss = { leaving = false },
+            save = stringResource(R.string.app_sign_out),
+            onSave = { leaving = false; scope.model.signOut() },
+        ) {
+            Text(stringResource(R.string.shell_sign_out_text), style = MaterialTheme.typography.bodyLarge)
+            if (state.waiting > 0) {
+                Text(
+                    pluralStringResource(R.plurals.shell_sign_out_waiting, state.waiting, state.waiting.toString()),
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Look.states.alarm.text,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SyncRow(state: UiState, onSync: () -> Unit) {
+    val waiting = state.waiting
+    val (icon, title, text) = when {
+        state.online == false -> Triple(
+            Icons.Filled.CloudOff,
+            stringResource(R.string.shell_offline_short),
+            stringResource(R.string.shell_offline_text),
+        )
+        waiting > 0 -> Triple(
+            Icons.Filled.CloudSync,
+            pluralStringResource(R.plurals.shell_waiting_text, waiting, waiting.toString()),
+            null,
+        )
+        else -> Triple(Icons.Filled.CloudDone, stringResource(R.string.shell_synced_text), null)
+    }
+    ListRow(
+        title,
+        supporting = text,
+        shape = groupShape(0, 3),
+        leading = { Badge(icon) },
+        trailing = { QuietButton(stringResource(R.string.shell_sync_now), onSync) },
+    )
+}

@@ -62,6 +62,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -74,6 +75,8 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.NavModule
+import io.generalpawz.lafamilia.ui.kit.Look
+import io.generalpawz.lafamilia.ui.kit.moduleRing
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -93,7 +96,7 @@ private const val HALF_ARC = 45f
 private const val STEP_MODULES = 30f
 private const val STEP_SECTIONS = 18f
 
-private val ORB = 56.dp
+private val ORB = 60.dp
 private val MARGIN = 16.dp
 private val ITEM = 44.dp
 private val RADIUS_MODULES = 108.dp
@@ -221,7 +224,7 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer { alpha = open }
-                    .background(Color.Black.copy(alpha = 0.45f))
+                    .background(Color.Black.copy(alpha = 0.5f))
                     .pointerInput(level, modules) {
                         detectTapGestures { tap ->
                             val hitSection = if (level == 2) {
@@ -304,7 +307,7 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
             )
 
             // The wheels' tracks; the outer one tinted in each module's colour.
-            val track = MaterialTheme.colorScheme.surface
+            val track = if (Look.dark) Look.tones.line else Look.tones.surface
             Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = open }) {
                 val band = BAND.toPx()
                 fun arc(radius: Float, color: Color, start: Float, sweep: Float) = drawArc(
@@ -316,9 +319,9 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                     size = Size(radius * 2, radius * 2),
                     style = Stroke(band),
                 )
-                arc(radiusModules, track.copy(alpha = 0.92f), 170f, 110f)
+                arc(radiusModules, track, 170f, 110f)
                 if (outer > 0f) {
-                    arc(radiusSections, track.copy(alpha = 0.92f * outer), 170f, 110f)
+                    arc(radiusSections, track.copy(alpha = outer), 170f, 110f)
                     for (index in sections.indices) {
                         val d = distance(index, sectionsAt.value, sections.size)
                         if (abs(d * STEP_SECTIONS) > HALF_ARC + STEP_SECTIONS) continue
@@ -329,6 +332,37 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                 }
             }
 
+            if (!labels) {
+                // Without the names, the item in the middle still says what it is.
+                val onOuter = level == 2
+                val middle by remember(onOuter) {
+                    derivedStateOf {
+                        if (onOuter) sectionsAt.value.roundToInt().mod(sections.size) else modulesAt.value.roundToInt().mod(modules.size)
+                    }
+                }
+                val id = if (onOuter) sections[middle].id else modules[middle].id
+                val module = modules[if (onOuter) sections[middle].module else middle]
+                val icon = if (onOuter) place(radiusSections, STEP_SECTIONS, 0f) else place(radiusModules, STEP_MODULES, 0f)
+                Text(
+                    navLabel(context, id),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    modifier = Modifier
+                        .layout { measurable, constraints ->
+                            val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                val gap = BAND.toPx() / 2 + 10.dp.toPx()
+                                placeable.place(
+                                    (icon.x - gap - placeable.width).roundToInt().coerceAtLeast(0),
+                                    (icon.y - gap * 0.7f - placeable.height / 2f).roundToInt(),
+                                )
+                            }
+                        }
+                        .graphicsLayer { alpha = open }
+                        .background(moduleColor(module), CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                )
+            }
             if (labels) {
                 // The names of the outermost wheel's items. Each sits to the
                 // left of its own icon and moves with it. Where the icons
@@ -358,10 +392,11 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                         for (index in shown) {
                             val id = if (onOuter) sections[index].id else modules[index].id
                             Surface(
-                                color = MaterialTheme.colorScheme.surface,
-                                shape = RoundedCornerShape(8.dp),
-                                shadowElevation = 2.dp,
-                                modifier = Modifier.border(1.5.dp, moduleColor(modules[moduleOf(index)]), RoundedCornerShape(8.dp)),
+                                color = Look.tones.surface,
+                                contentColor = Look.tones.ink,
+                                shape = RoundedCornerShape(12.dp),
+                                shadowElevation = 3.dp,
+                                modifier = Modifier.border(2.dp, moduleColor(modules[moduleOf(index)]), RoundedCornerShape(12.dp)),
                             ) {
                                 Text(
                                     navLabel(context, id),
@@ -443,7 +478,8 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
 
         Orb(
             icon = navIcon(currentModule?.let { modules[it].id } ?: ""),
-            color = currentModule?.let { moduleColor(modules[it]) } ?: MaterialTheme.colorScheme.primary,
+            color = currentModule?.let { moduleColor(modules[it]) } ?: Look.of(null).ink,
+            ring = if (currentModule == null) modules.map(::moduleColor) else emptyList(),
             resting = level == 0,
             description = stringResource(if (level > 0) R.string.shell_menu_close else R.string.shell_menu),
             onClick = ::toggle,
@@ -520,6 +556,7 @@ private fun WheelItem(
 private fun Orb(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     color: Color,
+    ring: List<Color>,
     resting: Boolean,
     description: String,
     onClick: () -> Unit,
@@ -563,7 +600,9 @@ private fun Orb(
                 .semantics { contentDescription = description }
                 .combinedClickable(role = Role.Button, onClick = onClick, onLongClick = onLongClick),
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White)
+            // On screens of no module the orb wears the colours of all of them.
+            if (ring.isNotEmpty()) Canvas(Modifier.fillMaxSize()) { moduleRing(ring, 3.5.dp.toPx(), inset = 4.dp.toPx()) }
+            Icon(icon, contentDescription = null, tint = if (ring.isEmpty()) Color.White else Look.of(null).wash)
         }
     }
 }

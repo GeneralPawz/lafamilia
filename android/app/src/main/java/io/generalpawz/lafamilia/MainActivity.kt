@@ -7,7 +7,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import io.generalpawz.lafamilia.ui.AppScreen
-import io.generalpawz.lafamilia.ui.LaFamiliaTheme
 
 class MainActivity : ComponentActivity() {
     private val model: AppModel by viewModels()
@@ -17,7 +16,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         // After a rotation the same intent comes again; a sign-in is finished once.
         if (savedInstanceState == null) handle(intent)
-        setContent { LaFamiliaTheme { AppScreen(model) } }
+        setContent { AppScreen(model) }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -25,11 +24,20 @@ class MainActivity : ComponentActivity() {
         handle(intent)
     }
 
-    /** The browser comes back here with `<application id>:/oauth?…`. */
+    /**
+     * The browser comes back here with `<application id>:/oauth?…`, and a
+     * notification with the screen it is about.
+     */
     private fun handle(intent: Intent?) {
+        intent?.getStringExtra(ROUTE)?.let(model::show)
         val data = intent?.data ?: return
         if (intent.action == Intent.ACTION_VIEW && data.scheme == BuildConfig.APPLICATION_ID) {
             model.finishSignIn(data.toString())
         }
+    }
+
+    companion object {
+        /** The extra that names a screen to open: a section of the menu, and after a slash what is open in it. */
+        const val ROUTE = "route"
     }
 }

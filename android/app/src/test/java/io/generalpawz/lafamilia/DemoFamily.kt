@@ -101,18 +101,21 @@ private fun fill(core: Core) {
         val record = records.getJSONObject(i)
         val fields = record.getJSONObject("fields")
         for (field in fields.keys()) {
-            val value = fields.get(field)
-            val json = when {
-                value is JSONObject && value.has("\$ago") -> (now - value.getLong("\$ago") * 3_600_000).toString()
-                value is JSONObject && value.has("\$date") -> "\"${LocalDate.now().plusDays(value.getLong("\$date"))}\""
-                value is String -> JSONObject.quote(value)
-                else -> value.toString()
-            }
-            core.setField(SPACE, record.getString("id"), field, json)
+            core.setField(SPACE, record.getString("id"), field, json(fields.get(field), now))
         }
     }
     // The edits are the server's too: nothing waits.
     runBlocking { core.sync() }
+}
+
+/** A value of the demo file as JSON, with its times and people filled in. */
+private fun json(value: Any, now: Long): String = when {
+    value is JSONObject && value.has("\$ago") -> (now - value.getLong("\$ago") * 3_600_000).toString()
+    value is JSONObject && value.has("\$date") -> "\"${LocalDate.now().plusDays(value.getLong("\$date"))}\""
+    value is JSONObject && value.has("\$person") -> JSONObject.quote(value.getString("\$person"))
+    value is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { json(value.get(it), now) }
+    value is String -> JSONObject.quote(value)
+    else -> value.toString()
 }
 
 /** The app with a core that a test chose. */

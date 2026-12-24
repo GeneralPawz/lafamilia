@@ -154,7 +154,12 @@ fn read(root: &Path) -> Result<Design, String> {
             TONES
                 .iter()
                 .map(|name| {
-                    let (l, c) = tone(&table, &["tones", mode, name])?;
+                    let own = format!("accent_{mode}");
+                    let (l, c) = if id == "neutral" && *name == "accent" {
+                        tone(&table, &["neutral", &own])?
+                    } else {
+                        tone(&table, &["tones", mode, name])?
+                    };
                     Ok(rgb(Lch { l, c: c * share, h }))
                 })
                 .collect()

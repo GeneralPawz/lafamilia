@@ -1,6 +1,7 @@
 package io.generalpawz.lafamilia.ui.home
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -14,41 +15,32 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Chair
 import androidx.compose.material.icons.filled.ControlPoint
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DoorFront
+import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.ViewInAr
 import androidx.compose.material.icons.filled.Window
 import androidx.compose.material.icons.filled.ZoomOutMap
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.outlined.MeetingRoom
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -56,6 +48,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -70,13 +63,13 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.drawText
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import io.generalpawz.lafamilia.AppModel
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.FurnitureInfo
 import io.generalpawz.lafamilia.core.HomePlan
@@ -92,7 +85,16 @@ import io.generalpawz.lafamilia.core.planDragRoom
 import io.generalpawz.lafamilia.core.planDragWall
 import io.generalpawz.lafamilia.core.planHit
 import io.generalpawz.lafamilia.core.planOpeningSpot
-import io.generalpawz.lafamilia.core.roomPresets
+import io.generalpawz.lafamilia.ui.Scope
+import io.generalpawz.lafamilia.ui.kit.Empty
+import io.generalpawz.lafamilia.ui.kit.Field
+import io.generalpawz.lafamilia.ui.kit.Look
+import io.generalpawz.lafamilia.ui.kit.Radius
+import io.generalpawz.lafamilia.ui.kit.RoundButton
+import io.generalpawz.lafamilia.ui.kit.Sheet
+import io.generalpawz.lafamilia.ui.kit.SideButton
+import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.stock.shapeIcon
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -133,14 +135,11 @@ private fun HomePlan.with(room: RoomInfo): HomePlan = copy(rooms = rooms.map { i
  * drag ends come from the core, and so does every change.
  */
 @Composable
-fun PlanEditor(
-    model: AppModel,
-    plan: HomePlan,
-    canEdit: Boolean,
-    onContents: (String) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    var level by rememberSaveable { mutableIntStateOf(0) }
+fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
+    val model = scope.model
+    val canEdit = scope.canEdit
+    val nav = scope.nav
+    val level = nav.level
     var selection by remember { mutableStateOf<Selection?>(null) }
     // The plan as a drag in progress would leave it, and whether it may stay so.
     var draft by remember { mutableStateOf<HomePlan?>(null) }
@@ -149,15 +148,20 @@ fun PlanEditor(
     var scale by remember { mutableFloatStateOf(0f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var size by remember { mutableStateOf(IntSize.Zero) }
-    var adding by remember { mutableStateOf(false) }
     var picking by remember { mutableStateOf(false) }
-    var editingRoom by remember { mutableStateOf(false) }
-    var editingThing by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
 
     val current by rememberUpdatedState(plan)
     val shown = draft ?: plan
     val selectedRoom = shown.room(selection?.room)?.takeIf { it.level == level }
     if (selection != null && selectedRoom == null && draft == null) selection = null
+    // A room that was just made is chosen, ready to be pulled into shape.
+    LaunchedEffect(nav.made, plan) {
+        nav.made?.takeIf { made -> plan.rooms.any { it.id == made } }?.let {
+            selection = Selection.Whole(it)
+            nav.made = null
+        }
+    }
 
     fun fit() {
         if (size.width == 0) return
@@ -180,8 +184,10 @@ fun PlanEditor(
     val roomsHere = plan.rooms.count { it.level == level }
     LaunchedEffect(level, size, roomsHere) { fit() }
 
-    fun change(onDone: () -> Unit = {}, block: (io.generalpawz.lafamilia.core.Core, String) -> Unit) =
-        model.home(onDone = { draft = null; onDone() }, block = block)
+    // A change that the core refuses leaves no draft behind either.
+    LaunchedEffect(scope.state.revision) { draft = null }
+    fun change(message: String? = null, onDone: () -> Unit = {}, block: suspend (io.generalpawz.lafamilia.core.Core, String) -> Unit) =
+        model.change(message, onDone = { draft = null; onDone() }, block = block)
 
     val colors = MaterialTheme.colorScheme
     val measurer = rememberTextMeasurer()
@@ -202,7 +208,7 @@ fun PlanEditor(
                             PlanPoint(((at.x - offset.x) / scale).roundToInt(), ((at.y - offset.y) / scale).roundToInt())
                         val reach = (22.dp.toPx() / scale).roundToInt().coerceAtLeast(4)
                         val snap = (10.dp.toPx() / scale).roundToInt().coerceIn(3, 40)
-                        val hit = planHit(base, level, onPlan(start), reach, selection?.room)
+                        val hit = planHit(base, nav.level, onPlan(start), reach, selection?.room)
                         val drag = if (canEdit) dragFor(hit, selection, base) else null
                         var moved = false
                         var twoFingers = false
@@ -423,156 +429,153 @@ fun PlanEditor(
             }
         }
 
-        Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                LevelStepper(level, onChange = { level = it; selection = null })
-                Box(Modifier.weight(1f))
-                IconButton(onClick = ::fit) {
-                    Icon(Icons.Filled.ZoomOutMap, contentDescription = stringResource(R.string.home_fit))
+        Row(
+            Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = Space.m, vertical = Space.s),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LevelStepper(level, onChange = { nav.level = it; selection = null })
+            Box(Modifier.weight(1f))
+            RoundButton(Icons.Filled.ViewInAr, stringResource(R.string.nav_home_view_3d), { nav.open("home_view_3d") })
+            Box(Modifier.size(Space.s))
+            RoundButton(Icons.Filled.ZoomOutMap, stringResource(R.string.home_fit), ::fit)
+        }
+
+        if (roomsHere == 0) {
+            Empty(
+                Icons.Outlined.MeetingRoom,
+                stringResource(R.string.home_no_rooms_title),
+                stringResource(R.string.home_no_rooms),
+                action = stringResource(R.string.home_add_room).takeIf { canEdit },
+                onAction = { nav.adding = "room" },
+                modifier = Modifier.align(Alignment.Center),
+            )
+        } else if (canEdit) {
+            // What can be done with the chosen part, where the thumb is; the orb keeps its corner.
+            Column(
+                Modifier.align(Alignment.BottomStart).padding(start = Space.m, bottom = 18.dp, end = 84.dp),
+                verticalArrangement = Arrangement.spacedBy(Space.s),
+            ) {
+                val chosen = selection
+                val said = when (chosen) {
+                    null -> stringResource(R.string.home_plan_hint)
+                    is Selection.Whole -> selectedRoom?.name
+                    is Selection.Thing -> selectedRoom?.furniture?.firstOrNull { it.id == chosen.id }
+                        ?.let { it.name.ifEmpty { homeText(LocalContext.current, "shape", it.shape) } }
+                    is Selection.Opening -> selectedRoom?.openings?.firstOrNull { it.id == chosen.id }?.let {
+                        stringResource(if (it.kind == OpeningType.DOOR) R.string.home_door else R.string.home_window) + " · ${it.width} cm"
+                    }
+                    is Selection.Wall -> stringResource(R.string.home_wall)
+                    is Selection.Corner -> stringResource(R.string.home_corner)
                 }
-            }
-            if (canEdit) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    Modifier.clip(RoundedCornerShape(Radius.card)).background(colors.surfaceContainerLowest).padding(vertical = Space.m),
+                    verticalArrangement = Arrangement.spacedBy(Space.s),
                 ) {
-                    when (val chosen = selection) {
-                        null -> Unit
-                        is Selection.Whole -> {
-                            Action(Icons.Filled.Tune, stringResource(R.string.home_properties)) { editingRoom = true }
-                            Action(Icons.Filled.Chair, stringResource(R.string.home_furniture)) { picking = true }
-                        }
-                        is Selection.Wall -> {
-                            fun open(kind: OpeningType) {
-                                var made: String? = null
-                                change(onDone = { made?.let { selection = Selection.Opening(chosen.room, it) } }) { core, space ->
-                                    made = core.addOpening(space, chosen.room, chosen.wall.toUInt(), chosen.at, kind)
-                                }
-                            }
-                            Action(Icons.Filled.DoorFront, stringResource(R.string.home_door)) { open(OpeningType.DOOR) }
-                            Action(Icons.Filled.Window, stringResource(R.string.home_window)) { open(OpeningType.WINDOW) }
-                            Action(Icons.Filled.ControlPoint, stringResource(R.string.home_corner)) {
-                                change(onDone = { selection = Selection.Corner(chosen.room, chosen.wall + 1) }) { core, space ->
-                                    core.addCorner(space, chosen.room, chosen.wall.toUInt(), chosen.at)
-                                }
-                            }
-                        }
-                        is Selection.Corner -> Action(Icons.Filled.Delete, stringResource(R.string.home_remove_corner)) {
-                            change(onDone = { selection = Selection.Whole(chosen.room) }) { core, space ->
-                                core.removeCorner(space, chosen.room, chosen.corner.toUInt())
-                            }
-                        }
-                        is Selection.Opening -> {
-                            val opening = selectedRoom?.openings?.firstOrNull { it.id == chosen.id }
-                            fun widen(by: Int) = opening?.let {
-                                change { core, space -> core.setOpening(space, it.id, it.wall, it.at, it.width + by) }
-                            }
-                            Action(Icons.Filled.Remove, stringResource(R.string.home_narrower)) { widen(-10) }
-                            Action(Icons.Filled.Add, stringResource(R.string.home_wider)) { widen(10) }
-                            Action(Icons.Filled.Delete, stringResource(R.string.shell_delete)) {
-                                change(onDone = { selection = Selection.Whole(chosen.room) }) { core, space ->
-                                    core.deleteRecord(space, chosen.id)
-                                }
-                            }
-                        }
-                        is Selection.Thing -> {
-                            val thing = selectedRoom?.furniture?.firstOrNull { it.id == chosen.id }
-                            Action(Icons.AutoMirrored.Filled.RotateRight, stringResource(R.string.home_turn)) {
-                                thing?.let { change { core, space -> core.setFurniture(space, it.copy(turn = it.turn + 45)) } }
-                            }
-                            Action(Icons.Filled.Tune, stringResource(R.string.home_properties)) { editingThing = true }
-                            Action(Icons.Filled.Inventory2, stringResource(R.string.stock_contents)) { onContents(chosen.id) }
-                            Action(Icons.Filled.Delete, stringResource(R.string.shell_delete)) {
-                                change(onDone = { selection = Selection.Whole(chosen.room) }) { core, space ->
-                                    core.deleteRecord(space, chosen.id)
-                                }
-                            }
-                        }
+                    if (said != null) {
+                        Text(
+                            said,
+                            style = if (chosen == null) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.titleMedium,
+                            color = if (chosen == null) colors.onSurfaceVariant else colors.onSurface,
+                            modifier = Modifier.padding(horizontal = Space.l),
+                        )
+                    }
+                    if (chosen != null) {
+                        Row(
+                            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.m),
+                            horizontalArrangement = Arrangement.spacedBy(Space.s),
+                        ) { Actions(chosen, selectedRoom, onProperties = { editing = true }, onFurniture = { picking = true }, change = ::change, select = { selection = it }, onContents = { nav.open("inventory_places", it) }) }
                     }
                 }
             }
-            if (roomsHere == 0 || selection == null) {
-                Surface(
-                    color = colors.surface.copy(alpha = 0.85f),
-                    shape = MaterialTheme.shapes.medium,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        stringResource(if (roomsHere == 0) R.string.home_no_rooms else R.string.home_plan_hint),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.padding(8.dp),
-                    )
-                }
+        }
+    }
+
+    if (editing) {
+        val thing = selectedRoom?.furniture?.firstOrNull { it.id == (selection as? Selection.Thing)?.id }
+        when {
+            thing != null -> ThingSheet(thing, onDismiss = { editing = false }) { changed ->
+                editing = false
+                change { core, space -> core.setFurniture(space, changed) }
             }
-        }
-
-        if (canEdit) {
-            ExtendedFloatingActionButton(
-                onClick = { adding = true },
-                icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                text = { Text(stringResource(R.string.home_room)) },
-                modifier = Modifier.align(Alignment.BottomStart).padding(16.dp),
-            )
-        }
-    }
-
-    if (adding) {
-        AddRoomDialog(
-            onDismiss = { adding = false },
-            onAdd = { name, preset ->
-                adding = false
-                var made: String? = null
-                change(onDone = { made?.let { selection = Selection.Whole(it) } }) { core, space ->
-                    made = core.addRoom(space, name, level, preset)
-                }
-            },
-        )
-    }
-    if (editingRoom) {
-        selectedRoom?.let { room ->
-            RoomDialog(
-                room,
-                onDismiss = { editingRoom = false },
-                onSave = { name, height ->
-                    editingRoom = false
-                    change { core, space ->
-                        if (name != room.name) core.renameRoom(space, room.id, name)
-                        if (height != room.height) core.setRoomHeight(space, room.id, height)
-                    }
-                },
-                onDelete = {
-                    editingRoom = false
-                    selection = null
-                    change { core, space -> core.deleteRoom(space, room.id) }
-                },
-            )
+            selectedRoom != null -> RoomSheet(scope, selectedRoom, onDismiss = { editing = false })
         }
     }
     if (picking) {
         selectedRoom?.let { room ->
-            ShapePicker(
-                onDismiss = { picking = false },
-                onPick = { shape ->
-                    picking = false
-                    var made: String? = null
-                    change(onDone = { made?.let { selection = Selection.Thing(room.id, it) } }) { core, space ->
-                        made = core.addFurniture(space, room.id, shape)
-                    }
-                },
-            )
+            ShapeSheet(onDismiss = { picking = false }) { shape ->
+                picking = false
+                var made: String? = null
+                change(onDone = { made?.let { selection = Selection.Thing(room.id, it) } }) { core, space ->
+                    made = core.addFurniture(space, room.id, shape)
+                }
+            }
         }
     }
-    if (editingThing) {
-        selectedRoom?.furniture?.firstOrNull { it.id == (selection as? Selection.Thing)?.id }?.let { thing ->
-            ThingDialog(
-                thing,
-                onDismiss = { editingThing = false },
-                onSave = { changed ->
-                    editingThing = false
-                    change { core, space -> core.setFurniture(space, changed) }
-                },
-            )
+}
+
+/** The buttons for what is chosen on the plan. */
+@Composable
+private fun Actions(
+    chosen: Selection,
+    room: RoomInfo?,
+    onProperties: () -> Unit,
+    onFurniture: () -> Unit,
+    change: (String?, () -> Unit, suspend (io.generalpawz.lafamilia.core.Core, String) -> Unit) -> Unit,
+    select: (Selection) -> Unit,
+    onContents: (String) -> Unit,
+) {
+    fun delete(message: String, id: String) =
+        change(message, { select(Selection.Whole(chosen.room)) }) { core, space -> core.deleteRecord(space, id) }
+    when (chosen) {
+        is Selection.Whole -> {
+            Action(Icons.Filled.Chair, stringResource(R.string.home_furniture), onClick = onFurniture)
+            Action(Icons.Filled.Tune, stringResource(R.string.home_properties), onClick = onProperties)
+            Action(Icons.Filled.Inventory2, stringResource(R.string.stock_contents)) { onContents(chosen.room) }
+        }
+        is Selection.Wall -> {
+            fun open(kind: OpeningType) {
+                var made: String? = null
+                change(null, { made?.let { select(Selection.Opening(chosen.room, it)) } }) { core, space ->
+                    made = core.addOpening(space, chosen.room, chosen.wall.toUInt(), chosen.at, kind)
+                }
+            }
+            Action(Icons.Filled.DoorFront, stringResource(R.string.home_door)) { open(OpeningType.DOOR) }
+            Action(Icons.Filled.Window, stringResource(R.string.home_window)) { open(OpeningType.WINDOW) }
+            Action(Icons.Filled.ControlPoint, stringResource(R.string.home_corner)) {
+                change(null, { select(Selection.Corner(chosen.room, chosen.wall + 1)) }) { core, space ->
+                    core.addCorner(space, chosen.room, chosen.wall.toUInt(), chosen.at)
+                }
+            }
+        }
+        is Selection.Corner -> {
+            val removed = stringResource(R.string.home_corner_removed)
+            Action(Icons.Filled.DeleteOutline, stringResource(R.string.home_remove_corner)) {
+                change(removed, { select(Selection.Whole(chosen.room)) }) { core, space ->
+                    core.removeCorner(space, chosen.room, chosen.corner.toUInt())
+                }
+            }
+        }
+        is Selection.Opening -> {
+            val opening = room?.openings?.firstOrNull { it.id == chosen.id }
+            fun widen(by: Int) {
+                opening?.let { change(null, {}) { core, space -> core.setOpening(space, it.id, it.wall, it.at, it.width + by) } }
+            }
+            val name = stringResource(if (opening?.kind == OpeningType.WINDOW) R.string.home_window else R.string.home_door)
+            val deleted = stringResource(R.string.shell_deleted, name)
+            Action(Icons.Filled.Remove, stringResource(R.string.home_narrower)) { widen(-10) }
+            Action(Icons.Filled.Add, stringResource(R.string.home_wider)) { widen(10) }
+            Action(Icons.Filled.DeleteOutline, stringResource(R.string.shell_delete)) { delete(deleted, chosen.id) }
+        }
+        is Selection.Thing -> {
+            val thing = room?.furniture?.firstOrNull { it.id == chosen.id }
+            val name = thing?.let { it.name.ifEmpty { homeText(LocalContext.current, "shape", it.shape) } }.orEmpty()
+            val deleted = stringResource(R.string.shell_deleted, name)
+            Action(Icons.Filled.Inventory2, stringResource(R.string.stock_contents)) { onContents(chosen.id) }
+            Action(Icons.AutoMirrored.Filled.RotateRight, stringResource(R.string.home_turn)) {
+                thing?.let { change(null, {}) { core, space -> core.setFurniture(space, it.copy(turn = it.turn + 45)) } }
+            }
+            Action(Icons.Filled.Tune, stringResource(R.string.home_properties), onClick = onProperties)
+            Action(Icons.Filled.DeleteOutline, stringResource(R.string.shell_delete)) { delete(deleted, chosen.id) }
         }
     }
 }
@@ -601,150 +604,66 @@ private fun selectionFor(hit: PlanHit): Selection? = when (hit) {
 }
 
 @Composable
-private fun Action(icon: ImageVector, text: String, onClick: () -> Unit) {
-    AssistChip(
-        onClick = onClick,
-        label = { Text(text) },
-        leadingIcon = { Icon(icon, contentDescription = null) },
-        colors = androidx.compose.material3.AssistChipDefaults.assistChipColors(containerColor = MaterialTheme.colorScheme.surface),
-    )
-}
+private fun Action(icon: ImageVector, text: String, onClick: () -> Unit) = SideButton(text, onClick, icon = icon)
 
+/** The furniture there is to choose from, as tiles. */
 @Composable
-internal fun AddRoomDialog(onDismiss: () -> Unit, onAdd: (String, String) -> Unit) {
-    val context = LocalContext.current
-    val presets = remember { roomPresets() }
-    var name by rememberSaveable { mutableStateOf("") }
-    var preset by rememberSaveable { mutableStateOf("medium") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.home_add_room)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.home_room_name)) }, singleLine = true)
-                Text(stringResource(R.string.home_room_shape), style = MaterialTheme.typography.labelLarge)
-                for (option in presets) {
-                    FilterChip(
-                        selected = preset == option.id,
-                        onClick = { preset = option.id },
-                        label = {
-                            Text(
-                                homeText(context, "preset", option.id) + " · " +
-                                    number(option.width / 100.0) + " × " + number(option.depth / 100.0) + " m",
-                            )
-                        },
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onAdd(name, preset) }, enabled = name.isNotBlank()) { Text(stringResource(R.string.home_add_room)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_cancel)) } },
-    )
-}
-
-@Composable
-internal fun RoomDialog(room: RoomInfo, onDismiss: () -> Unit, onSave: (String, Int) -> Unit, onDelete: () -> Unit) {
-    var name by rememberSaveable { mutableStateOf(room.name) }
-    var height by rememberSaveable { mutableStateOf(room.height.toString()) }
-    var deleting by rememberSaveable { mutableStateOf(false) }
-    if (deleting) {
-        AlertDialog(
-            onDismissRequest = { deleting = false },
-            title = { Text(stringResource(R.string.home_delete_room_title)) },
-            text = { Text(stringResource(R.string.home_delete_room_text)) },
-            confirmButton = { TextButton(onClick = onDelete) { Text(stringResource(R.string.shell_delete)) } },
-            dismissButton = { TextButton(onClick = { deleting = false }) { Text(stringResource(R.string.shell_cancel)) } },
-        )
-        return
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(room.name) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.home_room_name)) }, singleLine = true)
-                Whole(height, { height = it }, stringResource(R.string.home_height))
-                TextButton(onClick = { deleting = true }) {
-                    Text(stringResource(R.string.shell_delete), color = MaterialTheme.colorScheme.error)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { onSave(name, height.toIntOrNull() ?: room.height) },
-                enabled = name.isNotBlank(),
-            ) { Text(stringResource(R.string.shell_save)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_cancel)) } },
-    )
-}
-
-/** A field for a whole number. */
-@Composable
-internal fun Whole(value: String, onChange: (String) -> Unit, label: String, modifier: Modifier = Modifier) {
-    OutlinedTextField(
-        value = value,
-        onValueChange = { text -> onChange(text.filter(Char::isDigit).take(4)) },
-        label = { Text(label) },
-        singleLine = true,
-        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-        modifier = modifier,
-    )
-}
-
-@Composable
-private fun ShapePicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
+private fun ShapeSheet(onDismiss: () -> Unit, onPick: (String) -> Unit) {
     val context = LocalContext.current
     val shapes = remember { furnitureShapes() }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.home_furniture)) },
-        text = {
-            LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                items(shapes, key = { it.id }) { shape ->
-                    ListItem(
-                        onClick = { onPick(shape.id) },
-                        supportingContent = { Text("${shape.width} × ${shape.depth} × ${shape.height} cm") },
-                    ) { Text(homeText(context, "shape", shape.id)) }
+    val tones = Look.tones
+    Sheet(stringResource(R.string.home_furniture), onDismiss) {
+        for (row in shapes.chunked(3)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                for (shape in row) {
+                    Column(
+                        Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(Radius.field))
+                            .background(tones.raised)
+                            .clickable(role = Role.Button) { onPick(shape.id) }
+                            .padding(vertical = Space.m, horizontal = Space.xs),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(Space.xs),
+                    ) {
+                        Icon(shapeIcon(shape.id), contentDescription = null, tint = tones.accent, modifier = Modifier.size(28.dp))
+                        Text(homeText(context, "shape", shape.id), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text("${shape.width} × ${shape.depth}", style = MaterialTheme.typography.labelSmall, color = tones.inkSoft)
+                    }
                 }
+                repeat(3 - row.size) { Box(Modifier.weight(1f)) }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_cancel)) } },
-    )
+        }
+    }
 }
 
 @Composable
-private fun ThingDialog(thing: FurnitureInfo, onDismiss: () -> Unit, onSave: (FurnitureInfo) -> Unit) {
-    val context = LocalContext.current
+private fun ThingSheet(thing: FurnitureInfo, onDismiss: () -> Unit, onSave: (FurnitureInfo) -> Unit) {
+    val shape = homeText(LocalContext.current, "shape", thing.shape)
     var name by rememberSaveable { mutableStateOf(thing.name) }
     var width by rememberSaveable { mutableStateOf(thing.width.toString()) }
     var depth by rememberSaveable { mutableStateOf(thing.depth.toString()) }
     var height by rememberSaveable { mutableStateOf(thing.height.toString()) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(thing.name.ifBlank { homeText(context, "shape", thing.shape) }) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it.take(80) }, label = { Text(stringResource(R.string.home_thing_name)) }, singleLine = true)
-                Whole(width, { width = it }, stringResource(R.string.home_width))
-                Whole(depth, { depth = it }, stringResource(R.string.home_depth))
-                Whole(height, { height = it }, stringResource(R.string.home_thing_height))
-            }
+    Sheet(
+        thing.name.ifBlank { shape },
+        onDismiss,
+        save = stringResource(R.string.shell_save),
+        onSave = {
+            onSave(
+                thing.copy(
+                    name = name,
+                    width = width.toIntOrNull() ?: thing.width,
+                    depth = depth.toIntOrNull() ?: thing.depth,
+                    height = height.toIntOrNull() ?: thing.height,
+                ),
+            )
         },
-        confirmButton = {
-            TextButton(onClick = {
-                onSave(
-                    thing.copy(
-                        name = name,
-                        width = width.toIntOrNull() ?: thing.width,
-                        depth = depth.toIntOrNull() ?: thing.depth,
-                        height = height.toIntOrNull() ?: thing.height,
-                    ),
-                )
-            }) { Text(stringResource(R.string.shell_save)) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_cancel)) } },
-    )
+    ) {
+        Field(name, { name = it.take(80) }, stringResource(R.string.home_thing_name))
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+            Whole(width, { width = it }, stringResource(R.string.home_width), Modifier.weight(1f))
+            Whole(depth, { depth = it }, stringResource(R.string.home_depth), Modifier.weight(1f))
+            Whole(height, { height = it }, stringResource(R.string.home_thing_height), Modifier.weight(1f))
+        }
+    }
 }

@@ -1,442 +1,319 @@
 package io.generalpawz.lafamilia.ui
 
-import android.graphics.Bitmap
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.Image
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Inbox
 import androidx.compose.material.icons.filled.Today
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.outlined.Inbox
+import androidx.compose.material.icons.outlined.Today
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import com.google.zxing.BarcodeFormat
-import com.journeyapps.barcodescanner.BarcodeEncoder
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
 import io.generalpawz.lafamilia.AppModel
-import io.generalpawz.lafamilia.Note
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.UiState
+import io.generalpawz.lafamilia.Undo
 import io.generalpawz.lafamilia.core.Account
 import io.generalpawz.lafamilia.core.CoreException
 import io.generalpawz.lafamilia.core.HouseholdInfo
-import io.generalpawz.lafamilia.core.InvitationInfo
 import io.generalpawz.lafamilia.core.MemberRole
 import io.generalpawz.lafamilia.core.ServerInfo
+import io.generalpawz.lafamilia.ui.family.Board
+import io.generalpawz.lafamilia.ui.family.InvitationSheet
+import io.generalpawz.lafamilia.ui.family.Members
 import io.generalpawz.lafamilia.ui.home.Maintenance
 import io.generalpawz.lafamilia.ui.home.Manual
 import io.generalpawz.lafamilia.ui.home.Meters
 import io.generalpawz.lafamilia.ui.home.PlanEditor
 import io.generalpawz.lafamilia.ui.home.Rooms
 import io.generalpawz.lafamilia.ui.home.View3D
+import io.generalpawz.lafamilia.ui.kit.Empty
+import io.generalpawz.lafamilia.ui.kit.LaFamiliaTheme
+import io.generalpawz.lafamilia.ui.kit.LocalPeople
+import io.generalpawz.lafamilia.ui.kit.Look
+import io.generalpawz.lafamilia.ui.kit.Page
+import io.generalpawz.lafamilia.ui.kit.Radius
+import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.kit.UndoBar
 import io.generalpawz.lafamilia.ui.stock.Expiring
 import io.generalpawz.lafamilia.ui.stock.LowStock
 import io.generalpawz.lafamilia.ui.stock.Places
 import io.generalpawz.lafamilia.ui.stock.Scan
 import io.generalpawz.lafamilia.ui.stock.Search
-import io.generalpawz.lafamilia.ui.stock.StockNav
+import kotlinx.coroutines.delay
 
-private const val TODAY = "today"
-private const val INBOX = "inbox"
+/** What every screen of the household works with. */
+class Scope(
+    val model: AppModel,
+    val state: UiState,
+    val nav: Nav,
+    val household: HouseholdInfo,
+    val account: Account,
+) {
+    val canEdit: Boolean get() = household.role != MemberRole.GUEST
+}
+
+/** The module a section belongs to; `null` for Today and Inbox. */
+fun UiState.moduleOf(section: String): String? = menu.firstOrNull { section in it.sections }?.id
 
 /**
  * The app once somebody is signed in: the main pane, the bar of three
- * below it, and the radial menu in the pane's corner.
+ * below it, and the radial menu in the pane's corner. The whole shell takes
+ * the colours of the module that is open.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account) {
-    // What the main pane shows: Today, Inbox, or a section of the menu by its id.
-    var place by rememberSaveable { mutableStateOf(TODAY) }
-    var adding by rememberSaveable { mutableStateOf(false) }
-    // The place the inventory has open (`null`: the whole home), and what the 3D view marks.
-    var stockAt by rememberSaveable { mutableStateOf<String?>(null) }
-    var highlight by rememberSaveable { mutableStateOf<String?>(null) }
-    var highlightLevel by rememberSaveable { mutableStateOf<Int?>(null) }
-    val nav = StockNav(
-        openPlace = {
-            stockAt = it
-            place = "inventory_places"
-        },
-        showInHome = { id, level ->
-            highlight = id
-            highlightLevel = level
-            place = "home_view_3d"
-        },
-    )
-
-    Scaffold(
-        bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = place == TODAY,
-                    onClick = { place = TODAY },
-                    icon = { Icon(Icons.Filled.Today, contentDescription = null) },
-                    label = { Text(stringResource(R.string.shell_today)) },
-                )
-                NavigationBarItem(
-                    selected = false,
-                    onClick = { adding = true },
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    label = { Text(stringResource(R.string.shell_add)) },
-                )
-                NavigationBarItem(
-                    selected = place == INBOX,
-                    onClick = { place = INBOX },
-                    icon = { Icon(Icons.Filled.Inbox, contentDescription = null) },
-                    label = { Text(stringResource(R.string.shell_inbox)) },
-                )
+    val household = state.household
+    if (household == null) {
+        LaFamiliaTheme { NoHousehold(state, account, onFound = model::foundHousehold, onJoin = model::join, onSignOut = model::signOut) }
+        return
+    }
+    val nav = rememberNav()
+    val scope = Scope(model, state, nav, household, account)
+    BackHandler(enabled = nav.canGoBack) { nav.back() }
+    LaunchedEffect(model) {
+        model.routes.collect { route ->
+            val section = route.substringBefore('/')
+            if (section == INBOX || state.moduleOf(section) != null) {
+                nav.start(TODAY)
+                nav.open(section, route.substringAfter('/', "").ifEmpty { null })
             }
-        },
-    ) { insets ->
-        Box(Modifier.fillMaxSize().padding(insets)) {
-            val household = state.household
-            val plan = state.plan
-            val canEdit = household != null && household.role != MemberRole.GUEST
-            when {
-                // The plan and the model take the whole pane.
-                plan != null && place == "home_plan" -> PlanEditor(model, plan, canEdit, onContents = nav.openPlace)
-                plan != null && place == "home_view_3d" -> View3D(
-                    model, plan, highlight, highlightLevel,
-                    onClearHighlight = {
-                        highlight = null
-                        highlightLevel = null
+        }
+    }
+
+    val people = remember(household.members) { household.members.map { it.personId }.sorted() }
+    CompositionLocalProvider(LocalPeople provides people) { LaFamiliaTheme(state.moduleOf(nav.section)) {
+        Column(Modifier.fillMaxSize().background(Look.tones.wash)) {
+            Box(Modifier.weight(1f)) {
+                AnimatedContent(
+                    targetState = nav.route,
+                    transitionSpec = {
+                        (fadeIn(tween(220, delayMillis = 60)) + scaleIn(tween(220, delayMillis = 60), initialScale = 0.98f))
+                            .togetherWith(fadeOut(tween(90)))
                     },
-                )
-                else -> Column(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp).padding(top = 20.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    label = "pane",
+                ) { route ->
+                    // The pane that leaves keeps its own colours while it fades.
+                    LaFamiliaTheme(state.moduleOf(route.substringBefore('/'))) {
+                        Box(Modifier.fillMaxSize().background(Look.tones.wash)) { Pane(scope, route, server) }
+                    }
+                }
+                Trouble(state, model::clearError, Modifier.align(Alignment.TopCenter))
+                Radial(state.menu, current = nav.section, onOpen = nav::start)
+                UndoHost(state.undo, model, Modifier.align(Alignment.BottomStart))
+            }
+            Bar(nav, scope)
+        }
+        nav.adding?.let { kind -> AddSheet(scope, kind) }
+        state.invitation?.let { InvitationSheet(it, onClose = model::closeInvitation) }
+    } }
+}
+
+@Composable
+private fun Pane(scope: Scope, route: String, server: ServerInfo) {
+    val section = route.substringBefore('/')
+    val argument = route.substringAfter('/', "").ifEmpty { null }
+    val plan = scope.state.plan
+    when {
+        section == TODAY -> Today(scope)
+        section == INBOX -> InboxPage(scope, server)
+        section == "family_board" -> Board(scope)
+        section == "family_members" -> Members(scope)
+        section == "home_plan" && plan != null -> PlanEditor(scope, plan)
+        section == "home_view_3d" && plan != null -> View3D(scope, plan, highlight = argument)
+        section == "home_rooms" && plan != null -> Rooms(scope, plan)
+        section == "home_maintenance" -> Maintenance(scope)
+        section == "home_meters" -> Meters(scope)
+        section == "home_manual" -> Manual(scope)
+        section == "inventory_places" -> Places(scope, at = argument)
+        section == "inventory_search" -> Search(scope)
+        section == "inventory_scan" -> Scan(scope)
+        section == "inventory_expiring" -> Expiring(scope)
+        section == "inventory_low_stock" -> LowStock(scope)
+        else -> Coming(section)
+    }
+}
+
+/** Today, New and Inbox. New makes what fits the screen that is open. */
+@Composable
+private fun Bar(nav: Nav, scope: Scope) {
+    Box(Modifier.fillMaxWidth().background(Look.tones.surface)) {
+        Row(
+            Modifier.fillMaxWidth().navigationBarsPadding().heightIn(min = 72.dp).padding(horizontal = Space.s),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BarItem(
+                if (nav.section == TODAY) Icons.Filled.Today else Icons.Outlined.Today,
+                stringResource(R.string.shell_today),
+                chosen = nav.section == TODAY,
+                onClick = { nav.start(TODAY) },
+                modifier = Modifier.weight(1f),
+            )
+            val add = stringResource(R.string.shell_add)
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier
+                        .size(width = 76.dp, height = 52.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(if (scope.canEdit) Look.tones.accent else Look.tones.raised)
+                        .clickable(enabled = scope.canEdit, role = Role.Button) { nav.adding = kindFor(scope, nav.section) }
+                        .semantics { contentDescription = add },
+                    contentAlignment = Alignment.Center,
                 ) {
-                    when {
-                        place == INBOX -> Inbox(state, server, account, onSync = model::sync, onSignOut = model::signOut)
-                        household == null -> NoHousehold(state, account, onFound = model::foundHousehold, onJoin = model::join)
-                        place == TODAY -> Today(state, household, account, onOpen = { place = it })
-                        place == "family_board" -> Board(state.notes, onUnpin = model::unpin)
-                        place == "family_members" -> Members(household, account, onInvite = model::invite)
-                        place == "home_rooms" && plan != null -> Rooms(model, plan, canEdit)
-                        place == "home_maintenance" -> Maintenance(model, state.jobs, plan, canEdit)
-                        place == "home_meters" -> Meters(model, state.meters, canEdit)
-                        place == "home_manual" -> Manual(model, state.manual, canEdit)
-                        place == "inventory_places" -> Places(model, state, stockAt, canEdit, nav)
-                        place == "inventory_search" -> Search(model, state, canEdit, nav)
-                        place == "inventory_scan" -> Scan(model, canEdit, nav)
-                        place == "inventory_expiring" -> Expiring(model, state, canEdit, nav)
-                        place == "inventory_low_stock" -> LowStock(model, state, canEdit, nav)
-                        else -> Coming(place)
-                    }
+                    Icon(
+                        Icons.Filled.Add,
+                        contentDescription = null,
+                        tint = if (scope.canEdit) Look.tones.onAccent else Look.tones.inkSoft,
+                        modifier = Modifier.size(28.dp),
+                    )
                 }
             }
-            // Something a change ran into, said once.
-            if (household != null) {
-                shellProblem(state)?.let { problem ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        shape = MaterialTheme.shapes.medium,
-                        modifier = Modifier.align(Alignment.TopCenter).padding(12.dp),
-                    ) {
-                        Row(Modifier.padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text(problem, color = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.weight(1f))
-                            TextButton(onClick = model::clearError) { Text(stringResource(R.string.shell_dismiss)) }
-                        }
-                    }
-                }
-            }
-            if (household != null) {
-                Radial(state.menu, current = place.takeIf { it != TODAY && it != INBOX }, onOpen = {
-                    // The radial opens the inventory at the whole home, and the 3D view unmarked.
-                    if (it == "inventory_places") stockAt = null
-                    if (it == "home_view_3d") highlight = null
-                    place = it
-                })
-            }
+            BarItem(
+                if (nav.section == INBOX) Icons.Filled.Inbox else Icons.Outlined.Inbox,
+                stringResource(R.string.shell_inbox),
+                chosen = nav.section == INBOX,
+                dot = scope.state.online == false || scope.state.waiting > 0,
+                onClick = { nav.start(INBOX) },
+                modifier = Modifier.weight(1f),
+            )
         }
     }
+}
 
-    if (adding) {
-        ModalBottomSheet(onDismissRequest = { adding = false }) {
-            var text by rememberSaveable { mutableStateOf("") }
-            Column(
-                Modifier.fillMaxWidth().padding(horizontal = 24.dp).padding(bottom = 24.dp).imePadding(),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Text(stringResource(R.string.shell_new_note), style = MaterialTheme.typography.titleLarge)
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    label = { Text(stringResource(R.string.shell_board_hint)) },
-                    minLines = 2,
-                    modifier = Modifier.fillMaxWidth(),
+@Composable
+private fun BarItem(icon: ImageVector, text: String, chosen: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier, dot: Boolean = false) {
+    val ink = if (chosen) Look.tones.accent else Look.tones.inkSoft
+    Column(
+        modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = false, radius = 48.dp),
+                role = Role.Tab,
+                onClick = onClick,
+            )
+            .semantics { selected = chosen }
+            .padding(vertical = Space.s),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        Box {
+            Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(26.dp))
+            if (dot) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp)
+                        .size(10.dp).clip(CircleShape).background(Look.tones.surface).padding(1.5.dp)
+                        .clip(CircleShape).background(Look.states.warn.text),
                 )
-                Button(
-                    onClick = {
-                        model.pin(text)
-                        adding = false
-                        place = "family_board"
-                    },
-                    enabled = text.isNotBlank() && state.household != null,
-                    modifier = Modifier.fillMaxWidth(),
-                ) { Text(stringResource(R.string.shell_pin)) }
             }
         }
-    }
-
-    state.invitation?.let { InvitationDialog(it, onClose = model::closeInvitation) }
-}
-
-@Composable
-private fun Heading(text: String) {
-    Text(text, style = MaterialTheme.typography.headlineMedium)
-}
-
-@Composable
-private fun SyncLine(state: UiState) {
-    val text = when {
-        state.online == false -> stringResource(R.string.shell_offline)
-        state.waiting > 0 -> stringResource(R.string.shell_waiting, state.waiting.toString())
-        else -> stringResource(R.string.shell_synced)
-    }
-    Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-@Composable
-private fun Today(state: UiState, household: HouseholdInfo, account: Account, onOpen: (String) -> Unit) {
-    Heading(stringResource(R.string.shell_greeting, account.name))
-    Text(household.name, style = MaterialTheme.typography.titleMedium)
-    SyncLine(state)
-    if (state.expiringSoon > 0) {
-        TextButton(onClick = { onOpen("inventory_expiring") }) {
-            Text(stringResource(R.string.stock_today_expiring, state.expiringSoon.toString()))
-        }
-    }
-    if (state.runningLow > 0) {
-        TextButton(onClick = { onOpen("inventory_low_stock") }) {
-            Text(stringResource(R.string.stock_today_low, state.runningLow.toString()))
-        }
-    }
-    state.notes.take(3).forEach { NoteCard(it, onUnpin = null) }
-}
-
-@Composable
-private fun Inbox(state: UiState, server: ServerInfo, account: Account, onSync: () -> Unit, onSignOut: () -> Unit) {
-    Heading(stringResource(R.string.shell_inbox))
-    SyncLine(state)
-    OutlinedButton(onClick = onSync) { Text(stringResource(R.string.shell_sync_now)) }
-    Spacer(Modifier.height(12.dp))
-    Text(stringResource(R.string.shell_account), style = MaterialTheme.typography.titleMedium)
-    Text(stringResource(R.string.app_signed_in_as, account.name))
-    account.email?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant) }
-    if (account.instanceAdmin) {
-        Text(stringResource(R.string.app_administrator), color = MaterialTheme.colorScheme.tertiary)
-    }
-    Text("${server.name} · ${server.url}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    OutlinedButton(onClick = onSignOut, enabled = state.busy == null) { Text(stringResource(R.string.app_sign_out)) }
-}
-
-@Composable
-private fun NoHousehold(state: UiState, account: Account, onFound: (String) -> Unit, onJoin: (String) -> Unit) {
-    val busy = state.busy != null
-    if (account.instanceAdmin) {
-        var name by rememberSaveable { mutableStateOf("") }
-        Heading(stringResource(R.string.shell_found_title))
-        Text(stringResource(R.string.shell_found_text))
-        OutlinedTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = { Text(stringResource(R.string.shell_household_name)) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Button(onClick = { onFound(name) }, enabled = !busy && name.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
-            Text(stringResource(R.string.shell_found))
-        }
-        Spacer(Modifier.height(12.dp))
-    }
-    var code by rememberSaveable { mutableStateOf("") }
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { result -> result.contents?.let(onJoin) }
-    val prompt = stringResource(R.string.app_scan_prompt)
-    if (!account.instanceAdmin) Heading(stringResource(R.string.shell_no_household_title))
-    Text(stringResource(R.string.shell_no_household_text))
-    OutlinedTextField(
-        value = code,
-        onValueChange = { code = it },
-        label = { Text(stringResource(R.string.shell_invitation_hint)) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Button(onClick = { onJoin(code) }, enabled = !busy && code.isNotBlank()) { Text(stringResource(R.string.shell_join)) }
-        OutlinedButton(
-            onClick = {
-                scanner.launch(
-                    ScanOptions().setDesiredBarcodeFormats(ScanOptions.QR_CODE).setPrompt(prompt)
-                        .setBeepEnabled(false).setOrientationLocked(false),
-                )
-            },
-            enabled = !busy,
-        ) { Text(stringResource(R.string.shell_scan_invitation)) }
-    }
-    shellProblem(state)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-}
-
-@Composable
-private fun Board(notes: List<Note>, onUnpin: (String) -> Unit) {
-    Heading(stringResource(R.string.nav_family_board))
-    if (notes.isEmpty()) {
-        Text(stringResource(R.string.shell_board_empty), color = MaterialTheme.colorScheme.onSurfaceVariant)
-    }
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(notes, key = { it.id }) { note -> NoteCard(note, onUnpin) }
-        // Room for the orb, so that the last note is not under it.
-        item { Spacer(Modifier.height(88.dp)) }
+        Text(text, style = MaterialTheme.typography.labelMedium, color = ink)
     }
 }
 
+/** What a change ran into, said once. */
 @Composable
-private fun NoteCard(note: Note, onUnpin: ((String) -> Unit)?) {
-    Card(Modifier.fillMaxWidth()) {
-        Row(Modifier.padding(start = 16.dp, top = 8.dp, bottom = 8.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                Text(note.text, style = MaterialTheme.typography.bodyLarge)
-                if (note.author.isNotEmpty()) {
-                    Text(note.author, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            if (onUnpin != null) {
-                IconButton(onClick = { onUnpin(note.id) }) {
-                    Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.shell_delete))
-                }
+private fun Trouble(state: UiState, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+    val problem = shellProblem(state) ?: return
+    Surface(
+        color = Look.states.alarm.soft,
+        shape = RoundedCornerShape(Radius.field),
+        shadowElevation = 6.dp,
+        modifier = modifier.statusBarsPadding().padding(Space.m),
+    ) {
+        Row(Modifier.padding(start = Space.l), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                problem,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Look.states.alarm.text,
+                modifier = Modifier.weight(1f).padding(vertical = Space.m),
+            )
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.shell_dismiss), tint = Look.states.alarm.text)
             }
         }
     }
 }
 
 @Composable
-private fun roleName(role: MemberRole): String = stringResource(
-    when (role) {
-        MemberRole.ADMIN -> R.string.shell_role_admin
-        MemberRole.ADULT -> R.string.shell_role_adult
-        MemberRole.TEEN -> R.string.shell_role_teen
-        MemberRole.CHILD -> R.string.shell_role_child
-        MemberRole.GUEST -> R.string.shell_role_guest
-    },
-)
-
-@Composable
-private fun Members(household: HouseholdInfo, account: Account, onInvite: (MemberRole) -> Unit) {
-    var choosing by rememberSaveable { mutableStateOf(false) }
-    Heading(stringResource(R.string.nav_family_members))
-    Text(household.name, style = MaterialTheme.typography.titleMedium)
-    for (member in household.members) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 4.dp)) {
-            Box(Modifier.size(36.dp).background(MaterialTheme.colorScheme.primaryContainer, CircleShape), Alignment.Center) {
-                Text(member.name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimaryContainer)
-            }
-            Column(Modifier.padding(start = 12.dp)) {
-                val you = if (member.personId == account.personId) " (${stringResource(R.string.shell_you)})" else ""
-                Text(member.name + you, style = MaterialTheme.typography.bodyLarge)
-                Text(roleName(member.role), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
+private fun UndoHost(undo: Undo?, model: AppModel, modifier: Modifier = Modifier) {
+    // What the bar says stays while it slides away.
+    var last by remember { mutableStateOf(undo) }
+    if (undo != null) last = undo
+    LaunchedEffect(undo) {
+        if (undo != null) {
+            delay(6_000)
+            model.forgetUndo(undo)
         }
     }
-    if (household.role == MemberRole.ADMIN) {
-        Button(onClick = { choosing = true }) { Text(stringResource(R.string.shell_members_invite)) }
-    }
-    if (choosing) {
-        var role by remember { mutableStateOf(MemberRole.ADULT) }
-        AlertDialog(
-            onDismissRequest = { choosing = false },
-            title = { Text(stringResource(R.string.shell_invite_role)) },
-            text = {
-                Column {
-                    for (option in MemberRole.entries) {
-                        FilterChip(selected = role == option, onClick = { role = option }, label = { Text(roleName(option)) })
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    choosing = false
-                    onInvite(role)
-                }) { Text(stringResource(R.string.shell_members_invite)) }
-            },
-        )
-    }
-}
-
-@Composable
-private fun InvitationDialog(invitation: InvitationInfo, onClose: () -> Unit) {
-    val code: Bitmap = remember(invitation.link) {
-        BarcodeEncoder().encodeBitmap(invitation.link, BarcodeFormat.QR_CODE, 640, 640)
-    }
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text(stringResource(R.string.shell_members_invite)) },
-        text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(stringResource(R.string.shell_invite_text))
-                Image(code.asImageBitmap(), contentDescription = null, modifier = Modifier.size(220.dp))
-                SelectionContainer { Text(invitation.code, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodySmall) }
-            }
-        },
-        confirmButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.shell_done)) } },
-    )
+    AnimatedVisibility(
+        visible = undo != null,
+        enter = slideInVertically { it } + fadeIn(),
+        exit = slideOutVertically { it } + fadeOut(),
+        // The orb keeps its corner.
+        modifier = modifier.padding(start = Space.m, bottom = 18.dp, end = 84.dp),
+    ) { last?.let { shown -> UndoBar(shown.message, onUndo = { model.undo(shown) }) } }
 }
 
 @Composable
 private fun Coming(section: String) {
     val context = LocalContext.current
-    Heading(navLabel(context, section))
-    Text(stringResource(R.string.shell_coming), color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Page(navLabel(context, section)) {
+        item { Empty(navIcon(section), stringResource(R.string.shell_coming_title), stringResource(R.string.shell_coming)) }
+    }
 }
 
 /** What went wrong in the shell, in the person's words. */
 @Composable
-private fun shellProblem(state: UiState): String? = when (val error = state.error) {
+fun shellProblem(state: UiState): String? = when (val error = state.error) {
     null -> null
     is CoreException.Offline -> stringResource(R.string.shell_offline)
     is CoreException.Invalid -> stringResource(R.string.app_error_generic, error.reason)

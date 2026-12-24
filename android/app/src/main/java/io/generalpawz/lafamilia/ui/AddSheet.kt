@@ -1,0 +1,91 @@
+package io.generalpawz.lafamilia.ui
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
+import androidx.compose.material.icons.automirrored.filled.StickyNote2
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.MeetingRoom
+import androidx.compose.material.icons.filled.Speed
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import io.generalpawz.lafamilia.R
+import io.generalpawz.lafamilia.ui.family.NoteSheet
+import io.generalpawz.lafamilia.ui.home.AddRoomSheet
+import io.generalpawz.lafamilia.ui.home.JobSheet
+import io.generalpawz.lafamilia.ui.home.ManualSheet
+import io.generalpawz.lafamilia.ui.home.MeterSheet
+import io.generalpawz.lafamilia.ui.kit.Choice
+import io.generalpawz.lafamilia.ui.kit.LaFamiliaTheme
+import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.stock.BoxSheet
+import io.generalpawz.lafamilia.ui.stock.Editing
+import io.generalpawz.lafamilia.ui.stock.ItemSheet
+
+/** Something the button in the middle of the bar can make. */
+private class Kind(val id: String, val module: String, val name: Int, val icon: ImageVector)
+
+private val Kinds = listOf(
+    Kind("note", "family", R.string.shell_note, Icons.AutoMirrored.Filled.StickyNote2),
+    Kind("item", "inventory", R.string.stock_item, Icons.Filled.Category),
+    Kind("box", "inventory", R.string.stock_box, Icons.Filled.Inventory2),
+    Kind("room", "home", R.string.home_room, Icons.Filled.MeetingRoom),
+    Kind("job", "home", R.string.home_maintenance_kind, Icons.Filled.Build),
+    Kind("meter", "home", R.string.home_meter_kind, Icons.Filled.Speed),
+    Kind("manual", "home", R.string.home_manual_kind, Icons.AutoMirrored.Filled.MenuBook),
+)
+
+/** What is most likely meant on a screen when somebody taps New. */
+fun kindFor(scope: Scope, section: String): String = when (section) {
+    "home_maintenance" -> "job"
+    "home_meters" -> "meter"
+    "home_manual" -> "manual"
+    else -> when (scope.state.moduleOf(section)) {
+        "home" -> "room"
+        "inventory" -> "item"
+        else -> "note"
+    }
+}
+
+/**
+ * Makes something new. What fits the open screen is chosen already; the
+ * row at the top turns it into something else.
+ */
+@Composable
+fun AddSheet(scope: Scope, kind: String) {
+    val nav = scope.nav
+    val close = { nav.adding = null }
+    val module = Kinds.first { it.id == kind }.module
+    val here = scope.state.moduleOf(nav.section)
+    val chooser: @Composable () -> Unit = {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.xl).padding(bottom = Space.l),
+            horizontalArrangement = Arrangement.spacedBy(Space.s),
+        ) {
+            // The kinds of the open module come first.
+            for (each in Kinds.sortedByDescending { it.module == here }) {
+                Choice(stringResource(each.name), chosen = each.id == kind, onClick = { nav.adding = each.id }, icon = each.icon)
+            }
+        }
+    }
+    val place = nav.argument.takeIf { nav.section == "inventory_places" }
+    LaFamiliaTheme(module) {
+        when (kind) {
+            "note" -> NoteSheet(scope, chooser, close)
+            "item" -> ItemSheet(scope, Editing.New(place), chooser, close)
+            "box" -> BoxSheet(scope, box = null, parent = place, chooser, close)
+            "room" -> AddRoomSheet(scope, chooser, close)
+            "job" -> JobSheet(scope, null, chooser, close)
+            "meter" -> MeterSheet(scope, null, chooser, close)
+            "manual" -> ManualSheet(scope, null, chooser, close)
+        }
+    }
+}

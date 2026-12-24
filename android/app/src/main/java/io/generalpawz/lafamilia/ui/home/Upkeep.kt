@@ -1,31 +1,33 @@
 package io.generalpawz.lafamilia.ui.home
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.MenuBook
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Emergency
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LocalFireDepartment
+import androidx.compose.material.icons.filled.Thermostat
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.outlined.Build
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,61 +36,46 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import com.google.zxing.BarcodeFormat
-import com.journeyapps.barcodescanner.BarcodeEncoder
-import io.generalpawz.lafamilia.AppModel
 import io.generalpawz.lafamilia.R
-import io.generalpawz.lafamilia.core.HomePlan
 import io.generalpawz.lafamilia.core.MaintenanceInfo
 import io.generalpawz.lafamilia.core.MaintenanceState
 import io.generalpawz.lafamilia.core.ManualInfo
 import io.generalpawz.lafamilia.core.MeterInfo
 import io.generalpawz.lafamilia.core.manualTopics
+import io.generalpawz.lafamilia.ui.Scope
+import io.generalpawz.lafamilia.ui.family.CodePicture
+import io.generalpawz.lafamilia.ui.kit.Badge
+import io.generalpawz.lafamilia.ui.kit.Card
+import io.generalpawz.lafamilia.ui.kit.CheckRing
+import io.generalpawz.lafamilia.ui.kit.Choice
+import io.generalpawz.lafamilia.ui.kit.Choices
+import io.generalpawz.lafamilia.ui.kit.Empty
+import io.generalpawz.lafamilia.ui.kit.Field
+import io.generalpawz.lafamilia.ui.kit.ListRow
+import io.generalpawz.lafamilia.ui.kit.Look
+import io.generalpawz.lafamilia.ui.kit.Mood
+import io.generalpawz.lafamilia.ui.kit.Page
+import io.generalpawz.lafamilia.ui.kit.Pill
+import io.generalpawz.lafamilia.ui.kit.QuietButton
+import io.generalpawz.lafamilia.ui.kit.RoundButton
+import io.generalpawz.lafamilia.ui.kit.Sheet
+import io.generalpawz.lafamilia.ui.kit.SideButton
+import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.kit.group
+import io.generalpawz.lafamilia.ui.kit.section
 import java.text.DateFormat
 import java.util.Date
-
-@Composable
-private fun Title(text: String) = Text(text, style = MaterialTheme.typography.headlineMedium)
-
-@Composable
-private fun Quiet(text: String) = Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-/** Room for the menu's orb below a list's last entry. */
-@Composable
-private fun ForTheOrb() = Spacer(Modifier.height(88.dp))
-
-@Composable
-private fun EditDialog(
-    title: String,
-    canSave: Boolean,
-    onDismiss: () -> Unit,
-    onSave: () -> Unit,
-    onDelete: (() -> Unit)?,
-    content: @Composable () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                content()
-                if (onDelete != null) {
-                    TextButton(onClick = onDelete) {
-                        Text(stringResource(R.string.shell_delete), color = MaterialTheme.colorScheme.error)
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onSave, enabled = canSave) { Text(stringResource(R.string.shell_save)) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_cancel)) } },
-    )
-}
 
 @Composable
 private fun dueText(job: MaintenanceInfo): String {
@@ -96,236 +83,394 @@ private fun dueText(job: MaintenanceInfo): String {
     return when {
         days == null -> stringResource(R.string.home_due_never)
         days == 0 -> stringResource(R.string.home_due_today)
-        days < 0 -> stringResource(R.string.home_due_overdue, (-days).toString())
-        else -> stringResource(R.string.home_due_in, days.toString())
+        days < 0 -> pluralStringResource(R.plurals.home_due_overdue, -days, (-days).toString())
+        else -> pluralStringResource(R.plurals.home_due_in, days, days.toString())
     }
 }
 
-/** What comes round again in the home, the most urgent first. */
+/** What comes round again in the home, the most urgent first. The ring notes that it is done. */
 @Composable
-fun Maintenance(model: AppModel, jobs: List<MaintenanceInfo>, plan: HomePlan?, canEdit: Boolean) {
-    // The id of the job in the dialog; empty for a new one.
+fun Maintenance(scope: Scope) {
+    val jobs = scope.state.jobs
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
-    Title(stringResource(R.string.nav_home_maintenance))
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (jobs.isEmpty()) item { Quiet(stringResource(R.string.home_maintenance_empty)) }
-        items(jobs, key = { it.id }) { job ->
-            Card(Modifier.fillMaxWidth().clickable(enabled = canEdit) { editing = job.id }) {
-                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(job.name, style = MaterialTheme.typography.titleMedium)
-                        Text(
+    val headings = mapOf(
+        MaintenanceState.DUE to stringResource(R.string.home_state_due),
+        MaintenanceState.SOON to stringResource(R.string.home_state_soon),
+        MaintenanceState.FINE to stringResource(R.string.home_state_fine),
+    )
+    Page(stringResource(R.string.nav_home_maintenance)) {
+        if (jobs.isEmpty()) {
+            item {
+                Empty(
+                    Icons.Outlined.Build,
+                    stringResource(R.string.home_maintenance_empty_title),
+                    stringResource(R.string.home_maintenance_empty),
+                    action = stringResource(R.string.home_maintenance_add).takeIf { scope.canEdit },
+                    onAction = { scope.nav.adding = "job" },
+                )
+            }
+        }
+        for ((state, group) in jobs.groupBy { it.state }) {
+            section(headings.getValue(state))
+            group(group, key = { it.id }) { job, shape ->
+                val done = stringResource(R.string.home_done, job.name)
+                ListRow(
+                    job.name,
+                    shape = shape,
+                    leading = {
+                        CheckRing(
+                            done = false,
+                            description = stringResource(R.string.home_mark_done),
+                            onClick = { scope.model.change(done) { core, space -> core.maintenanceDone(space, job.id) } }.takeIf { scope.canEdit },
+                        )
+                    },
+                    supporting = listOfNotNull(
+                        pluralStringResource(R.plurals.home_every, job.everyDays.toInt(), job.everyDays.toString()),
+                        job.roomName,
+                    ).joinToString(" · "),
+                    below = {
+                        Pill(
                             dueText(job),
-                            color = when (job.state) {
-                                MaintenanceState.DUE -> MaterialTheme.colorScheme.error
-                                MaintenanceState.SOON -> MaterialTheme.colorScheme.tertiary
-                                MaintenanceState.FINE -> MaterialTheme.colorScheme.onSurfaceVariant
+                            when (state) {
+                                MaintenanceState.DUE -> Mood.Alarm
+                                MaintenanceState.SOON -> Mood.Warn
+                                MaintenanceState.FINE -> Mood.Quiet
                             },
+                            Modifier.padding(top = 6.dp),
                         )
-                        Text(
-                            listOfNotNull(stringResource(R.string.home_every, job.everyDays.toString()), job.roomName)
-                                .joinToString(" · "),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        if (job.note.isNotEmpty()) Text(job.note, style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (canEdit) {
-                        FilledTonalButton(onClick = { model.home { core, space -> core.maintenanceDone(space, job.id) } }) {
-                            Text(stringResource(R.string.home_mark_done))
-                        }
-                    }
-                }
+                    },
+                    onClick = { editing = job.id },
+                )
             }
         }
-        if (canEdit) item { Button(onClick = { editing = "" }) { Text(stringResource(R.string.home_maintenance_add)) } }
-        item { ForTheOrb() }
     }
+    jobs.firstOrNull { it.id == editing }?.let { JobSheet(scope, it, above = null, onDismiss = { editing = null }) }
+}
 
-    editing?.let { id ->
-        val job = jobs.firstOrNull { it.id == id }
-        var name by rememberSaveable(id) { mutableStateOf(job?.name.orEmpty()) }
-        var note by rememberSaveable(id) { mutableStateOf(job?.note.orEmpty()) }
-        var every by rememberSaveable(id) { mutableStateOf((job?.everyDays ?: 90u).toString()) }
-        var room by rememberSaveable(id) { mutableStateOf(job?.room) }
-        EditDialog(
-            title = job?.name ?: stringResource(R.string.home_maintenance_add),
-            canSave = name.isNotBlank() && (every.toIntOrNull() ?: 0) in 1..3650,
-            onDismiss = { editing = null },
-            onSave = {
-                editing = null
-                model.home { core, space -> core.saveMaintenance(space, job?.id, name, note, room, every.toUInt()) }
-            },
-            onDelete = job?.let { { editing = null; model.home { core, space -> core.deleteRecord(space, it.id) } } },
-        ) {
-            OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.home_maintenance_name)) }, singleLine = true)
-            Whole(every, { every = it }, stringResource(R.string.home_maintenance_every))
-            OutlinedTextField(note, { note = it }, label = { Text(stringResource(R.string.home_maintenance_note)) }, minLines = 2)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(room == null, { room = null }, { Text(stringResource(R.string.home_no_room)) })
-                for (each in plan?.rooms.orEmpty()) FilterChip(room == each.id, { room = each.id }, { Text(each.name) })
+/** Days between, as people say them. */
+private val Rhythms = listOf(7 to R.string.home_weekly, 30 to R.string.home_monthly, 90 to R.string.home_quarterly, 182 to R.string.home_half_yearly, 365 to R.string.home_yearly)
+
+@Composable
+fun JobSheet(scope: Scope, job: MaintenanceInfo?, above: (@Composable () -> Unit)?, onDismiss: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf(job?.name.orEmpty()) }
+    var note by rememberSaveable { mutableStateOf(job?.note.orEmpty()) }
+    var every by rememberSaveable { mutableStateOf((job?.everyDays ?: 90u).toString()) }
+    var room by rememberSaveable { mutableStateOf(job?.room) }
+    val deleted = stringResource(R.string.shell_deleted, job?.name.orEmpty())
+    Sheet(
+        job?.name ?: stringResource(R.string.home_maintenance_add),
+        onDismiss,
+        save = stringResource(R.string.shell_save).takeIf { scope.canEdit },
+        canSave = name.isNotBlank() && (every.toIntOrNull() ?: 0) in 1..3650,
+        onSave = {
+            onDismiss()
+            scope.model.change(onDone = { if (job == null && scope.nav.section != "home_maintenance") scope.nav.open("home_maintenance") }) { core, space ->
+                core.saveMaintenance(space, job?.id, name, note, room, every.toUInt())
+            }
+        },
+        onDelete = job?.takeIf { scope.canEdit }?.let {
+            {
+                onDismiss()
+                scope.model.change(deleted) { core, space -> core.deleteRecord(space, it.id) }
+            }
+        },
+        above = above,
+    ) {
+        Field(name, { name = it }, stringResource(R.string.home_maintenance_name), first = job == null)
+        Choices(stringResource(R.string.home_maintenance_rhythm)) {
+            for ((days, text) in Rhythms) Choice(stringResource(text), every == days.toString(), { every = days.toString() })
+        }
+        Whole(every, { every = it }, stringResource(R.string.home_maintenance_every))
+        val rooms = scope.state.plan?.rooms.orEmpty()
+        if (rooms.isNotEmpty()) {
+            Choices(stringResource(R.string.home_room), line = true) {
+                Choice(stringResource(R.string.home_no_room), room == null, { room = null })
+                for (each in rooms) Choice(each.name, room == each.id, { room = each.id })
             }
         }
+        Field(note, { note = it }, stringResource(R.string.home_maintenance_note), lines = 2)
     }
 }
 
 private fun day(millis: Long): String = DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(millis))
 
-/** The home's meters: what they showed, and what was used in between. */
+/** The home's meters: what they show, and what was used in between. */
 @Composable
-fun Meters(model: AppModel, meters: List<MeterInfo>, canEdit: Boolean) {
+fun Meters(scope: Scope) {
+    val meters = scope.state.meters
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
     var reading by rememberSaveable { mutableStateOf<String?>(null) }
-    Title(stringResource(R.string.nav_home_meters))
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (meters.isEmpty()) item { Quiet(stringResource(R.string.home_meters_empty)) }
-        items(meters, key = { it.id }) { meter ->
-            Card(Modifier.fillMaxWidth().clickable(enabled = canEdit) { editing = meter.id }) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(meter.name, style = MaterialTheme.typography.titleMedium)
-                            if (meter.number.isNotEmpty()) {
-                                Text(meter.number, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+    Page(stringResource(R.string.nav_home_meters)) {
+        if (meters.isEmpty()) {
+            item {
+                Empty(
+                    Icons.Outlined.Speed,
+                    stringResource(R.string.home_meters_empty_title),
+                    stringResource(R.string.home_meters_empty),
+                    action = stringResource(R.string.home_meter_add).takeIf { scope.canEdit },
+                    onAction = { scope.nav.adding = "meter" },
+                )
+            }
+        }
+        for (meter in meters) {
+            item(key = meter.id) {
+                Card(Modifier.padding(bottom = Space.m), onClick = { editing = meter.id }) {
+                    Column(Modifier.padding(Space.l)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Badge(meterIcon(meter))
+                            Column(Modifier.weight(1f).padding(horizontal = 14.dp)) {
+                                Text(meter.name, style = MaterialTheme.typography.titleMedium)
+                                if (meter.number.isNotEmpty()) {
+                                    Text(meter.number, style = MaterialTheme.typography.bodySmall, color = Look.tones.inkSoft)
+                                }
                             }
+                            if (scope.canEdit) SideButton(stringResource(R.string.home_reading_add), { reading = meter.id })
                         }
-                        if (canEdit) {
-                            FilledTonalButton(onClick = { reading = meter.id }) { Text(stringResource(R.string.home_reading_add)) }
-                        }
-                    }
-                    val latest = meter.readings.firstOrNull()
-                    if (latest == null) {
-                        Quiet(stringResource(R.string.home_no_readings))
-                    } else {
-                        Text("${number(latest.value)} ${meter.unit}", style = MaterialTheme.typography.headlineSmall)
-                        meter.perDay?.let { Quiet(stringResource(R.string.home_per_day, number(it), meter.unit)) }
-                        for (each in meter.readings.take(4)) {
-                            val used = each.used?.let { "  +${number(it)}" }.orEmpty()
+                        val latest = meter.readings.firstOrNull()
+                        if (latest == null) {
                             Text(
-                                "${day(each.at)}  ·  ${number(each.value)}$used",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                stringResource(R.string.home_no_readings),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Look.tones.inkSoft,
+                                modifier = Modifier.padding(top = Space.m),
                             )
+                        } else {
+                            Row(Modifier.padding(top = Space.m), verticalAlignment = Alignment.Bottom) {
+                                Text(number(latest.value), style = MaterialTheme.typography.headlineLarge)
+                                Text(
+                                    " ${meter.unit}",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = Look.tones.inkSoft,
+                                    modifier = Modifier.padding(bottom = 4.dp),
+                                )
+                            }
+                            Text(
+                                listOfNotNull(day(latest.at), meter.perDay?.let { stringResource(R.string.home_per_day, number(it), meter.unit) })
+                                    .joinToString(" · "),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Look.tones.inkSoft,
+                            )
+                            UseBars(meter)
                         }
                     }
                 }
             }
         }
-        if (canEdit) item { Button(onClick = { editing = "" }) { Text(stringResource(R.string.home_meter_add)) } }
-        item { ForTheOrb() }
     }
+    meters.firstOrNull { it.id == editing }?.let { MeterSheet(scope, it, above = null, onDismiss = { editing = null }) }
+    meters.firstOrNull { it.id == reading }?.let { ReadingSheet(scope, it, onDismiss = { reading = null }) }
+}
 
-    editing?.let { id ->
-        val meter = meters.firstOrNull { it.id == id }
-        var name by rememberSaveable(id) { mutableStateOf(meter?.name.orEmpty()) }
-        var unit by rememberSaveable(id) { mutableStateOf(meter?.unit ?: "kWh") }
-        var number by rememberSaveable(id) { mutableStateOf(meter?.number.orEmpty()) }
-        EditDialog(
-            title = meter?.name ?: stringResource(R.string.home_meter_add),
-            canSave = name.isNotBlank(),
-            onDismiss = { editing = null },
-            onSave = {
-                editing = null
-                model.home { core, space -> core.saveMeter(space, meter?.id, name, unit, number) }
-            },
-            onDelete = meter?.let { { editing = null; model.home { core, space -> core.deleteMeter(space, it.id) } } },
-        ) {
-            OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.home_meter_name)) }, singleLine = true)
-            OutlinedTextField(unit, { unit = it.take(12) }, label = { Text(stringResource(R.string.home_meter_unit)) }, singleLine = true)
-            OutlinedTextField(number, { number = it.take(40) }, label = { Text(stringResource(R.string.home_meter_number)) }, singleLine = true)
-        }
-    }
-    meters.firstOrNull { it.id == reading }?.let { meter ->
-        var value by rememberSaveable(meter.id) { mutableStateOf("") }
-        val parsed = value.replace(',', '.').toDoubleOrNull()?.takeIf { it >= 0 }
-        EditDialog(
-            title = meter.name,
-            canSave = parsed != null,
-            onDismiss = { reading = null },
-            onSave = {
-                reading = null
-                parsed?.let { model.home { core, space -> core.addReading(space, meter.id, it) } }
-            },
-            onDelete = null,
-        ) {
-            OutlinedTextField(
-                value = value,
-                onValueChange = { value = it.take(16) },
-                label = { Text(stringResource(R.string.home_reading_value)) },
-                suffix = { Text(meter.unit) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+private fun meterIcon(meter: MeterInfo): ImageVector = when {
+    meter.unit.contains("kWh", ignoreCase = true) -> Icons.Filled.Bolt
+    meter.name.contains("gas", ignoreCase = true) -> Icons.Filled.LocalFireDepartment
+    meter.unit.contains("m³") || meter.unit.contains("l", ignoreCase = true) -> Icons.Filled.WaterDrop
+    else -> Icons.Outlined.Speed
+}
+
+/** Use per day between the readings, oldest first, the latest in the module's colour. */
+@Composable
+private fun UseBars(meter: MeterInfo) {
+    // Each reading against the one before it; readings come newest first.
+    val rates = meter.readings.zipWithNext().mapNotNull { (new, old) ->
+        val days = (new.at - old.at) / 86_400_000.0
+        new.used?.takeIf { days > 0 }?.let { it / days }
+    }.take(12).reversed()
+    if (rates.size < 2) return
+    val tones = Look.tones
+    val most = rates.max().coerceAtLeast(1e-9)
+    Canvas(Modifier.fillMaxWidth().padding(top = Space.l).height(56.dp)) {
+        val gap = 6.dp.toPx()
+        val wide = ((size.width - gap * (rates.size - 1)) / rates.size).coerceAtMost(44.dp.toPx())
+        rates.forEachIndexed { i, rate ->
+            val tall = (size.height * (rate / most).toFloat()).coerceAtLeast(4.dp.toPx())
+            drawRoundRect(
+                if (i == rates.lastIndex) tones.accent else tones.soft,
+                topLeft = Offset(i * (wide + gap), size.height - tall),
+                size = Size(wide, tall),
+                cornerRadius = CornerRadius(6.dp.toPx()),
             )
         }
     }
 }
 
+@Composable
+fun MeterSheet(scope: Scope, meter: MeterInfo?, above: (@Composable () -> Unit)?, onDismiss: () -> Unit) {
+    var name by rememberSaveable { mutableStateOf(meter?.name.orEmpty()) }
+    var unit by rememberSaveable { mutableStateOf(meter?.unit ?: "kWh") }
+    var number by rememberSaveable { mutableStateOf(meter?.number.orEmpty()) }
+    val deleted = stringResource(R.string.shell_deleted, meter?.name.orEmpty())
+    Sheet(
+        meter?.name ?: stringResource(R.string.home_meter_add),
+        onDismiss,
+        save = stringResource(R.string.shell_save).takeIf { scope.canEdit },
+        canSave = name.isNotBlank(),
+        onSave = {
+            onDismiss()
+            scope.model.change(onDone = { if (meter == null && scope.nav.section != "home_meters") scope.nav.open("home_meters") }) { core, space ->
+                core.saveMeter(space, meter?.id, name, unit, number)
+            }
+        },
+        onDelete = meter?.takeIf { scope.canEdit }?.let {
+            {
+                onDismiss()
+                scope.model.change(deleted) { core, space -> core.deleteMeter(space, it.id) }
+            }
+        },
+        above = above,
+    ) {
+        Field(name, { name = it }, stringResource(R.string.home_meter_name), first = meter == null)
+        Choices(stringResource(R.string.home_meter_unit)) {
+            for (each in listOf("kWh", "m³", "l", "MWh")) Choice(each, unit == each, { unit = each })
+        }
+        Field(number, { number = it.take(40) }, stringResource(R.string.home_meter_number))
+        if (meter != null && meter.readings.isNotEmpty()) {
+            Text(stringResource(R.string.home_readings), style = MaterialTheme.typography.titleSmall, color = Look.tones.inkSoft, modifier = Modifier.padding(top = Space.s))
+            for (each in meter.readings.take(12)) {
+                Row(Modifier.fillMaxWidth()) {
+                    Text(day(each.at), color = Look.tones.inkSoft, modifier = Modifier.weight(1f))
+                    each.used?.let { Text("+${number(it)}", color = Look.tones.inkSoft, modifier = Modifier.padding(end = Space.l)) }
+                    Text(number(each.value), style = MaterialTheme.typography.titleMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReadingSheet(scope: Scope, meter: MeterInfo, onDismiss: () -> Unit) {
+    var value by rememberSaveable { mutableStateOf("") }
+    val parsed = value.replace(',', '.').toDoubleOrNull()?.takeIf { it >= 0 }
+    val latest = meter.readings.firstOrNull()
+    Sheet(
+        meter.name,
+        onDismiss,
+        save = stringResource(R.string.home_reading_add),
+        canSave = parsed != null,
+        onSave = {
+            onDismiss()
+            parsed?.let { scope.model.change { core, space -> core.addReading(space, meter.id, it) } }
+        },
+    ) {
+        Field(value, { value = it.take(16) }, stringResource(R.string.home_reading_value), keyboard = KeyboardType.Decimal, suffix = meter.unit, first = true)
+        if (latest != null) {
+            Text(
+                stringResource(R.string.home_reading_before, "${number(latest.value)} ${meter.unit}", day(latest.at)),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Look.tones.inkSoft,
+            )
+        }
+        if (parsed != null && latest != null && parsed < latest.value) {
+            Text(stringResource(R.string.home_reading_less), style = MaterialTheme.typography.bodyMedium, color = Look.states.warn.text)
+        }
+    }
+}
+
+private fun topicIcon(topic: String): ImageVector = when (topic) {
+    "emergency" -> Icons.Filled.Emergency
+    "wifi" -> Icons.Filled.Wifi
+    "water" -> Icons.Filled.WaterDrop
+    "power" -> Icons.Filled.Bolt
+    "gas" -> Icons.Filled.LocalFireDepartment
+    "heating" -> Icons.Filled.Thermostat
+    "waste" -> Icons.Filled.DeleteSweep
+    else -> Icons.Filled.Info
+}
+
 /** What everybody in the house should be able to look up. */
 @Composable
-fun Manual(model: AppModel, entries: List<ManualInfo>, canEdit: Boolean) {
-    val context = LocalContext.current
+fun Manual(scope: Scope) {
+    val entries = scope.state.manual
+    var reading by rememberSaveable { mutableStateOf<String?>(null) }
     var editing by rememberSaveable { mutableStateOf<String?>(null) }
-    Title(stringResource(R.string.nav_home_manual))
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (entries.isEmpty()) item { Quiet(stringResource(R.string.home_manual_empty)) }
-        entries.groupBy { it.topic }.forEach { (topic, group) ->
-            item(key = "topic $topic") {
-                Text(
-                    homeText(context, "topic", topic),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(top = 8.dp),
+    Page(stringResource(R.string.nav_home_manual)) {
+        if (entries.isEmpty()) {
+            item {
+                Empty(
+                    Icons.AutoMirrored.Outlined.MenuBook,
+                    stringResource(R.string.home_manual_empty_title),
+                    stringResource(R.string.home_manual_empty),
+                    action = stringResource(R.string.home_manual_add).takeIf { scope.canEdit },
+                    onAction = { scope.nav.adding = "manual" },
                 )
             }
-            items(group, key = { it.id }) { entry ->
-                Card(Modifier.fillMaxWidth().clickable(enabled = canEdit) { editing = entry.id }) {
-                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(entry.title, style = MaterialTheme.typography.titleMedium)
-                        if (entry.text.isNotEmpty()) Text(entry.text)
-                        entry.wifiCode?.let { code ->
-                            val picture = remember(code) { BarcodeEncoder().encodeBitmap(code, BarcodeFormat.QR_CODE, 480, 480) }
-                            SelectionContainer {
-                                Text("${entry.network}\n${entry.password}", fontFamily = FontFamily.Monospace)
-                            }
-                            Image(picture.asImageBitmap(), contentDescription = stringResource(R.string.home_manual_scan), Modifier.size(180.dp))
-                            Quiet(stringResource(R.string.home_manual_scan))
-                        }
+        }
+        group(entries, key = { it.id }) { entry, shape ->
+            ListRow(
+                entry.title,
+                supporting = entry.text,
+                shape = shape,
+                leading = { Badge(topicIcon(entry.topic)) },
+                onClick = { reading = entry.id },
+            )
+        }
+    }
+    entries.firstOrNull { it.id == reading }?.let { entry ->
+        Sheet(entry.title, onDismiss = { reading = null }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Pill(homeText(LocalContext.current, "topic", entry.topic), Mood.Accent, icon = topicIcon(entry.topic))
+                Box(Modifier.weight(1f))
+                if (scope.canEdit) {
+                    RoundButton(Icons.Filled.Edit, stringResource(R.string.shell_edit), {
+                        reading = null
+                        editing = entry.id
+                    })
+                }
+            }
+            if (entry.text.isNotEmpty()) SelectionContainer { Text(entry.text, style = MaterialTheme.typography.bodyLarge) }
+            entry.wifiCode?.let { code ->
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CodePicture(code) }
+                Text(stringResource(R.string.home_manual_scan), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
+                SelectionContainer {
+                    Column {
+                        Text(entry.network, style = MaterialTheme.typography.titleMedium)
+                        Text(entry.password, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge)
                     }
                 }
             }
         }
-        if (canEdit) item { Button(onClick = { editing = "" }) { Text(stringResource(R.string.home_manual_add)) } }
-        item { ForTheOrb() }
     }
+    entries.firstOrNull { it.id == editing }?.let { ManualSheet(scope, it, above = null, onDismiss = { editing = null }) }
+}
 
-    editing?.let { id ->
-        val entry = entries.firstOrNull { it.id == id }
-        val topics = remember { manualTopics() }
-        var topic by rememberSaveable(id) { mutableStateOf(entry?.topic ?: "other") }
-        var title by rememberSaveable(id) { mutableStateOf(entry?.title.orEmpty()) }
-        var text by rememberSaveable(id) { mutableStateOf(entry?.text.orEmpty()) }
-        var network by rememberSaveable(id) { mutableStateOf(entry?.network.orEmpty()) }
-        var password by rememberSaveable(id) { mutableStateOf(entry?.password.orEmpty()) }
-        EditDialog(
-            title = entry?.title ?: stringResource(R.string.home_manual_add),
-            canSave = title.isNotBlank(),
-            onDismiss = { editing = null },
-            onSave = {
-                editing = null
-                val saved = ManualInfo(entry?.id.orEmpty(), topic, title, text, network, password, null)
-                model.home { core, space -> core.saveManual(space, saved) }
-            },
-            onDelete = entry?.let { { editing = null; model.home { core, space -> core.deleteRecord(space, it.id) } } },
-        ) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (each in topics) FilterChip(topic == each, { topic = each }, { Text(homeText(context, "topic", each)) })
+@Composable
+fun ManualSheet(scope: Scope, entry: ManualInfo?, above: (@Composable () -> Unit)?, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val topics = remember { manualTopics() }
+    var topic by rememberSaveable { mutableStateOf(entry?.topic ?: "other") }
+    var title by rememberSaveable { mutableStateOf(entry?.title.orEmpty()) }
+    var text by rememberSaveable { mutableStateOf(entry?.text.orEmpty()) }
+    var network by rememberSaveable { mutableStateOf(entry?.network.orEmpty()) }
+    var password by rememberSaveable { mutableStateOf(entry?.password.orEmpty()) }
+    val deleted = stringResource(R.string.shell_deleted, entry?.title.orEmpty())
+    Sheet(
+        entry?.title ?: stringResource(R.string.home_manual_add),
+        onDismiss,
+        save = stringResource(R.string.shell_save),
+        canSave = title.isNotBlank(),
+        onSave = {
+            onDismiss()
+            val saved = ManualInfo(entry?.id.orEmpty(), topic, title, text, network, password, null)
+            scope.model.change(onDone = { if (entry == null && scope.nav.section != "home_manual") scope.nav.open("home_manual") }) { core, space ->
+                core.saveManual(space, saved)
             }
-            OutlinedTextField(title, { title = it.take(80) }, label = { Text(stringResource(R.string.home_manual_title)) }, singleLine = true)
-            OutlinedTextField(text, { text = it }, label = { Text(stringResource(R.string.home_manual_text)) }, minLines = 3)
-            if (topic == "wifi") {
-                OutlinedTextField(network, { network = it.take(64) }, label = { Text(stringResource(R.string.home_manual_network)) }, singleLine = true)
-                OutlinedTextField(password, { password = it.take(128) }, label = { Text(stringResource(R.string.home_manual_password)) }, singleLine = true)
+        },
+        onDelete = entry?.let {
+            {
+                onDismiss()
+                scope.model.change(deleted) { core, space -> core.deleteRecord(space, it.id) }
             }
+        },
+        above = above,
+    ) {
+        Field(title, { title = it.take(80) }, stringResource(R.string.home_manual_title), first = entry == null)
+        Choices(stringResource(R.string.home_manual_topic)) {
+            for (each in topics) Choice(homeText(context, "topic", each), topic == each, { topic = each }, icon = topicIcon(each))
         }
+        if (topic == "wifi") {
+            Field(network, { network = it.take(64) }, stringResource(R.string.home_manual_network), keyboard = KeyboardType.Ascii)
+            Field(password, { password = it.take(128) }, stringResource(R.string.home_manual_password), keyboard = KeyboardType.Ascii)
+        }
+        Field(text, { text = it }, stringResource(R.string.home_manual_text), lines = 3)
     }
 }

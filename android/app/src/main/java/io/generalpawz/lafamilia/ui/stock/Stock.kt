@@ -1,50 +1,54 @@
 package io.generalpawz.lafamilia.ui.stock
 
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Bathtub
+import androidx.compose.material.icons.filled.Bed
 import androidx.compose.material.icons.filled.Chair
-import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Kitchen
+import androidx.compose.material.icons.filled.LocalFlorist
+import androidx.compose.material.icons.filled.LocalLaundryService
 import androidx.compose.material.icons.filled.MeetingRoom
-import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.DoorSliding
+import androidx.compose.material.icons.filled.TableRestaurant
+import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ViewInAr
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material.icons.filled.Weekend
+import androidx.compose.material.icons.outlined.HourglassBottom
+import androidx.compose.material.icons.outlined.Inventory2
+import androidx.compose.material.icons.outlined.QrCodeScanner
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -56,20 +60,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.google.zxing.BarcodeFormat
-import com.journeyapps.barcodescanner.BarcodeEncoder
-import com.journeyapps.barcodescanner.ScanContract
-import com.journeyapps.barcodescanner.ScanOptions
-import io.generalpawz.lafamilia.AppModel
 import io.generalpawz.lafamilia.R
-import io.generalpawz.lafamilia.UiState
 import io.generalpawz.lafamilia.core.ExpiryState
 import io.generalpawz.lafamilia.core.FoundThings
 import io.generalpawz.lafamilia.core.ItemDraft
@@ -81,26 +81,37 @@ import io.generalpawz.lafamilia.core.PlaceView
 import io.generalpawz.lafamilia.core.Scanned
 import io.generalpawz.lafamilia.core.placeLabel
 import io.generalpawz.lafamilia.today
+import io.generalpawz.lafamilia.ui.Scope
+import io.generalpawz.lafamilia.ui.moduleOf
+import io.generalpawz.lafamilia.ui.family.CodePicture
+import io.generalpawz.lafamilia.ui.home.RoomShape
 import io.generalpawz.lafamilia.ui.home.homeText
 import io.generalpawz.lafamilia.ui.home.levelName
 import io.generalpawz.lafamilia.ui.home.number
+import io.generalpawz.lafamilia.ui.kit.Badge
+import io.generalpawz.lafamilia.ui.kit.Empty
+import io.generalpawz.lafamilia.ui.kit.Field
+import io.generalpawz.lafamilia.ui.kit.ListRow
+import io.generalpawz.lafamilia.ui.kit.Look
+import io.generalpawz.lafamilia.ui.kit.Mood
+import io.generalpawz.lafamilia.ui.kit.Page
+import io.generalpawz.lafamilia.ui.kit.PickLine
+import io.generalpawz.lafamilia.ui.kit.Pill
+import io.generalpawz.lafamilia.ui.kit.QuietButton
+import io.generalpawz.lafamilia.ui.kit.Radius
+import io.generalpawz.lafamilia.ui.kit.Sheet
+import io.generalpawz.lafamilia.ui.kit.SideButton
+import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.kit.Stepper
+import io.generalpawz.lafamilia.ui.kit.group
+import io.generalpawz.lafamilia.ui.kit.rememberScanner
+import io.generalpawz.lafamilia.ui.kit.section
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
 import kotlinx.coroutines.launch
-
-/** Where the inventory's screens lead: into a place, or to the 3D view with something marked. */
-class StockNav(val openPlace: (String?) -> Unit, val showInHome: (id: String, level: Int?) -> Unit)
-
-@Composable
-private fun Title(text: String) = Text(text, style = MaterialTheme.typography.headlineMedium)
-
-@Composable
-private fun Quiet(text: String) = Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-/** Room for the orb and the buttons below a list's last entry. */
-@Composable
-private fun ForTheOrb() = Spacer(Modifier.height(96.dp))
 
 /** A place's name; furniture without one is named by its shape. */
 @Composable
@@ -111,581 +122,552 @@ fun placeName(step: PlaceStep): String =
 private fun pathText(path: List<PlaceStep>): String =
     if (path.isEmpty()) stringResource(R.string.stock_nowhere) else path.map { placeName(it) }.joinToString(" › ")
 
-private fun placeIcon(kind: PlaceKind): ImageVector = when (kind) {
+/** An icon for a piece of furniture by its shape. */
+fun shapeIcon(shape: String): ImageVector = when (shape) {
+    "bed", "single_bed", "cot" -> Icons.Filled.Bed
+    "sofa" -> Icons.Filled.Weekend
+    "table", "desk" -> Icons.Filled.TableRestaurant
+    "shelf", "dresser", "cupboard" -> Icons.Filled.Dns
+    "wardrobe" -> Icons.Filled.DoorSliding
+    "fridge", "stove", "dishwasher" -> Icons.Filled.Kitchen
+    "washer" -> Icons.Filled.LocalLaundryService
+    "tub", "shower", "toilet", "sink" -> Icons.Filled.Bathtub
+    "tv" -> Icons.Filled.Tv
+    "plant" -> Icons.Filled.LocalFlorist
+    "box" -> Icons.Filled.Inventory2
+    else -> Icons.Filled.Chair
+}
+
+private fun placeIcon(step: PlaceStep): ImageVector = when (step.kind) {
     PlaceKind.ROOM -> Icons.Filled.MeetingRoom
-    PlaceKind.FURNITURE -> Icons.Filled.Chair
+    PlaceKind.FURNITURE -> shapeIcon(step.shape)
     PlaceKind.BOX -> Icons.Filled.Inventory2
+}
+
+/** A place's picture: a room shows its outline. */
+@Composable
+private fun PlaceBadge(scope: Scope, step: PlaceStep) {
+    val room = scope.state.plan?.rooms?.firstOrNull { it.id == step.id }
+    if (room != null) RoomShape(room) else Badge(placeIcon(step), size = 46.dp)
 }
 
 /** A number the person typed, with a point or a comma; `null` when it is none. */
 private fun typed(text: String): Double? = text.trim().replace(',', '.').toDoubleOrNull()
 
-@Composable
-private fun quantityText(item: ItemInfo): String =
-    "${number(item.quantity)} ${item.unit.ifEmpty { stringResource(R.string.stock_pieces) }}"
+private fun shortDay(day: String): String =
+    LocalDate.parse(day).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
 
 @Composable
 private fun expiryText(item: ItemInfo): String? {
     val days = item.daysLeft ?: return null
     return when {
-        days < 0 -> stringResource(R.string.stock_expired, (-days).toString())
+        days < 0 -> pluralStringResource(R.plurals.stock_expired, -days, (-days).toString())
         days == 0 -> stringResource(R.string.stock_expires_today)
-        else -> stringResource(R.string.stock_expires_in, days.toString())
+        days <= 30 -> pluralStringResource(R.plurals.stock_expires_in, days, days.toString())
+        else -> null
     }
 }
 
-/**
- * The thing that is being looked at or made in a dialog: an existing
- * thing, or a new one in [place], possibly with a scanned [barcode].
- */
-private sealed interface Editing {
+/** What an item sheet is about: a thing there is, or a new one in [New.place]. */
+sealed interface Editing {
     data class Existing(val item: ItemInfo) : Editing
     data class New(val place: String?, val barcode: String = "") : Editing
 }
 
-/** One thing in a list: how many there are, when it expires, and buttons to take one or add one. */
+/** One thing in a list: how many there are, what wants attention, and taking or adding one. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ItemCard(model: AppModel, item: ItemInfo, canEdit: Boolean, showPath: Boolean, onOpen: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
-        Row(Modifier.padding(start = 16.dp, top = 10.dp, bottom = 10.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(item.name, style = MaterialTheme.typography.titleMedium)
-                val parts = listOfNotNull(
-                    quantityText(item),
-                    if (item.low) stringResource(R.string.stock_low_of, number(item.quantity), number(item.minimum)) else null,
-                )
-                Text(
-                    parts.joinToString(" · "),
-                    color = if (item.low) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                expiryText(item)?.let {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = when (item.expiry) {
-                            ExpiryState.EXPIRED -> MaterialTheme.colorScheme.error
-                            ExpiryState.SOON -> MaterialTheme.colorScheme.tertiary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                    )
-                }
-                if (showPath) {
-                    Text(
-                        pathText(item.path),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+private fun ItemRow(scope: Scope, item: ItemInfo, shape: Shape, showPath: Boolean, onOpen: () -> Unit) {
+    val expiry = expiryText(item)
+    fun count(by: Double) = scope.model.change { core, space -> core.changeStock(space, item.id, by, today()) }
+    ListRow(
+        item.name,
+        supporting = if (showPath) pathText(item.path) else item.note.lineSequence().firstOrNull(),
+        shape = shape,
+        below = if (expiry != null || item.low) {
+            {
+                FlowRow(
+                    Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (expiry != null) {
+                        Pill(
+                            expiry,
+                            when (item.expiry) {
+                                ExpiryState.EXPIRED -> Mood.Alarm
+                                ExpiryState.SOON -> Mood.Warn
+                                else -> Mood.Quiet
+                            },
+                        )
+                    }
+                    if (item.low) Pill(stringResource(R.string.stock_low_of, number(item.minimum)), Mood.Warn)
                 }
             }
-            if (canEdit) {
-                IconButton(onClick = { model.home { core, space -> core.changeStock(space, item.id, -1.0, today()) } }, enabled = item.quantity >= 1.0) {
-                    Icon(Icons.Filled.Remove, contentDescription = stringResource(R.string.stock_take))
-                }
-                IconButton(onClick = { model.home { core, space -> core.changeStock(space, item.id, 1.0, today()) } }) {
-                    Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.stock_put))
-                }
+        } else {
+            null
+        },
+        trailing = {
+            val amount = listOf(number(item.quantity), item.unit).filter { it.isNotEmpty() }.joinToString(" ")
+            if (scope.canEdit) {
+                Stepper(
+                    amount,
+                    less = stringResource(R.string.stock_take),
+                    more = stringResource(R.string.stock_put),
+                    onLess = { count(-minOf(1.0, item.quantity)) }.takeIf { item.quantity > 0 },
+                    onMore = { count(1.0) },
+                )
+            } else {
+                Text(amount, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(end = Space.s))
             }
-        }
-    }
+        },
+        onClick = onOpen,
+    )
 }
 
-/** A place in a list: its icon, its name, and how many things are in it. */
-@Composable
-private fun PlaceCard(info: PlaceInfo, showPath: Boolean, onOpen: () -> Unit) {
-    Card(Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(placeIcon(info.place.kind), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-            Column(Modifier.weight(1f).padding(start = 16.dp)) {
-                Text(placeName(info.place), style = MaterialTheme.typography.titleMedium)
-                if (showPath) {
-                    Text(pathText(info.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            }
-            if (info.items > 0u) {
-                Text(info.items.toString(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-            Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
+private fun LazyListScope.items(scope: Scope, items: List<ItemInfo>, showPath: Boolean, onOpen: (ItemInfo) -> Unit) =
+    group(items, key = { it.id }) { item, shape -> ItemRow(scope, item, shape, showPath) { onOpen(item) } }
+
+private fun LazyListScope.places(scope: Scope, places: List<PlaceInfo>, showPath: Boolean) =
+    group(places, key = { it.place.id }) { info, shape ->
+        ListRow(
+            placeName(info.place),
+            supporting = if (showPath) {
+                pathText(info.path)
+            } else if (info.items > 0u) {
+                pluralStringResource(R.plurals.stock_count, info.items.toInt(), info.items.toString())
+            } else {
+                null
+            },
+            shape = shape,
+            leading = { PlaceBadge(scope, info.place) },
+            trailing = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = Look.tones.inkSoft) },
+            quiet = info.items == 0u,
+            onClick = { scope.nav.open("inventory_places", info.place.id) },
+        )
     }
-}
 
 /** The home's places from the rooms down to boxes, and what lies in each. */
 @Composable
-fun Places(model: AppModel, state: UiState, at: String?, canEdit: Boolean, nav: StockNav) {
+fun Places(scope: Scope, at: String?) {
+    val nav = scope.nav
     var view by remember { mutableStateOf<PlaceView?>(null) }
-    var editing by remember { mutableStateOf<Editing?>(null) }
-    var boxDialog by remember { mutableStateOf<PlaceInfo?>(null) }
-    var newBox by rememberSaveable { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<ItemInfo?>(null) }
+    var box by remember { mutableStateOf<PlaceInfo?>(null) }
     var label by remember { mutableStateOf<PlaceStep?>(null) }
-    LaunchedEffect(state.revision, at) {
-        val read = model.read { core, space -> core.inventoryPlace(space, at, today()) }
-        // A place that went away (another phone deleted it): back to the home.
-        if (read == null && at != null) nav.openPlace(null) else view = read
+    LaunchedEffect(scope.state.revision, at) {
+        view = scope.model.read { core, space ->
+            // A place that went away, perhaps on another phone: the home instead.
+            runCatching { core.inventoryPlace(space, at, today()) }.getOrElse { core.inventoryPlace(space, null, today()) }
+        }
     }
     val shown = view ?: return
     val here = shown.here
+    val storeys = shown.places.filter { it.place.kind == PlaceKind.ROOM }.groupBy { it.level ?: 0 }.toSortedMap(reverseOrder())
+    val names = storeys.keys.associateWith { levelName(it) }
+    val loose = stringResource(R.string.stock_nowhere)
 
-    Box(Modifier.fillMaxSize()) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                val steps = listOf<PlaceStep?>(null) + here?.path.orEmpty()
-                for (step in steps) {
-                    TextButton(onClick = { nav.openPlace(step?.id) }) {
-                        Text(step?.let { placeName(it) } ?: stringResource(R.string.stock_home))
-                    }
-                    Icon(Icons.Filled.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+    Page(
+        title = here?.let { placeName(it.place) } ?: stringResource(R.string.nav_inventory),
+        subtitle = here?.let { info ->
+            val path = listOf(stringResource(R.string.stock_home)) + info.path.map { placeName(it) }
+            path.joinToString(" › ")
+        },
+        actions = {
+            if (here?.level != null) {
+                Tool(Icons.Filled.ViewInAr, stringResource(R.string.stock_show_in_home)) { nav.open("home_view_3d", here.place.id) }
             }
-            Title(here?.let { placeName(it.place) } ?: stringResource(R.string.nav_inventory_places))
-            if (here != null) {
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (here.level != null) {
-                        AssistChip(
-                            onClick = { nav.showInHome(here.place.id, here.level) },
-                            label = { Text(stringResource(R.string.stock_show_in_home)) },
-                            leadingIcon = { Icon(Icons.Filled.ViewInAr, contentDescription = null) },
-                        )
-                    }
-                    if (here.place.kind != PlaceKind.ROOM) {
-                        AssistChip(
-                            onClick = { label = here.place },
-                            label = { Text(stringResource(R.string.stock_label)) },
-                            leadingIcon = { Icon(Icons.Filled.QrCode, contentDescription = null) },
-                        )
-                    }
-                    if (here.place.kind == PlaceKind.BOX && canEdit) {
-                        AssistChip(
-                            onClick = { boxDialog = here },
-                            label = { Text(stringResource(R.string.stock_box)) },
-                            leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                        )
-                    }
-                }
+            if (here != null && here.place.kind != PlaceKind.ROOM) {
+                Tool(Icons.Filled.QrCode2, stringResource(R.string.stock_label)) { label = here.place }
             }
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (shown.places.isEmpty() && shown.items.isEmpty()) {
-                    item { Quiet(stringResource(if (here == null) R.string.stock_empty_home else R.string.stock_empty_place)) }
-                }
-                var level: Int? = Int.MIN_VALUE
-                for (place in shown.places) {
-                    // On the home's page the rooms come by storey.
-                    if (here == null && place.place.kind == PlaceKind.ROOM && place.level != level) {
-                        level = place.level
-                        item(key = "level$level") {
-                            Text(levelName(place.level ?: 0), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                        }
-                    }
-                    item(key = place.place.id) { PlaceCard(place, showPath = false) { nav.openPlace(place.place.id) } }
-                }
-                if (here == null && shown.items.isNotEmpty()) {
-                    item(key = "nowhere") {
-                        Text(stringResource(R.string.stock_nowhere), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
-                    }
-                }
-                items(shown.items, key = { it.id }) { item ->
-                    ItemCard(model, item, canEdit, showPath = false) { editing = Editing.Existing(item) }
-                }
-                item { ForTheOrb() }
+            if (here?.place?.kind == PlaceKind.BOX && scope.canEdit) {
+                Tool(Icons.Filled.Edit, stringResource(R.string.shell_edit)) { box = here }
             }
-        }
-        if (canEdit) {
-            Row(
-                Modifier.align(Alignment.BottomStart).padding(bottom = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                ExtendedFloatingActionButton(
-                    onClick = { editing = Editing.New(at) },
-                    icon = { Icon(Icons.Filled.Add, contentDescription = null) },
-                    text = { Text(stringResource(R.string.stock_add_item)) },
-                )
-                ExtendedFloatingActionButton(
-                    onClick = { newBox = true },
-                    icon = { Icon(Icons.Filled.Inventory2, contentDescription = null) },
-                    text = { Text(stringResource(R.string.stock_add_box)) },
-                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+        },
+    ) {
+        if (here == null) item(key = "search") { SearchDoor { nav.open("inventory_search") } }
+        if (shown.places.isEmpty() && shown.items.isEmpty()) {
+            item(key = "empty") {
+                Empty(
+                    Icons.Outlined.Inventory2,
+                    stringResource(if (here == null) R.string.stock_empty_home_title else R.string.stock_empty_place_title),
+                    stringResource(if (here == null) R.string.stock_empty_home else R.string.stock_empty_place),
+                    action = stringResource(R.string.stock_new_item).takeIf { scope.canEdit },
+                    onAction = { nav.adding = "item" },
                 )
             }
         }
+        if (here == null) {
+            for ((level, rooms) in storeys) {
+                section(names.getValue(level), key = "level$level")
+                places(scope, rooms, showPath = false)
+            }
+            val boxes = shown.places.filter { it.place.kind != PlaceKind.ROOM }
+            if (boxes.isNotEmpty() || shown.items.isNotEmpty()) section(loose, key = "nowhere")
+            places(scope, boxes, showPath = false)
+        } else {
+            places(scope, shown.places, showPath = false)
+            if (shown.places.isNotEmpty() && shown.items.isNotEmpty()) item(key = "gap") { Box(Modifier.size(Space.m)) }
+        }
+        items(scope, shown.items, showPath = false) { editing = it }
     }
 
-    editing?.let { ItemDialog(model, it, canEdit, nav, onDismiss = { editing = null }) }
-    if (newBox) BoxDialog(model, box = null, parent = at, onDismiss = { newBox = false }, onMade = nav.openPlace)
-    boxDialog?.let { box ->
-        BoxDialog(model, box = box, parent = box.path.lastOrNull()?.id, onDismiss = { boxDialog = null }, onMade = {}) {
-            // The box is gone: show where it was.
-            boxDialog = null
-            nav.openPlace(box.path.lastOrNull()?.id)
-        }
+    editing?.let { ItemSheet(scope, Editing.Existing(it), above = null, onDismiss = { editing = null }) }
+    box?.let { BoxSheet(scope, it, parent = it.path.lastOrNull()?.id, above = null, onDismiss = { box = null }) }
+    label?.let { LabelSheet(it, onDismiss = { label = null }) }
+}
+
+@Composable
+private fun Tool(icon: ImageVector, description: String, onClick: () -> Unit) =
+    io.generalpawz.lafamilia.ui.kit.RoundButton(icon, description, onClick)
+
+/** Looks like a search field and leads to the search. */
+@Composable
+private fun SearchDoor(onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(CircleShape)
+            .background(Look.tones.raised)
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 52.dp)
+            .padding(horizontal = Space.l),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.m),
+    ) {
+        Icon(Icons.Filled.Search, contentDescription = null, tint = Look.tones.inkSoft)
+        Text(stringResource(R.string.stock_search_hint), style = MaterialTheme.typography.bodyLarge, color = Look.tones.inkSoft)
     }
-    label?.let { LabelDialog(it, onDismiss = { label = null }) }
 }
 
 /** Finds things and boxes by any of their words. */
 @Composable
-fun Search(model: AppModel, state: UiState, canEdit: Boolean, nav: StockNav) {
+fun Search(scope: Scope) {
     var query by rememberSaveable { mutableStateOf("") }
     var found by remember { mutableStateOf<FoundThings?>(null) }
-    var editing by remember { mutableStateOf<Editing?>(null) }
-    LaunchedEffect(state.revision, query) {
-        found = model.read { core, space -> core.findThings(space, query, today()) }
+    var editing by remember { mutableStateOf<ItemInfo?>(null) }
+    LaunchedEffect(scope.state.revision, query) {
+        found = scope.model.read { core, space -> core.findThings(space, query, today()) }
     }
-    Title(stringResource(R.string.nav_inventory_search))
-    OutlinedTextField(
-        value = query,
-        onValueChange = { query = it },
-        label = { Text(stringResource(R.string.stock_search_hint)) },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
     val result = found
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val boxes = stringResource(R.string.stock_boxes)
+    val things = stringResource(R.string.stock_things)
+    Page(stringResource(R.string.nav_inventory_search)) {
+        item(key = "field") {
+            Field(
+                query,
+                { query = it },
+                stringResource(R.string.stock_search_hint),
+                first = true,
+                leading = Icons.Filled.Search,
+                trailing = if (query.isEmpty()) {
+                    null
+                } else {
+                    { IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.shell_clear)) } }
+                },
+            )
+        }
         when {
-            query.isBlank() -> item { Quiet(stringResource(R.string.stock_search_start)) }
+            query.isBlank() -> item(key = "start") {
+                Empty(Icons.Outlined.Search, stringResource(R.string.stock_search_title), stringResource(R.string.stock_search_start))
+            }
             result == null -> Unit
-            result.places.isEmpty() && result.items.isEmpty() -> item { Quiet(stringResource(R.string.stock_search_empty)) }
+            result.places.isEmpty() && result.items.isEmpty() -> item(key = "none") {
+                Empty(Icons.Outlined.Search, stringResource(R.string.stock_search_empty), stringResource(R.string.stock_search_empty_text, query.trim()))
+            }
             else -> {
-                if (result.places.isNotEmpty()) {
-                    item { Text(stringResource(R.string.stock_boxes), style = MaterialTheme.typography.titleSmall) }
-                    items(result.places, key = { it.place.id }) { place ->
-                        PlaceCard(place, showPath = true) { nav.openPlace(place.place.id) }
-                    }
-                }
-                if (result.items.isNotEmpty()) {
-                    item { Text(stringResource(R.string.stock_things), style = MaterialTheme.typography.titleSmall) }
-                    items(result.items, key = { it.id }) { item ->
-                        ItemCard(model, item, canEdit, showPath = true) { editing = Editing.Existing(item) }
-                    }
-                }
+                if (result.items.isNotEmpty()) section(things)
+                items(scope, result.items, showPath = true) { editing = it }
+                if (result.places.isNotEmpty()) section(boxes)
+                places(scope, result.places, showPath = true)
             }
         }
-        item { ForTheOrb() }
     }
-    editing?.let { ItemDialog(model, it, canEdit, nav, onDismiss = { editing = null }) }
+    editing?.let { ItemSheet(scope, Editing.Existing(it), above = null, onDismiss = { editing = null }) }
 }
 
 /** The camera reads a product's barcode or a place's label. */
 @Composable
-fun Scan(model: AppModel, canEdit: Boolean, nav: StockNav) {
-    val scope = rememberCoroutineScope()
+fun Scan(scope: Scope) {
+    val coroutines = rememberCoroutineScope()
     var editing by remember { mutableStateOf<Editing?>(null) }
     var gone by remember { mutableStateOf(false) }
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { result ->
-        val code = result.contents ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            when (val scanned = model.read { core, space -> core.scanned(space, code, today()) }) {
-                is Scanned.Place -> nav.openPlace(scanned.place)
-                is Scanned.Item -> model.read { core, space -> core.item(space, scanned.item, today()) }
+    val scan = rememberScanner(stringResource(R.string.stock_scan_prompt)) { code ->
+        gone = false
+        coroutines.launch {
+            when (val scanned = scope.model.read { core, space -> core.scanned(space, code, today()) }) {
+                is Scanned.Place -> scope.nav.open("inventory_places", scanned.place)
+                is Scanned.Item -> scope.model.read { core, space -> core.item(space, scanned.item, today()) }
                     ?.let { editing = Editing.Existing(it) }
-                is Scanned.Unknown -> if (canEdit) editing = Editing.New(null, scanned.barcode)
+                is Scanned.Unknown -> if (scope.canEdit) editing = Editing.New(null, scanned.barcode)
                 Scanned.Gone -> gone = true
                 null -> Unit
             }
         }
     }
-    val prompt = stringResource(R.string.stock_scan_prompt)
-    val scan = {
-        gone = false
-        scanner.launch(ScanOptions().setPrompt(prompt).setBeepEnabled(false).setOrientationLocked(false))
+    Page(stringResource(R.string.nav_inventory_scan)) {
+        item {
+            Empty(
+                Icons.Outlined.QrCodeScanner,
+                stringResource(if (gone) R.string.stock_scan_gone_title else R.string.stock_scan_title),
+                stringResource(if (gone) R.string.stock_scan_gone else R.string.stock_scan_start),
+                action = stringResource(R.string.stock_scan),
+                onAction = scan,
+            )
+        }
     }
-    Title(stringResource(R.string.nav_inventory_scan))
-    Quiet(stringResource(R.string.stock_scan_start))
-    Button(onClick = scan, modifier = Modifier.fillMaxWidth()) {
-        Icon(Icons.Filled.QrCodeScanner, contentDescription = null)
-        Text(stringResource(R.string.stock_scan), modifier = Modifier.padding(start = 8.dp))
-    }
-    if (gone) Text(stringResource(R.string.stock_scan_gone), color = MaterialTheme.colorScheme.error)
-    editing?.let { ItemDialog(model, it, canEdit, nav, onDismiss = { editing = null }) }
+    editing?.let { ItemSheet(scope, it, above = null, onDismiss = { editing = null }) }
 }
 
 /** Supplies past or near their best-before day, the oldest first. */
 @Composable
-fun Expiring(model: AppModel, state: UiState, canEdit: Boolean, nav: StockNav) {
-    var items by remember { mutableStateOf<List<ItemInfo>?>(null) }
-    var editing by remember { mutableStateOf<Editing?>(null) }
-    LaunchedEffect(state.revision) { items = model.read { core, space -> core.expiringItems(space, today(), 30u) } }
-    Title(stringResource(R.string.nav_inventory_expiring))
-    ItemList(model, items, stringResource(R.string.stock_expiring_empty), canEdit) { editing = Editing.Existing(it) }
-    editing?.let { ItemDialog(model, it, canEdit, nav, onDismiss = { editing = null }) }
-}
+fun Expiring(scope: Scope) = ItemPage(
+    scope,
+    stringResource(R.string.nav_inventory_expiring),
+    Icons.Outlined.HourglassBottom,
+    stringResource(R.string.stock_expiring_empty_title),
+    stringResource(R.string.stock_expiring_empty),
+) { core, space -> core.expiringItems(space, today(), 30u) }
 
 /** Supplies below their minimum. */
 @Composable
-fun LowStock(model: AppModel, state: UiState, canEdit: Boolean, nav: StockNav) {
-    var items by remember { mutableStateOf<List<ItemInfo>?>(null) }
-    var editing by remember { mutableStateOf<Editing?>(null) }
-    LaunchedEffect(state.revision) { items = model.read { core, space -> core.lowStock(space, today()) } }
-    Title(stringResource(R.string.nav_inventory_low_stock))
-    ItemList(model, items, stringResource(R.string.stock_low_empty), canEdit) { editing = Editing.Existing(it) }
-    editing?.let { ItemDialog(model, it, canEdit, nav, onDismiss = { editing = null }) }
-}
+fun LowStock(scope: Scope) = ItemPage(
+    scope,
+    stringResource(R.string.nav_inventory_low_stock),
+    Icons.Outlined.ThumbUp,
+    stringResource(R.string.stock_low_empty_title),
+    stringResource(R.string.stock_low_empty),
+) { core, space -> core.lowStock(space, today()) }
 
 @Composable
-private fun ItemList(model: AppModel, items: List<ItemInfo>?, empty: String, canEdit: Boolean, onOpen: (ItemInfo) -> Unit) {
-    val shown = items ?: return
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (shown.isEmpty()) item { Quiet(empty) }
-        items(shown, key = { it.id }) { item -> ItemCard(model, item, canEdit, showPath = true) { onOpen(item) } }
-        item { ForTheOrb() }
+private fun ItemPage(
+    scope: Scope,
+    title: String,
+    icon: ImageVector,
+    emptyTitle: String,
+    emptyText: String,
+    read: (io.generalpawz.lafamilia.core.Core, String) -> List<ItemInfo>,
+) {
+    var items by remember { mutableStateOf<List<ItemInfo>?>(null) }
+    var editing by remember { mutableStateOf<ItemInfo?>(null) }
+    LaunchedEffect(scope.state.revision) { items = scope.model.read(read) }
+    Page(title) {
+        val shown = items ?: return@Page
+        if (shown.isEmpty()) item(key = "empty") { Empty(icon, emptyTitle, emptyText) }
+        items(scope, shown, showPath = true) { editing = it }
     }
+    editing?.let { ItemSheet(scope, Editing.Existing(it), above = null, onDismiss = { editing = null }) }
 }
 
 /** Looks at a thing, or makes one. Guests only look. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ItemDialog(model: AppModel, editing: Editing, canEdit: Boolean, nav: StockNav, onDismiss: () -> Unit) {
+fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, onDismiss: () -> Unit) {
     val item = (editing as? Editing.Existing)?.item
     val new = editing as? Editing.New
+    val canEdit = scope.canEdit
     var name by rememberSaveable { mutableStateOf(item?.name.orEmpty()) }
     var quantity by rememberSaveable { mutableStateOf(item?.let { number(it.quantity, 3) } ?: "1") }
     var unit by rememberSaveable { mutableStateOf(item?.unit.orEmpty()) }
-    var minimum by rememberSaveable { mutableStateOf(item?.let { number(it.minimum, 3) } ?: "0") }
+    var minimum by rememberSaveable { mutableStateOf(item?.minimum?.takeIf { it > 0 }?.let { number(it, 3) }.orEmpty()) }
     var bestBefore by rememberSaveable { mutableStateOf(item?.bestBefore) }
     var barcode by rememberSaveable { mutableStateOf(item?.barcode ?: new?.barcode.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(item?.note.orEmpty()) }
     var place by rememberSaveable { mutableStateOf(item?.place ?: new?.place) }
-    var placePath by remember { mutableStateOf(item?.path.orEmpty()) }
     var pickingDate by remember { mutableStateOf(false) }
     var pickingPlace by remember { mutableStateOf(false) }
-    // The place a new thing starts in is only known by its id: its path comes from the core.
-    LaunchedEffect(Unit) {
-        if (item == null && place != null) {
-            placePath = model.read { core, space -> core.inventoryPlace(space, place, today()) }
-                ?.here?.let { it.path + it.place }.orEmpty()
+    // What is rarely needed stays out of the way until asked for, or until it says something.
+    var more by rememberSaveable { mutableStateOf(minimum.isNotEmpty() || barcode.isNotEmpty() || note.isNotEmpty()) }
+    val path = rememberPath(scope, place)
+    val scan = rememberScanner(stringResource(R.string.stock_scan_prompt)) { barcode = it.trim() }
+    val least = if (minimum.isBlank()) 0.0 else typed(minimum)
+    val amount = typed(quantity)
+    val deleted = stringResource(R.string.shell_deleted, item?.name.orEmpty())
+
+    Sheet(
+        item?.name ?: stringResource(R.string.stock_new_item),
+        onDismiss,
+        save = stringResource(R.string.shell_save).takeIf { canEdit },
+        canSave = name.isNotBlank() && amount != null && amount >= 0 && least != null && least >= 0,
+        onSave = {
+            onDismiss()
+            val draft = ItemDraft(item?.id.orEmpty(), name, unit, amount ?: 0.0, least ?: 0.0, bestBefore, barcode, note, place)
+            scope.model.change(onDone = {
+                // A thing made elsewhere: show where it went.
+                if (item == null && scope.state.moduleOf(scope.nav.section) != "inventory") scope.nav.open("inventory_places", place)
+            }) { core, space -> core.saveItem(space, draft, today()) }
+        },
+        onDelete = item?.takeIf { canEdit }?.let {
+            {
+                onDismiss()
+                scope.model.change(deleted) { core, space -> core.deleteItem(space, it.id) }
+            }
+        },
+        above = above,
+    ) {
+        Field(name, { name = it }, stringResource(R.string.stock_name), enabled = canEdit, first = item == null && canEdit)
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+            Field(quantity, { quantity = it }, stringResource(R.string.stock_quantity), Modifier.weight(1f), enabled = canEdit, keyboard = KeyboardType.Decimal)
+            Field(unit, { unit = it.take(12) }, stringResource(R.string.stock_unit), Modifier.weight(1f), enabled = canEdit)
         }
-    }
-    val scanner = rememberLauncherForActivityResult(ScanContract()) { result -> result.contents?.let { barcode = it.trim() } }
-    val prompt = stringResource(R.string.stock_scan_prompt)
-    val canSave = canEdit && name.isNotBlank() && typed(quantity)?.let { it >= 0 } == true && typed(minimum)?.let { it >= 0 } == true
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(item?.name ?: stringResource(R.string.stock_new_item)) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.stock_name)) }, singleLine = true, enabled = canEdit)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        quantity, { quantity = it },
-                        label = { Text(stringResource(R.string.stock_quantity)) },
-                        singleLine = true, enabled = canEdit,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        unit, { unit = it },
-                        label = { Text(stringResource(R.string.stock_unit)) },
-                        singleLine = true, enabled = canEdit,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                OutlinedTextField(
-                    minimum, { minimum = it },
-                    label = { Text(stringResource(R.string.stock_minimum)) },
-                    singleLine = true, enabled = canEdit,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                )
-                Text(stringResource(R.string.stock_best_before), style = MaterialTheme.typography.labelLarge)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(onClick = { pickingDate = true }, enabled = canEdit) {
-                        Text(bestBefore?.let { LocalDate.parse(it).format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM)) }
-                            ?: stringResource(R.string.stock_no_date))
-                    }
-                    if (bestBefore != null && canEdit) {
-                        TextButton(onClick = { bestBefore = null }) { Text(stringResource(R.string.stock_clear_date)) }
-                    }
-                }
-                Text(stringResource(R.string.stock_place), style = MaterialTheme.typography.labelLarge)
-                OutlinedButton(onClick = { pickingPlace = true }, enabled = canEdit, modifier = Modifier.fillMaxWidth()) {
-                    Text(pathText(placePath), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedTextField(
-                    barcode, { barcode = it },
-                    label = { Text(stringResource(R.string.stock_barcode)) },
-                    singleLine = true, enabled = canEdit,
-                    trailingIcon = {
-                        if (canEdit) {
-                            IconButton(onClick = {
-                                scanner.launch(ScanOptions().setPrompt(prompt).setBeepEnabled(false).setOrientationLocked(false))
-                            }) { Icon(Icons.Filled.QrCodeScanner, contentDescription = stringResource(R.string.stock_scan)) }
-                        }
-                    },
-                )
-                OutlinedTextField(note, { note = it }, label = { Text(stringResource(R.string.stock_note)) }, minLines = 2, enabled = canEdit)
-                if (item?.level != null) {
-                    TextButton(onClick = {
-                        onDismiss()
-                        nav.showInHome(item.id, item.level)
-                    }) { Text(stringResource(R.string.stock_show_in_home)) }
-                }
-                if (item != null && canEdit) {
-                    TextButton(onClick = {
-                        model.home { core, space -> core.deleteItem(space, item.id) }
-                        onDismiss()
-                    }) { Text(stringResource(R.string.shell_delete), color = MaterialTheme.colorScheme.error) }
-                }
-            }
-        },
-        confirmButton = {
-            if (canEdit) {
-                TextButton(enabled = canSave, onClick = {
-                    val draft = ItemDraft(
-                        id = item?.id.orEmpty(),
-                        name = name,
-                        unit = unit,
-                        quantity = typed(quantity) ?: 0.0,
-                        minimum = typed(minimum) ?: 0.0,
-                        bestBefore = bestBefore,
-                        barcode = barcode,
-                        note = note,
-                        place = place,
-                    )
-                    model.home(onDone = onDismiss) { core, space -> core.saveItem(space, draft, today()) }
-                }) { Text(stringResource(R.string.shell_save)) }
-            }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_cancel)) } },
-    )
-
-    if (pickingDate) {
-        val picker = rememberDatePickerState(
-            initialSelectedDateMillis = (bestBefore?.let(LocalDate::parse) ?: LocalDate.now())
-                .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+        PickLine(Icons.Filled.Place, stringResource(R.string.stock_place), path, { pickingPlace = true }, enabled = canEdit)
+        PickLine(
+            Icons.Filled.Event,
+            stringResource(R.string.stock_best_before),
+            bestBefore?.let { shortDay(it) },
+            { pickingDate = true },
+            enabled = canEdit,
+            onClear = { bestBefore = null },
         )
-        DatePickerDialog(
-            onDismissRequest = { pickingDate = false },
-            confirmButton = {
-                TextButton(onClick = {
-                    picker.selectedDateMillis?.let {
-                        bestBefore = Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()
-                    }
-                    pickingDate = false
-                }) { Text(stringResource(R.string.shell_done)) }
-            },
-            dismissButton = { TextButton(onClick = { pickingDate = false }) { Text(stringResource(R.string.shell_cancel)) } },
-        ) { DatePicker(picker) }
-    }
-    if (pickingPlace) {
-        PlacePicker(model, exclude = null, onDismiss = { pickingPlace = false }) { chosen ->
-            place = chosen?.place?.id
-            placePath = chosen?.let { it.path + it.place }.orEmpty()
-            pickingPlace = false
+        if (more) {
+            Field(minimum, { minimum = it }, stringResource(R.string.stock_minimum), enabled = canEdit, keyboard = KeyboardType.Decimal, suffix = unit.ifEmpty { null })
+            Field(
+                barcode, { barcode = it }, stringResource(R.string.stock_barcode),
+                enabled = canEdit,
+                keyboard = KeyboardType.Ascii,
+                trailing = if (canEdit) {
+                    { IconButton(onClick = scan) { Icon(Icons.Filled.QrCodeScanner, contentDescription = stringResource(R.string.stock_scan)) } }
+                } else {
+                    null
+                },
+            )
+            Field(note, { note = it }, stringResource(R.string.stock_note), enabled = canEdit, lines = 2)
+        } else {
+            QuietButton(stringResource(R.string.stock_more), { more = true })
+        }
+        if (item?.level != null) {
+            SideButton(
+                stringResource(R.string.stock_show_in_home),
+                {
+                    onDismiss()
+                    scope.nav.open("home_view_3d", item.id)
+                },
+                icon = Icons.Filled.ViewInAr,
+                wide = true,
+            )
         }
     }
+    if (pickingDate) DayPicker(bestBefore, onDismiss = { pickingDate = false }) { bestBefore = it }
+    if (pickingPlace) PlaceSheet(scope, exclude = null, chosen = place, onDismiss = { pickingPlace = false }) { place = it }
+}
+
+/** A place's name with the way to it, by its id. */
+@Composable
+private fun rememberPath(scope: Scope, place: String?): String {
+    var steps by remember { mutableStateOf<List<PlaceStep>>(emptyList()) }
+    LaunchedEffect(place) {
+        steps = if (place == null) {
+            emptyList()
+        } else {
+            scope.model.read { core, space -> core.inventoryPlace(space, place, today()) }?.here?.let { it.path + it.place }.orEmpty()
+        }
+    }
+    return pathText(steps)
+}
+
+/** Chooses a day in a calendar; days are `YYYY-MM-DD`. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DayPicker(day: String?, onDismiss: () -> Unit, onPick: (String) -> Unit) {
+    val picker = rememberDatePickerState(
+        initialSelectedDateMillis = (day?.let(LocalDate::parse) ?: LocalDate.now()).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+    )
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            QuietButton(stringResource(R.string.shell_done), {
+                picker.selectedDateMillis?.let { onPick(Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).toLocalDate().toString()) }
+                onDismiss()
+            })
+        },
+        dismissButton = { QuietButton(stringResource(R.string.shell_cancel), onDismiss, mood = Mood.Quiet) },
+    ) { DatePicker(picker) }
 }
 
 /** Chooses a place from all of the home's; `null` is no place. [exclude] and what is inside it are left out. */
 @Composable
-private fun PlacePicker(model: AppModel, exclude: String?, onDismiss: () -> Unit, onPick: (PlaceInfo?) -> Unit) {
-    var places by remember { mutableStateOf<List<PlaceInfo>?>(null) }
-    LaunchedEffect(Unit) { places = model.read { core, space -> core.inventoryPlaces(space) } }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.stock_choose_place)) },
-        text = {
-            LazyColumn {
-                item {
-                    Text(
-                        stringResource(R.string.stock_nowhere),
-                        modifier = Modifier.fillMaxWidth().clickable { onPick(null) }.padding(vertical = 12.dp),
-                    )
-                }
-                val shown = places.orEmpty().filter { info ->
-                    exclude == null || (info.place.id != exclude && info.path.none { it.id == exclude })
-                }
-                items(shown, key = { it.place.id }) { info ->
-                    Row(
-                        Modifier.fillMaxWidth().clickable { onPick(info) }.padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(placeIcon(info.place.kind), contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Column(Modifier.padding(start = 12.dp)) {
-                            Text(placeName(info.place))
-                            if (info.path.isNotEmpty()) {
-                                Text(pathText(info.path), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_cancel)) } },
-    )
+private fun PlaceSheet(scope: Scope, exclude: String?, chosen: String?, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+    var places by remember { mutableStateOf<List<PlaceInfo>>(emptyList()) }
+    LaunchedEffect(Unit) { places = scope.model.read { core, space -> core.inventoryPlaces(space) }.orEmpty() }
+    // As a tree: each place under the one it is in.
+    val shown = places.filter { info -> exclude == null || (info.place.id != exclude && info.path.none { it.id == exclude }) }
+    val children = shown.groupBy { it.path.lastOrNull()?.id }
+    fun walk(parent: String?): List<PlaceInfo> = children[parent].orEmpty().flatMap { listOf(it) + walk(it.place.id) }
+    Sheet(stringResource(R.string.stock_choose_place), onDismiss) {
+        PlaceChoice(null, stringResource(R.string.stock_nowhere), 0, chosen == null) { onPick(null); onDismiss() }
+        for (info in walk(null)) {
+            PlaceChoice(info.place, placeName(info.place), info.path.size, chosen == info.place.id) { onPick(info.place.id); onDismiss() }
+        }
+    }
+}
+
+@Composable
+private fun PlaceChoice(step: PlaceStep?, name: String, depth: Int, chosen: Boolean, onClick: () -> Unit) {
+    val tones = Look.tones
+    Row(
+        Modifier
+            .padding(start = 22.dp * depth.coerceAtMost(5))
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Radius.field))
+            .background(if (chosen) tones.soft else if (depth == 0) tones.raised else tones.wash)
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .heightIn(min = 48.dp)
+            .padding(horizontal = Space.m),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Space.m),
+    ) {
+        Icon(
+            step?.let(::placeIcon) ?: Icons.Filled.Place,
+            contentDescription = null,
+            tint = if (chosen) tones.onSoft else tones.inkSoft,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(name, style = if (depth == 0) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyLarge, color = if (chosen) tones.onSoft else tones.ink)
+    }
 }
 
 /** Names a box and says where it is; [box] `null` makes a new one in [parent]. */
 @Composable
-private fun BoxDialog(
-    model: AppModel,
-    box: PlaceInfo?,
-    parent: String?,
-    onDismiss: () -> Unit,
-    onMade: (String) -> Unit,
-    onDeleted: () -> Unit = {},
-) {
+fun BoxSheet(scope: Scope, box: PlaceInfo?, parent: String?, above: (@Composable () -> Unit)?, onDismiss: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(box?.place?.name.orEmpty()) }
     var place by rememberSaveable { mutableStateOf(parent) }
-    var placePath by remember { mutableStateOf(box?.path.orEmpty()) }
     var picking by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (box == null && parent != null) {
-            placePath = model.read { core, space -> core.inventoryPlace(space, parent, today()) }
-                ?.here?.let { it.path + it.place }.orEmpty()
-        }
-    }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.stock_box)) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(name, { name = it }, label = { Text(stringResource(R.string.stock_box_name)) }, singleLine = true)
-                Text(stringResource(R.string.stock_place), style = MaterialTheme.typography.labelLarge)
-                OutlinedButton(onClick = { picking = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text(pathText(placePath), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-                if (box != null) {
-                    Quiet(stringResource(R.string.stock_delete_box_text))
-                    TextButton(onClick = {
-                        model.home(onDone = onDeleted) { core, space -> core.deleteBox(space, box.place.id) }
-                    }) { Text(stringResource(R.string.shell_delete), color = MaterialTheme.colorScheme.error) }
-                }
+    val path = rememberPath(scope, place)
+    val deleted = stringResource(R.string.shell_deleted, box?.place?.name.orEmpty())
+    Sheet(
+        box?.place?.name ?: stringResource(R.string.stock_new_box),
+        onDismiss,
+        save = stringResource(R.string.shell_save),
+        canSave = name.isNotBlank(),
+        onSave = {
+            onDismiss()
+            var made: String? = null
+            scope.model.change(onDone = { if (box == null) scope.nav.open("inventory_places", made) }) { core, space ->
+                made = core.saveBox(space, box?.place?.id, name, place)
             }
         },
-        confirmButton = {
-            TextButton(enabled = name.isNotBlank(), onClick = {
-                var made: String? = null
-                model.home(onDone = {
-                    onDismiss()
-                    if (box == null) made?.let(onMade)
-                }) { core, space -> made = core.saveBox(space, box?.place?.id, name, place) }
-            }) { Text(stringResource(R.string.shell_save)) }
+        onDelete = box?.let {
+            {
+                onDismiss()
+                scope.model.change(deleted, onDone = { scope.nav.back() }) { core, space -> core.deleteBox(space, it.place.id) }
+            }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_cancel)) } },
-    )
-    if (picking) {
-        PlacePicker(model, exclude = box?.place?.id, onDismiss = { picking = false }) { chosen ->
-            place = chosen?.place?.id
-            placePath = chosen?.let { it.path + it.place }.orEmpty()
-            picking = false
+        above = above,
+    ) {
+        Field(name, { name = it }, stringResource(R.string.stock_box_name), first = box == null)
+        PickLine(Icons.Filled.Place, stringResource(R.string.stock_place), path, { picking = true })
+        if (box != null) {
+            Text(stringResource(R.string.stock_delete_box_text), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
         }
     }
+    if (picking) PlaceSheet(scope, exclude = box?.place?.id, chosen = place, onDismiss = { picking = false }) { place = it }
 }
 
-/** The QR code to stick on a box or a cupboard: scanning it opens the place. */
+/** The code to stick on a box or a cupboard: scanning it opens the place. */
 @Composable
-private fun LabelDialog(place: PlaceStep, onDismiss: () -> Unit) {
-    val code = remember(place.id) { BarcodeEncoder().encodeBitmap(placeLabel(place.id), BarcodeFormat.QR_CODE, 640, 640) }
+private fun LabelSheet(place: PlaceStep, onDismiss: () -> Unit) {
     val name = placeName(place)
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(name) },
-        text = {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Image(code.asImageBitmap(), contentDescription = null, modifier = Modifier.size(220.dp))
-                Text(stringResource(R.string.stock_label_text, name))
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.shell_done)) } },
-    )
+    Sheet(name, onDismiss) {
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CodePicture(placeLabel(place.id)) }
+        Text(stringResource(R.string.stock_label_text, name), style = MaterialTheme.typography.bodyLarge, color = Look.tones.inkSoft)
+    }
 }

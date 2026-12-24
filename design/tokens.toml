@@ -15,6 +15,9 @@
 [neutral]
 hue = 265
 chroma = 0.45
+# Without a module the ink itself marks what can be tapped.
+accent_light = [0.310, 0.070]
+accent_dark = [0.880, 0.050]
 
 [tones.light]
 wash = [0.977, 0.008]        # the ground of a screen

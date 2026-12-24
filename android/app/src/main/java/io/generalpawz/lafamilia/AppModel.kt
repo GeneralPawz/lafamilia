@@ -36,7 +36,10 @@ enum class Busy { Connecting, SigningIn, Working }
 enum class Notice { NoBrowser }
 
 /** A note on the household's board. */
-data class Note(val id: String, val text: String, val author: String, val created: Long)
+data class Note(val id: String, val text: String, val author: String, val authorId: String, val created: Long)
+
+/** Something that just happened and can be taken back. */
+data class Undo(val message: String, val mark: ULong)
 
 data class UiState(
     /** Where the app stands; `null` until the phone's own database is read. */
@@ -63,6 +66,7 @@ data class UiState(
     val runningLow: Int = 0,
     /** Counts up whenever the phone's records were read again: screens that ask the core themselves ask again. */
     val revision: Long = 0,
+    val undo: Undo? = null,
 )
 
 /** The phone's date as the core counts days: `YYYY-MM-DD`. */
@@ -80,6 +84,11 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     /** Addresses to open in the browser, each exactly once. */
     val browser: Flow<String> = _browser.receiveAsFlow()
+
+    private val _routes = Channel<String>(Channel.CONFLATED)
+
+    /** Screens that something outside the app asked for, such as a notification. */
+    val routes: Flow<String> = _routes.receiveAsFlow()
 
     private val syncing = Mutex()
 
@@ -130,35 +139,57 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun clearError() = _state.update { it.copy(error = null) }
 
-    /** Pins a note. It shows at once and reaches the others with the next exchange. */
-    fun pin(text: String) = edit { core, space, me ->
-        val id = core.newRecordId()
-        core.setField(space, id, "kind", JSONObject.quote("note"))
-        core.setField(space, id, "text", JSONObject.quote(text.trim()))
-        core.setField(space, id, "author", JSONObject.quote(me))
-        core.setField(space, id, "created", System.currentTimeMillis().toString())
+    /** Opens a screen by its route as soon as the household is on screen. */
+    fun show(route: String) {
+        _routes.trySend(route)
     }
 
-    fun unpin(id: String) = edit { core, space, _ -> core.deleteRecord(space, id) }
+    /** Pins a note. It shows at once and reaches the others with the next exchange. */
+    fun pin(text: String, onDone: () -> Unit = {}) {
+        val me = (_state.value.status as? Status.SignedIn)?.account ?: return
+        change(onDone = onDone) { core, space ->
+            val id = core.newRecordId()
+            core.setField(space, id, "kind", JSONObject.quote("note"))
+            core.setField(space, id, "text", JSONObject.quote(text.trim()))
+            core.setField(space, id, "author", JSONObject.quote(me.name))
+            core.setField(space, id, "author_id", JSONObject.quote(me.personId))
+            core.setField(space, id, "created", System.currentTimeMillis().toString())
+        }
+    }
 
     /**
-     * Changes something about the home. It shows at once and reaches the
-     * others with the next exchange; [onDone] runs when the screen's state
-     * has the change (or the reason it failed).
+     * Changes the household's records. It shows at once and reaches the
+     * others with the next exchange. With a [message] the person can take
+     * it back for a while. [onDone] runs when the screen's state has the
+     * change; it does not run when the change was refused.
      */
-    fun home(onDone: () -> Unit = {}, block: (Core, String) -> Unit) {
-        val space = _state.value.household?.sharedSpace ?: return onDone()
+    fun change(message: String? = null, onDone: () -> Unit = {}, block: suspend (Core, String) -> Unit) {
+        val space = _state.value.household?.sharedSpace ?: return
         viewModelScope.launch {
-            try {
+            val mark = onCore { it.undoMark() }
+            val worked = try {
                 onCore { block(it, space) }
+                true
             } catch (e: CoreException) {
                 _state.update { it.copy(error = e) }
+                false
             }
             show()
-            onDone()
+            if (worked) {
+                if (message != null) _state.update { it.copy(undo = Undo(message, mark)) }
+                onDone()
+            }
             sync()
         }
     }
+
+    /** Takes back what [undo] offers. */
+    fun undo(undo: Undo) {
+        _state.update { it.copy(undo = null) }
+        change { core, _ -> core.undoTo(undo.mark) }
+    }
+
+    fun forgetUndo(undo: Undo) = _state.update { if (it.undo == undo) it.copy(undo = null) else it }
 
     /** The home as a 3D model (a glTF file): all of it, or one storey; [highlight] is a place or thing to mark. */
     suspend fun homeModel(level: Int?, highlight: String?): ByteArray? {
@@ -190,21 +221,6 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             } catch (_: CoreException) {
             }
             show()
-        }
-    }
-
-    private fun edit(block: (Core, String, String) -> Unit) {
-        val state = _state.value
-        val space = state.household?.sharedSpace ?: return
-        val me = (state.status as? Status.SignedIn)?.account?.name ?: return
-        viewModelScope.launch {
-            try {
-                onCore { block(it, space, me) }
-            } catch (e: CoreException) {
-                _state.update { it.copy(error = e) }
-            }
-            show()
-            sync()
         }
     }
 
@@ -278,7 +294,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         core.records(space).mapNotNull { record ->
             val fields = JSONObject(record.fieldsJson)
             if (fields.optString("kind") != "note" || !fields.has("text")) return@mapNotNull null
-            Note(record.id, fields.optString("text"), fields.optString("author"), fields.optLong("created"))
+            Note(
+                record.id,
+                fields.optString("text"),
+                fields.optString("author"),
+                fields.optString("author_id"),
+                fields.optLong("created"),
+            )
         }.sortedByDescending { it.created }
 
     private fun run(busy: Busy, always: Boolean = false, block: suspend (Core) -> Unit) {

@@ -53,18 +53,28 @@ fn i18n() -> Result<(), String> {
                 .and_then(toml::Value::as_table)
                 .ok_or_else(|| format!("{}: no [{section}] section", source.display()))?;
             for (key, value) in entries {
-                let value = value
-                    .as_str()
-                    .ok_or_else(|| format!("{section}.{key} is not a text"))?;
-                strings.insert(format!("{section}_{key}"), android_string(value));
+                strings.insert(
+                    format!("{section}_{key}"),
+                    android_resource(value).ok_or_else(|| {
+                        format!("{section}.{key} is neither a text nor the forms one and other")
+                    })?,
+                );
             }
         }
         let mut xml = String::from(
             "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Written by `cargo xtask i18n` from i18n/*.toml. Do not edit. -->\n<resources>\n",
         );
         for (name, value) in &strings {
-            writeln!(xml, "    <string name=\"{name}\">{value}</string>")
-                .map_err(|e| e.to_string())?;
+            match value {
+                Resource::Text(text) => {
+                    writeln!(xml, "    <string name=\"{name}\">{text}</string>")
+                }
+                Resource::Forms { one, other } => writeln!(
+                    xml,
+                    "    <plurals name=\"{name}\"><item quantity=\"one\">{one}</item><item quantity=\"other\">{other}</item></plurals>"
+                ),
+            }
+            .map_err(|e| e.to_string())?;
         }
         xml.push_str("</resources>\n");
         let target = root.join("android/app/src/main/res").join(folder);
@@ -78,6 +88,27 @@ fn i18n() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+enum Resource {
+    Text(String),
+    /// A text that counts something, in singular and plural. Android picks
+    /// the form; the number itself stays an argument like any other.
+    Forms {
+        one: String,
+        other: String,
+    },
+}
+
+fn android_resource(value: &toml::Value) -> Option<Resource> {
+    if let Some(text) = value.as_str() {
+        return Some(Resource::Text(android_string(text)));
+    }
+    let form = |name: &str| Some(android_string(value.get(name)?.as_str()?));
+    Some(Resource::Forms {
+        one: form("one")?,
+        other: form("other")?,
+    })
 }
 
 /// A text as Android wants it in `strings.xml`: placeholders in braces

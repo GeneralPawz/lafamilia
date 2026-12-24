@@ -1,5 +1,7 @@
 //! Turns `i18n/*.toml` into a struct with one field per text, so that a text
-//! missing in one language, or a misspelt key, fails the build.
+//! missing in one language, or a misspelt key, fails the build. A text that
+//! counts something is a table with the forms `one` and `other`; each form is
+//! a field of its own (`key_one`, `key_other`).
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -26,11 +28,26 @@ fn main() {
                 .unwrap_or_else(|| panic!("{code}.toml: [{section}] must be a table of texts"))
                 .clone();
             for (key, value) in entries {
+                let name = format!("{section}_{key}");
+                if let Some(forms) = value.as_table() {
+                    let form = |which: &str| {
+                        forms
+                            .get(which)
+                            .and_then(toml::Value::as_str)
+                            .filter(|_| forms.len() == 2)
+                            .unwrap_or_else(|| {
+                                panic!("{code}.toml: {section}.{key} needs the forms one and other")
+                            })
+                            .to_owned()
+                    };
+                    flat.insert(format!("{name}_one"), form("one"));
+                    flat.insert(format!("{name}_other"), form("other"));
+                    continue;
+                }
                 let value = value
                     .as_str()
                     .unwrap_or_else(|| panic!("{code}.toml: {section}.{key} must be a text"))
                     .to_owned();
-                let name = format!("{section}_{key}");
                 let plain = name
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_');

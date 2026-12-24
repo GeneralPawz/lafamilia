@@ -13,7 +13,7 @@ android {
         minSdk = 28
         consumerProguardFiles("consumer-rules.pro")
     }
-    sourceSets["main"].kotlin.srcDir("src/generated/kotlin")
+    sourceSets["main"].kotlin.directories += "src/generated/kotlin"
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
