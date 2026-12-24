@@ -118,6 +118,24 @@ class ScreensTest {
     @Test fun birthdays() = shot("calendar-birthdays", route = "calendar_birthdays") { see("Charles") }
     @Test fun birthday() = shot("calendar-birthday-sheet", route = "calendar_birthdays") { tap("Tante Mary"); see("Jahr") }
 
+    @Test fun shopping() = shot("lists-shopping", route = "lists_shopping") { see("Bananen") }
+    @Test fun shoppingNight() = shot("lists-shopping-night", route = "lists_shopping", night = true) { see("Bananen") }
+    @Test fun custom() = shot("lists-custom", route = "lists_custom") { see("Filme") }
+    @Test fun packing() = shot("lists-packing", route = "lists_custom/seed-list-packing") { see("Skihelme") }
+    @Test fun wishlists() = shot("lists-wishlists", route = "lists_wishlists") { see("Katherines") }
+    @Test fun wishlist() = shot("lists-wishlist", route = "lists_wishlists/seed-list-wish-k") { see("Teleskop") }
+    @Test fun gifts() = shot("lists-gifts", route = "lists_gifts") { see("Teleskop") }
+    @Test fun wish() = shot("lists-wish", route = "lists_wishlists/seed-list-wish-a") { tap("Konzertkarten"); see("Wie sehr") }
+    @Test fun recipes() = shot("kitchen-recipes", route = "kitchen_recipes") { see("Pfannkuchen") }
+    @Test fun recipe() = shot("kitchen-recipe", route = "kitchen_recipes/seed-recipe-pasta") { see("Zutaten") }
+    @Test fun recipeNight() = shot("kitchen-recipe-night", route = "kitchen_recipes/seed-recipe-cake", night = true) { see("Zutaten") }
+    @Test fun cookable() = shot("kitchen-cookable", route = "kitchen_cook") { see("Pfannkuchen") }
+    @Test fun cooking() = shot("kitchen-cooking", route = "kitchen_cook/seed-recipe-pasta//4") { tap("Weiter"); see("Schritt 1"); tap("Weiter"); see("Schritt 2") }
+    @Test fun mealPlan() = shot("kitchen-meal-plan", route = "kitchen_meal_plan") { see("Reste") }
+    @Test fun mealNew() = shot("kitchen-meal-new", route = "kitchen_meal_plan") { see("Reste"); described("Neu").performClick(); see("Wer kocht") }
+    @Test fun recipeNew() = shot("kitchen-recipe-new", route = "kitchen_recipes") { see("Pfannkuchen"); described("Neu").performClick(); see("Name des Gerichts") }
+    @Test fun import() = shot("kitchen-import", route = "kitchen_import") { see("Adresse") }
+
     @Test fun board() = shot("family-board", route = "family_board") { see("Schornsteinfeger") }
     @Test fun members() = shot("family-members", route = "family_members") { see("Grace") }
 

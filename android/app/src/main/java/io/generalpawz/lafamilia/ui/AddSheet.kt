@@ -10,7 +10,10 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cake
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.DinnerDining
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Category
@@ -32,6 +35,13 @@ import io.generalpawz.lafamilia.ui.home.MeterSheet
 import io.generalpawz.lafamilia.ui.kit.Choice
 import io.generalpawz.lafamilia.ui.kit.LaFamiliaTheme
 import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.core.ListKind
+import io.generalpawz.lafamilia.today
+import io.generalpawz.lafamilia.ui.kitchen.MealSheet
+import io.generalpawz.lafamilia.ui.kitchen.RecipeSheet
+import io.generalpawz.lafamilia.ui.lists.ListSheet
+import io.generalpawz.lafamilia.ui.lists.ShoppingSheet
+import io.generalpawz.lafamilia.ui.lists.WishSheet
 import io.generalpawz.lafamilia.ui.stock.BoxSheet
 import io.generalpawz.lafamilia.ui.stock.Editing
 import io.generalpawz.lafamilia.ui.stock.ItemSheet
@@ -45,6 +55,10 @@ private val Kinds = listOf(
     Kind("task", "tasks", R.string.tasks_kind, Icons.Filled.TaskAlt),
     Kind("event", "calendar", R.string.calendar_kind, Icons.Filled.Event),
     Kind("note", "family", R.string.shell_note, Icons.AutoMirrored.Filled.StickyNote2),
+    Kind("shopping", "lists", R.string.lists_kind_shopping_entry, Icons.Filled.ShoppingCart),
+    Kind("meal", "kitchen", R.string.kitchen_meal_kind, Icons.Filled.DinnerDining),
+    Kind("recipe", "kitchen", R.string.kitchen_recipe_kind, Icons.AutoMirrored.Filled.MenuBook),
+    Kind("list", "lists", R.string.lists_kind_list, Icons.Filled.Checklist),
     Kind("routine", "tasks", R.string.tasks_routine_kind, Icons.Filled.WbSunny),
     Kind("birthday", "calendar", R.string.calendar_birthday, Icons.Filled.Cake),
     Kind("item", "inventory", R.string.stock_item, Icons.Filled.Category),
@@ -60,12 +74,17 @@ fun kindFor(scope: Scope, section: String): String = when (section) {
     "today" -> "task"
     "tasks_routines" -> "routine"
     "calendar_birthdays" -> "birthday"
+    "lists_custom" -> "list"
+    "lists_wishlists", "lists_gifts" -> if (scope.nav.argument != null) "wish" else "wishlist"
+    "kitchen_meal_plan" -> "meal"
     "home_maintenance" -> "job"
     "home_meters" -> "meter"
     "home_manual" -> "manual"
     else -> when (scope.state.moduleOf(section)) {
         "tasks" -> "task"
         "calendar" -> "event"
+        "lists" -> "shopping"
+        "kitchen" -> "recipe"
         "home" -> "room"
         "inventory" -> "item"
         else -> "note"
@@ -80,7 +99,7 @@ fun kindFor(scope: Scope, section: String): String = when (section) {
 fun AddSheet(scope: Scope, kind: String) {
     val nav = scope.nav
     val close = { nav.adding = null }
-    val module = Kinds.first { it.id == kind }.module
+    val module = Kinds.firstOrNull { it.id == kind }?.module ?: "lists"
     val here = scope.state.moduleOf(nav.section)
     val chooser: @Composable () -> Unit = {
         Row(
@@ -97,6 +116,12 @@ fun AddSheet(scope: Scope, kind: String) {
     LaFamiliaTheme(module) {
         when (kind) {
             "task" -> TaskEditor(scope, null, chooser, close)
+            "shopping" -> ShoppingSheet(scope, chooser, close)
+            "list" -> ListSheet(scope, null, ListKind.CUSTOM, chooser, close)
+            "wishlist" -> ListSheet(scope, null, ListKind.WISHES, null, close)
+            "wish" -> scope.nav.argument?.let { WishSheet(scope, it, null, null, close) }
+            "meal" -> MealSheet(scope, null, scope.nav.day ?: today(), null, "", null, chooser, close)
+            "recipe" -> RecipeSheet(scope, null, chooser, close)
             "routine" -> RoutineSheet(scope, null, chooser, close)
             "event" -> EventEditor(scope, null, 2, null, chooser, close)
             "birthday" -> BirthdaySheet(scope, null, chooser, close)

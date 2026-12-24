@@ -122,7 +122,7 @@ fun Sheet(
     }
 }
 
-/** Where a person writes something. [first]: the keyboard opens on it. */
+/** Where a person writes something. [first]: the keyboard opens on it. [keepOpen]: it stays for the next line after Enter. */
 @Composable
 fun Field(
     value: String,
@@ -133,6 +133,7 @@ fun Field(
     lines: Int = 1,
     keyboard: KeyboardType = KeyboardType.Text,
     first: Boolean = false,
+    keepOpen: Boolean = false,
     error: String? = null,
     suffix: String? = null,
     leading: ImageVector? = null,
@@ -158,9 +159,9 @@ fun Field(
         keyboardOptions = KeyboardOptions(
             capitalization = if (keyboard == KeyboardType.Text) KeyboardCapitalization.Sentences else KeyboardCapitalization.None,
             keyboardType = keyboard,
-            imeAction = if (onEnter != null) ImeAction.Done else ImeAction.Default,
+            imeAction = if (keepOpen) ImeAction.Next else if (onEnter != null) ImeAction.Done else ImeAction.Default,
         ),
-        keyboardActions = KeyboardActions(onDone = { onEnter?.invoke() }),
+        keyboardActions = KeyboardActions(onDone = { onEnter?.invoke(); defaultKeyboardAction(ImeAction.Done) }, onNext = { if (keepOpen) onEnter?.invoke() else defaultKeyboardAction(ImeAction.Next) }),
         colors = TextFieldDefaults.colors(
             focusedContainerColor = Look.tones.raised,
             unfocusedContainerColor = Look.tones.raised,

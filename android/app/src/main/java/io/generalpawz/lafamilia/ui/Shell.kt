@@ -89,6 +89,15 @@ import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.Radius
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.UndoBar
+import io.generalpawz.lafamilia.ui.kitchen.Cookable
+import io.generalpawz.lafamilia.ui.kitchen.CookMode
+import io.generalpawz.lafamilia.ui.kitchen.Import
+import io.generalpawz.lafamilia.ui.kitchen.MealPlan
+import io.generalpawz.lafamilia.ui.kitchen.Recipes
+import io.generalpawz.lafamilia.ui.lists.CustomLists
+import io.generalpawz.lafamilia.ui.lists.Gifts
+import io.generalpawz.lafamilia.ui.lists.Shopping
+import io.generalpawz.lafamilia.ui.lists.Wishlists
 import io.generalpawz.lafamilia.ui.stock.Expiring
 import io.generalpawz.lafamilia.ui.stock.LowStock
 import io.generalpawz.lafamilia.ui.stock.Places
@@ -186,6 +195,14 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
         section == "calendar_month" -> Month(scope)
         section == "calendar_birthdays" -> Birthdays(scope)
         section == "calendar_feeds" -> Feeds(scope)
+        section == "lists_shopping" -> Shopping(scope, at = argument)
+        section == "lists_wishlists" -> Wishlists(scope, at = argument)
+        section == "lists_custom" -> CustomLists(scope, at = argument)
+        section == "lists_gifts" -> Gifts(scope)
+        section == "kitchen_recipes" -> Recipes(scope, at = argument)
+        section == "kitchen_meal_plan" -> MealPlan(scope)
+        section == "kitchen_cook" -> if (argument == null) Cookable(scope) else CookMode(scope, argument)
+        section == "kitchen_import" -> Import(scope, at = argument)
         section == "family_board" -> Board(scope)
         section == "family_members" -> Members(scope)
         section == "home_plan" && plan != null -> PlanEditor(scope, plan)

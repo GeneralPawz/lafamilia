@@ -30,6 +30,12 @@ class MainActivity : ComponentActivity() {
      */
     private fun handle(intent: Intent?) {
         intent?.getStringExtra(ROUTE)?.let(model::show)
+        // A page shared from the browser is taken for a recipe.
+        if (intent?.action == Intent.ACTION_SEND) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+            Regex("https?://\\S+").find(text)?.let { model.show("kitchen_import/${it.value}") }
+            return
+        }
         val data = intent?.data ?: return
         if (intent.action == Intent.ACTION_VIEW && data.scheme == BuildConfig.APPLICATION_ID) {
             model.finishSignIn(data.toString())

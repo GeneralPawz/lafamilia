@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.AgendaKind
 import io.generalpawz.lafamilia.core.MaintenanceState
+import io.generalpawz.lafamilia.core.MealInfo
 import io.generalpawz.lafamilia.core.TaskState
 import io.generalpawz.lafamilia.platform.Reminders
 import io.generalpawz.lafamilia.today
@@ -49,6 +50,8 @@ import io.generalpawz.lafamilia.ui.calendar.EntryCard
 import io.generalpawz.lafamilia.ui.calendar.Opened
 import io.generalpawz.lafamilia.ui.calendar.OpenedSheet
 import io.generalpawz.lafamilia.ui.calendar.agenda
+import io.generalpawz.lafamilia.ui.kitchen.MealRow
+import io.generalpawz.lafamilia.ui.kitchen.MealSheet
 import io.generalpawz.lafamilia.ui.tasks.RoutineCards
 import io.generalpawz.lafamilia.ui.tasks.TaskSheet
 import io.generalpawz.lafamilia.ui.tasks.tasks
@@ -56,6 +59,7 @@ import io.generalpawz.lafamilia.ui.family.NoteCard
 import io.generalpawz.lafamilia.ui.kit.Avatar
 import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.Empty
+import io.generalpawz.lafamilia.ui.kit.LaFamiliaTheme
 import io.generalpawz.lafamilia.ui.kit.ListRow
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Mood
@@ -105,6 +109,9 @@ fun Today(scope: Scope) {
     val todays = events?.firstOrNull { it.day == today() }?.entries.orEmpty().filter { it.kind == AgendaKind.EVENT || it.kind == AgendaKind.BIRTHDAY }
     val tomorrows = events?.firstOrNull { it.day == now.plusDays(1).toString() }?.entries.orEmpty().filter { it.kind == AgendaKind.EVENT || it.kind == AgendaKind.BIRTHDAY }
     // What is due; what can wait for whenever stays with the tasks.
+    val meals = scope.loaded { core, space -> core.meals(space, today(), today()).filter { !it.done } }.orEmpty()
+    var openMeal by remember { mutableStateOf<MealInfo?>(null) }
+    val mealsTitle = stringResource(R.string.kitchen_today)
     // What is over makes room for what is still to come.
     val clock = System.currentTimeMillis()
     val over = todays.count { !it.allDay && it.endMs < clock }
@@ -192,6 +199,10 @@ fun Today(scope: Scope) {
             }
             tasks(scope, tasks) { openTask = it.id }
         }
+        if (meals.isNotEmpty()) {
+            section(mealsTitle)
+            group(meals, key = { it.id }) { meal, shape -> MealRow(scope, meal, shape) { openMeal = meal } }
+        }
         if (tomorrows.isNotEmpty()) {
             section(tomorrowTitle)
             for (entry in tomorrows) {
@@ -231,6 +242,7 @@ fun Today(scope: Scope) {
         }
     }
     OpenedSheet(scope, opened) { opened = null }
+    openMeal?.let { LaFamiliaTheme("kitchen") { MealSheet(scope, it, it.day, it.recipe, it.title, it.servings, above = null, onDismiss = { openMeal = null }) } }
     openTask?.let { TaskSheet(scope, it, onDismiss = { openTask = null }) }
 }
 

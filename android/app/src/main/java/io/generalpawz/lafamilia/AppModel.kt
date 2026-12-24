@@ -208,6 +208,16 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Like [read], for what the screen can do without: offline it is simply not there. */
+    suspend fun <T> quietly(block: suspend (Core, String) -> T): T? {
+        val space = _state.value.household?.sharedSpace ?: return null
+        return try {
+            onCore { block(it, space) }
+        } catch (_: CoreException) {
+            null
+        }
+    }
+
     /** Asks the core something about the household's records; `null` when it failed, and the screen says why. */
     suspend fun <T> read(block: suspend (Core, String) -> T): T? {
         val space = _state.value.household?.sharedSpace ?: return null
