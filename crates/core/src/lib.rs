@@ -24,6 +24,7 @@ mod platform;
 mod quick;
 mod repeat;
 mod stock;
+mod tasks;
 mod upkeep;
 
 use std::sync::Arc;
@@ -60,6 +61,11 @@ pub use crate::repeat::RepeatRule;
 pub use crate::stock::{
     ExpiryState, FoundThings, ItemDraft, ItemInfo, PlaceInfo, PlaceKind, PlaceStep, PlaceView,
     Scanned, place_label,
+};
+pub use crate::tasks::{
+    AwayInfo, CheckInfo, DoneInfo, Effort, MyDay, RewardEntry, RewardInfo, RoomCleaned,
+    RoutineDraft, RoutineInfo, RoutineStepInfo, RoutineStepToday, RoutineToday, StepDraft,
+    StepInfo, TaskDraft, TaskInfo, TaskState, Turn, TurnInfo, routine_icons,
 };
 pub use crate::upkeep::{
     MaintenanceInfo, MaintenanceState, ManualInfo, MeterInfo, ReadingInfo, manual_topics,

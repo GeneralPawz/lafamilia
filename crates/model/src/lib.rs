@@ -16,9 +16,14 @@ mod event;
 mod ics;
 mod quick;
 mod repeat;
+mod task;
 
 pub use day::{Day, DayError, Time};
 pub use event::{Event, EventError, MAX_EVENT_DAYS, Occurrence, Shown};
 pub use ics::{Entry, Feed, When};
 pub use quick::{Amount, Found, Person, Quick, What, read, read_amount};
 pub use repeat::{Due, MAX_EVERY, Repeat, RepeatError, Series, counts_for, next_due, open_on};
+pub use task::{
+    Completion, Schedule, Standing, Status, counted, last_counted, last_doer, status, turn,
+    upcoming, within,
+};
