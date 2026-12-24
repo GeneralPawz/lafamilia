@@ -340,7 +340,7 @@ fun MeterSheet(scope: Scope, meter: MeterInfo?, above: (@Composable () -> Unit)?
 @Composable
 private fun ReadingSheet(scope: Scope, meter: MeterInfo, onDismiss: () -> Unit) {
     var value by rememberSaveable { mutableStateOf("") }
-    val parsed = value.replace(',', '.').toDoubleOrNull()?.takeIf { it >= 0 }
+    val parsed = typedNumber(value)
     val latest = meter.readings.firstOrNull()
     Sheet(
         meter.name,

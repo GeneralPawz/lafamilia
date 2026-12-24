@@ -66,6 +66,8 @@ import io.generalpawz.lafamilia.ui.WhoPicker
 import io.generalpawz.lafamilia.ui.dayText
 import io.generalpawz.lafamilia.ui.firstName
 import io.generalpawz.lafamilia.ui.home.number
+import io.generalpawz.lafamilia.ui.home.numberToEdit
+import io.generalpawz.lafamilia.ui.home.typedNumber
 import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.Card
 import io.generalpawz.lafamilia.ui.kit.CheckRing
@@ -355,7 +357,7 @@ fun EpisodeSheet(scope: Scope, person: String, episode: EpisodeInfo?, above: (@C
 
 @Composable
 private fun TemperatureSheet(scope: Scope, person: String, episode: String, temperature: TemperatureInfo?, onDismiss: () -> Unit) {
-    var text by rememberSaveable { mutableStateOf(temperature?.let { number(it.centi.toInt() / 100.0, 1) }.orEmpty()) }
+    var text by rememberSaveable { mutableStateOf(temperature?.let { numberToEdit(it.centi.toInt() / 100.0, 1) }.orEmpty()) }
     var at by rememberSaveable { mutableLongStateOf(temperature?.at ?: System.currentTimeMillis()) }
     val centi = typedNumber(text)?.let { (it * 100).roundToInt() }
     EntrySheet(

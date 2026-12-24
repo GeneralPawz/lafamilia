@@ -101,6 +101,7 @@ pub use crate::platform::{
 };
 pub use crate::quick::{
     QuickAmount, QuickEntry, QuickPerson, QuickSpan, QuickWhat, read_amount, read_quick,
+    read_typed_number,
 };
 pub use crate::repeat::RepeatRule;
 pub use crate::search::{Hit, HitKind};

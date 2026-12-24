@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.draw.clip
+import io.generalpawz.lafamilia.core.readTypedNumber
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.ui.kit.Look
 import java.text.NumberFormat
@@ -37,6 +38,21 @@ fun homeText(context: Context, group: String, id: String): String {
 /** A number as people here write it, with at most [digits] after the point. */
 fun number(value: Double, digits: Int = 2): String =
     NumberFormat.getNumberInstance().apply { maximumFractionDigits = digits }.format(value)
+
+/** The same to fill a field with: no `1.500`, which somebody may edit into `1.50`. */
+fun numberToEdit(value: Double, digits: Int = 2): String =
+    NumberFormat.getNumberInstance().apply { maximumFractionDigits = digits; isGroupingUsed = false }.format(value)
+
+/** An amount of money: `20` or `89,90`. */
+fun money(value: Double): String =
+    NumberFormat.getNumberInstance().apply {
+        maximumFractionDigits = 2
+        minimumFractionDigits = if (Math.round(value * 100) % 100 == 0L) 0 else 2
+    }.format(value)
+
+/** What somebody typed into a field for a number, read in the phone's language. */
+fun typedNumber(text: String): Double? =
+    readTypedNumber(text, java.text.DecimalFormatSymbols.getInstance().decimalSeparator == ',')
 
 /** Steps through the storeys. */
 @Composable

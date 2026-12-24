@@ -103,6 +103,14 @@ impl From<Quick> for QuickEntry {
     }
 }
 
+/// Reads a number typed into a field; `comma` when the phone's language
+/// writes `1.234,5`. `None` when it is no number, or a negative one.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+#[must_use]
+pub fn read_typed_number(text: String, comma: bool) -> Option<f64> {
+    lafamilia_model::read_typed(&text, comma)
+}
+
 /// Reads a line typed into the add sheet, in German and English at once.
 /// `today` is `YYYY-MM-DD` and `now` `HH:MM`, both the phone's.
 #[cfg_attr(feature = "uniffi", uniffi::export)]

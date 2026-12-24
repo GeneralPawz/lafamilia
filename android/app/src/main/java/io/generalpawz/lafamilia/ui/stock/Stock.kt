@@ -88,6 +88,8 @@ import io.generalpawz.lafamilia.ui.home.RoomShape
 import io.generalpawz.lafamilia.ui.home.homeText
 import io.generalpawz.lafamilia.ui.home.levelName
 import io.generalpawz.lafamilia.ui.home.number
+import io.generalpawz.lafamilia.ui.home.numberToEdit
+import io.generalpawz.lafamilia.ui.home.typedNumber
 import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.Field
@@ -153,9 +155,6 @@ private fun PlaceBadge(scope: Scope, step: PlaceStep) {
     val room = scope.state.plan?.rooms?.firstOrNull { it.id == step.id }
     if (room != null) RoomShape(room) else Badge(placeIcon(step), size = 46.dp)
 }
-
-/** A number the person typed, with a point or a comma; `null` when it is none. */
-private fun typed(text: String): Double? = text.trim().replace(',', '.').toDoubleOrNull()
 
 private fun shortDay(day: String): String =
     LocalDate.parse(day).format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
@@ -470,9 +469,9 @@ fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, 
     val new = editing as? Editing.New
     val canEdit = scope.canEdit
     var name by rememberSaveable { mutableStateOf(item?.name.orEmpty()) }
-    var quantity by rememberSaveable { mutableStateOf(item?.let { number(it.quantity, 3) } ?: "1") }
+    var quantity by rememberSaveable { mutableStateOf(item?.let { numberToEdit(it.quantity, 3) } ?: "1") }
     var unit by rememberSaveable { mutableStateOf(item?.unit.orEmpty()) }
-    var minimum by rememberSaveable { mutableStateOf(item?.minimum?.takeIf { it > 0 }?.let { number(it, 3) }.orEmpty()) }
+    var minimum by rememberSaveable { mutableStateOf(item?.minimum?.takeIf { it > 0 }?.let { numberToEdit(it, 3) }.orEmpty()) }
     var bestBefore by rememberSaveable { mutableStateOf(item?.bestBefore) }
     var barcode by rememberSaveable { mutableStateOf(item?.barcode ?: new?.barcode.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(item?.note.orEmpty()) }
@@ -484,8 +483,8 @@ fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, 
     var more by rememberSaveable { mutableStateOf(minimum.isNotEmpty() || barcode.isNotEmpty() || note.isNotEmpty()) }
     val path = rememberPath(scope, place)
     val scan = rememberScanner(stringResource(R.string.stock_scan_prompt)) { barcode = it.trim() }
-    val least = if (minimum.isBlank()) 0.0 else typed(minimum)
-    val amount = typed(quantity)
+    val least = if (minimum.isBlank()) 0.0 else typedNumber(minimum)
+    val amount = typedNumber(quantity)
     val deleted = stringResource(R.string.shell_deleted, item?.name.orEmpty())
 
     Sheet(

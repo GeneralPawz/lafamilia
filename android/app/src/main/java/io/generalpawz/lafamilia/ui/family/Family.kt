@@ -168,14 +168,16 @@ fun NoteCard(scope: Scope, note: Note, modifier: Modifier = Modifier, lines: Int
         }
         Row(Modifier.padding(horizontal = Space.l, vertical = Space.m), verticalAlignment = Alignment.CenterVertically) {
             Avatar(note.author, note.authorId.ifEmpty { note.author }, size = 24.dp)
+            // The name gives way, not the time: the avatar says who it is as well.
             Text(
-                "${note.author.substringBefore(' ')} · ${ago(note.created)}",
+                note.author.substringBefore(' '),
                 style = MaterialTheme.typography.labelMedium,
                 color = tones.onSoft,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = Space.s),
+                modifier = Modifier.weight(1f, fill = false).padding(start = Space.s),
             )
+            Text(" · ${ago(note.created)}", style = MaterialTheme.typography.labelMedium, color = tones.onSoft, maxLines = 1)
         }
     }
 }

@@ -51,7 +51,9 @@ import io.generalpawz.lafamilia.core.ShareInfo
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.family.CodePicture
 import io.generalpawz.lafamilia.ui.firstName
-import io.generalpawz.lafamilia.ui.home.number
+import io.generalpawz.lafamilia.ui.home.money
+import io.generalpawz.lafamilia.ui.home.numberToEdit
+import io.generalpawz.lafamilia.ui.home.typedNumber
 import io.generalpawz.lafamilia.ui.kit.Avatar
 import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.Empty
@@ -185,7 +187,7 @@ private fun WishRow(
     val myPromise = by?.name == scope.account.name
     ListRow(
         wish.name,
-        supporting = listOf(wish.note, wish.price?.let { stringResource(R.string.lists_price, number(it)) }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · "),
+        supporting = listOf(wish.note, wish.price?.let { stringResource(R.string.lists_price, money(it)) }.orEmpty()).filter { it.isNotEmpty() }.joinToString(" · "),
         shape = shape,
         leading = { Hearts(wish.stars.toInt()) },
         quiet = wish.doneAt != null,
@@ -233,10 +235,10 @@ private fun Hearts(stars: Int) {
 fun WishSheet(scope: Scope, list: String, wish: EntryInfo?, above: (@Composable () -> Unit)?, onDismiss: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(wish?.name.orEmpty()) }
     var link by rememberSaveable { mutableStateOf(wish?.link.orEmpty()) }
-    var price by rememberSaveable { mutableStateOf(wish?.price?.let { number(it) }.orEmpty()) }
+    var price by rememberSaveable { mutableStateOf(wish?.price?.let { numberToEdit(it) }.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(wish?.note.orEmpty()) }
     var stars by rememberSaveable { mutableIntStateOf(wish?.stars?.toInt() ?: 1) }
-    val amount = price.replace(',', '.').toDoubleOrNull()
+    val amount = typedNumber(price)
     val linkFits = link.isBlank() || link.startsWith("https://") || link.startsWith("http://")
     val deleted = stringResource(R.string.shell_deleted, wish?.name.orEmpty())
     val granted = stringResource(R.string.lists_granted, wish?.name.orEmpty())

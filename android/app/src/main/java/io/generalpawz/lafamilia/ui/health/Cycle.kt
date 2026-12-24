@@ -57,7 +57,8 @@ import io.generalpawz.lafamilia.core.cycleSymptoms
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.dayText
-import io.generalpawz.lafamilia.ui.home.number
+import io.generalpawz.lafamilia.ui.home.numberToEdit
+import io.generalpawz.lafamilia.ui.home.typedNumber
 import io.generalpawz.lafamilia.ui.kit.Card
 import io.generalpawz.lafamilia.ui.kit.Choice
 import io.generalpawz.lafamilia.ui.kit.Choices
@@ -288,7 +289,7 @@ fun CycleDaySheet(scope: Scope, person: String, day: String, onDismiss: () -> Un
     var flow by rememberSaveable { mutableIntStateOf(entry?.flow?.toInt() ?: 0) }
     var symptoms by remember { mutableStateOf(entry?.symptoms.orEmpty().toSet()) }
     var mood by rememberSaveable { mutableIntStateOf(entry?.mood?.toInt() ?: 0) }
-    var warm by rememberSaveable { mutableStateOf(entry?.centi?.toInt()?.takeIf { it > 0 }?.let { number(it / 100.0, 2) }.orEmpty()) }
+    var warm by rememberSaveable { mutableStateOf(entry?.centi?.toInt()?.takeIf { it > 0 }?.let { numberToEdit(it / 100.0, 2) }.orEmpty()) }
     var lh by rememberSaveable { mutableStateOf(entry?.lh.orEmpty()) }
     var pregnancy by rememberSaveable { mutableStateOf(entry?.pregnancy.orEmpty()) }
     var note by rememberSaveable { mutableStateOf(entry?.note.orEmpty()) }

@@ -54,6 +54,8 @@ import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.dayText
 import io.generalpawz.lafamilia.ui.home.number
+import io.generalpawz.lafamilia.ui.home.numberToEdit
+import io.generalpawz.lafamilia.ui.home.typedNumber
 import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.Card
 import io.generalpawz.lafamilia.ui.kit.Choice
@@ -86,9 +88,6 @@ private fun sportIcon(sport: String): ImageVector = when (sport) {
     "hike" -> Icons.Filled.Hiking
     else -> Icons.Filled.Sports
 }
-
-/** A number the person typed, with a point or a comma; `null` when it is none. */
-internal fun typedNumber(text: String): Double? = text.trim().replace(',', '.').toDoubleOrNull()
 
 private fun kilos(grams: Int): String = number(grams / 1000.0, 1)
 
@@ -259,7 +258,7 @@ fun WorkoutSheet(scope: Scope, person: String, workout: WorkoutInfo?, above: (@C
     var sport by rememberSaveable { mutableStateOf(workout?.sport ?: "run") }
     var minutes by rememberSaveable { mutableStateOf(workout?.minutes?.toString().orEmpty()) }
     var at by rememberSaveable { mutableLongStateOf(workout?.at ?: millisOf(LocalDateTime.now().minusHours(1).withMinute(0))) }
-    var distance by rememberSaveable { mutableStateOf(workout?.metres?.toInt()?.takeIf { it > 0 }?.let { number(it / 1000.0, 2) }.orEmpty()) }
+    var distance by rememberSaveable { mutableStateOf(workout?.metres?.toInt()?.takeIf { it > 0 }?.let { numberToEdit(it / 1000.0, 2) }.orEmpty()) }
     var effort by rememberSaveable { mutableIntStateOf(workout?.effort?.toInt() ?: 0) }
     var note by rememberSaveable { mutableStateOf(workout?.note.orEmpty()) }
     val long = minutes.toIntOrNull()

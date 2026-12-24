@@ -25,6 +25,7 @@ mod repeat;
 mod shop;
 mod task;
 mod taskrec;
+mod typed;
 
 pub use calendar::{
     ALL_DAY_REMIND_HOUR, Alarm, BIRTHDAY, BirthdayRecord, Born, EVENT, EventRecord,
@@ -46,3 +47,4 @@ pub use task::{
     upcoming, within,
 };
 pub use taskrec::{DONE, DoneRecord, MAX_POINTS, TASK, TaskDay, TaskRecord, task_days};
+pub use typed::read_typed;

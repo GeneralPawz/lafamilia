@@ -67,6 +67,8 @@ import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.bleed
 import io.generalpawz.lafamilia.ui.home.number
+import io.generalpawz.lafamilia.ui.home.numberToEdit
+import io.generalpawz.lafamilia.ui.home.typedNumber
 import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.CheckRing
 import io.generalpawz.lafamilia.ui.kit.Choice
@@ -275,11 +277,11 @@ private fun EntryRow(scope: Scope, entry: EntryInfo, shape: Shape, onEdit: () ->
 @Composable
 private fun EntrySheet(scope: Scope, list: ListInfo, entry: EntryInfo, onDismiss: () -> Unit) {
     var name by rememberSaveable { mutableStateOf(entry.name) }
-    var quantity by rememberSaveable { mutableStateOf(entry.quantity?.let { number(it, 3) }.orEmpty()) }
+    var quantity by rememberSaveable { mutableStateOf(entry.quantity?.let { numberToEdit(it, 3) }.orEmpty()) }
     var unit by rememberSaveable { mutableStateOf(entry.unit) }
     var note by rememberSaveable { mutableStateOf(entry.note) }
     var section by rememberSaveable { mutableStateOf(entry.section) }
-    val amount = quantity.replace(',', '.').toDoubleOrNull()
+    val amount = typedNumber(quantity)
     val deleted = stringResource(R.string.shell_deleted, entry.name)
     Sheet(
         entry.name,

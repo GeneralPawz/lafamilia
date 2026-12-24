@@ -602,7 +602,11 @@ private fun DayColumn(
                         lineBreak = androidx.compose.ui.text.style.LineBreak.Paragraph,
                     ),
                     color = tones.onSoft,
-                    overflow = TextOverflow.Ellipsis,
+                    // Side by side there is room for a few letters: the start of the
+                    // word says more than its syllables below each other.
+                    maxLines = if (wide < 36.dp) 1 else Int.MAX_VALUE,
+                    softWrap = wide >= 36.dp,
+                    overflow = if (wide < 36.dp) TextOverflow.Clip else TextOverflow.Ellipsis,
                 )
             }
         }
