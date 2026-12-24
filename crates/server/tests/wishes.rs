@@ -438,7 +438,7 @@ async fn the_page_shows_the_open_wishes_of_one_list_and_nothing_else() {
     assert!(body.contains("Fahrradhelm"));
     assert!(body.contains("Größe M, am liebsten blau"));
     assert!(body.contains("49.90 €"));
-    assert!(body.contains("★★★"));
+    assert!(body.contains("♥♥♥"));
     assert!(body.contains("Ein Buch"));
     assert!(body.contains("I&#39;ll give this") || body.contains("I'll give this"));
     // Not the other list, nor a member, nor an id.

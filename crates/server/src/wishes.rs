@@ -599,7 +599,7 @@ fn wishlist_page(lang: Lang, token: &str, opened: &Opened, mine: Option<&[u8]>) 
                     @if wish.stars > 0 {
                         @let count = wish.stars.to_string();
                         p.stars aria-label=(fill(t.wish_stars, &[("count", &count)])) {
-                            (format!("{}{}", "★".repeat(usize::from(wish.stars)), "☆".repeat(3 - usize::from(wish.stars.min(3)))))
+                            (format!("{}{}", "♥".repeat(usize::from(wish.stars)), "♡".repeat(3 - usize::from(wish.stars.min(3)))))
                         }
                     }
                     @if let Some(price) = wish.price {
