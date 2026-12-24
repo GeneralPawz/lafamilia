@@ -21,6 +21,8 @@ mod home;
 mod local;
 mod nav;
 mod platform;
+mod quick;
+mod repeat;
 mod stock;
 mod upkeep;
 
@@ -51,6 +53,10 @@ pub use crate::nav::{NavModule, navigation};
 pub use crate::platform::{
     HttpHeader, HttpRequest, HttpResponse, SecureStore, StoreError, Transport, TransportError,
 };
+pub use crate::quick::{
+    QuickAmount, QuickEntry, QuickPerson, QuickSpan, QuickWhat, read_amount, read_quick,
+};
+pub use crate::repeat::RepeatRule;
 pub use crate::stock::{
     ExpiryState, FoundThings, ItemDraft, ItemInfo, PlaceInfo, PlaceKind, PlaceStep, PlaceView,
     Scanned, place_label,
