@@ -413,7 +413,7 @@ private fun activityIcon(kind: ActivityKind): Pair<ImageVector, String> = when (
 private fun activityText(each: ActivityInfo, who: String): String = when (each.kind) {
     ActivityKind.TASK_DONE -> stringResource(R.string.folks_did, who, each.title)
     ActivityKind.CHORE_CONFIRMED -> stringResource(R.string.folks_confirmed, who, each.title)
-    ActivityKind.NOTE_PINNED -> stringResource(R.string.folks_pinned, who, each.title)
+    ActivityKind.NOTE_PINNED -> if (each.title.isEmpty()) stringResource(R.string.folks_pinned_photo, who) else stringResource(R.string.folks_pinned, who, each.title)
     ActivityKind.BOUGHT -> pluralStringResource(R.plurals.folks_bought, each.count.toInt(), who, each.count.toString(), each.title)
     ActivityKind.COOKED -> stringResource(R.string.folks_cooked, who, each.title)
     ActivityKind.RECIPE_ADDED -> stringResource(R.string.folks_recipe, who, each.title)

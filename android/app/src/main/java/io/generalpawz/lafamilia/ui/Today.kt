@@ -197,7 +197,7 @@ fun Today(scope: Scope) {
                         modifier = Modifier.bleed(LocalPageMargin.current),
                     ) {
                         items(state.notes.take(6), key = { it.id }) { note ->
-                            NoteCard(note, lines = 5, onClick = { scope.nav.open("family_board") }, modifier = Modifier.width(232.dp))
+                            NoteCard(scope, note, lines = 5, onClick = { scope.nav.open("family_board") }, modifier = Modifier.width(232.dp))
                         }
                     }
                 }

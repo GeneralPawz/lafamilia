@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -70,6 +72,9 @@ import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.PageTitle
+import io.generalpawz.lafamilia.ui.kit.Photo
+import io.generalpawz.lafamilia.ui.kit.PhotoField
+import io.generalpawz.lafamilia.ui.kit.PhotoViewer
 import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.QuietButton
 import io.generalpawz.lafamilia.ui.kit.Radius
@@ -110,7 +115,7 @@ fun Board(scope: Scope) {
                 )
             }
         }
-        items(notes, key = { it.id }) { note -> NoteCard(note, onClick = { reading = note }, modifier = Modifier.animateItem()) }
+        items(notes, key = { it.id }) { note -> NoteCard(scope, note, onClick = { reading = note }, modifier = Modifier.animateItem()) }
     }
     }
     reading?.let { note ->
@@ -124,7 +129,16 @@ fun Board(scope: Scope) {
             }.takeIf { scope.canEdit },
         ) {
             Text(ago(note.created), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
-            SelectionContainer { Text(note.text, style = MaterialTheme.typography.titleLarge) }
+            if (note.photo.isNotEmpty()) {
+                var viewing by remember { mutableStateOf(false) }
+                val look = stringResource(R.string.shell_photo_open)
+                Photo(
+                    scope, note.photo,
+                    Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(Radius.card)).clickable(onClickLabel = look) { viewing = true },
+                )
+                if (viewing) PhotoViewer(scope, note.photo, onDismiss = { viewing = false })
+            }
+            if (note.text.isNotEmpty()) SelectionContainer { Text(note.text, style = MaterialTheme.typography.titleLarge) }
         }
     }
 }
@@ -135,19 +149,23 @@ private fun ago(millis: Long): String =
     ).toString()
 
 @Composable
-fun NoteCard(note: Note, modifier: Modifier = Modifier, lines: Int = 10, onClick: () -> Unit) {
+fun NoteCard(scope: Scope, note: Note, modifier: Modifier = Modifier, lines: Int = 10, onClick: () -> Unit) {
     val tones = personTones(note.authorId.ifEmpty { note.author })
     Column(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.card))
             .background(tones.soft)
-            .clickable(onClick = onClick)
-            .padding(Space.l),
-        verticalArrangement = Arrangement.spacedBy(Space.m),
+            .clickable(onClick = onClick),
     ) {
-        Text(note.text, style = MaterialTheme.typography.bodyLarge, color = tones.onSoft, maxLines = lines, overflow = TextOverflow.Ellipsis)
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        if (note.photo.isNotEmpty()) Photo(scope, note.photo, Modifier.fillMaxWidth().aspectRatio(if (lines < 10) 1.8f else 1.15f), longest = 700)
+        if (note.text.isNotEmpty()) {
+            Text(
+                note.text, style = MaterialTheme.typography.bodyLarge, color = tones.onSoft, maxLines = if (note.photo.isEmpty()) lines else 3, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = Space.l, end = Space.l, top = Space.l),
+            )
+        }
+        Row(Modifier.padding(horizontal = Space.l, vertical = Space.m), verticalAlignment = Alignment.CenterVertically) {
             Avatar(note.author, note.authorId.ifEmpty { note.author }, size = 24.dp)
             Text(
                 "${note.author.substringBefore(' ')} · ${ago(note.created)}",
@@ -164,17 +182,21 @@ fun NoteCard(note: Note, modifier: Modifier = Modifier, lines: Int = 10, onClick
 @Composable
 fun NoteSheet(scope: Scope, above: @Composable () -> Unit, onDismiss: () -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
+    var photo by rememberSaveable { mutableStateOf("") }
     Sheet(
         stringResource(R.string.shell_new_note),
         onDismiss,
         save = stringResource(R.string.shell_pin),
-        canSave = text.isNotBlank(),
+        canSave = text.isNotBlank() || photo.isNotEmpty(),
         onSave = {
             onDismiss()
-            scope.model.pin(text) { if (scope.nav.section != "family_board") scope.nav.open("family_board") }
+            scope.model.pin(text, photo) { if (scope.nav.section != "family_board") scope.nav.open("family_board") }
         },
         above = above,
-    ) { Field(text, { text = it }, stringResource(R.string.shell_board_hint), lines = 4, first = true) }
+    ) {
+        Field(text, { text = it }, stringResource(R.string.shell_board_hint), lines = 4, first = true)
+        PhotoField(scope, photo, { photo = it })
+    }
 }
 
 @Composable

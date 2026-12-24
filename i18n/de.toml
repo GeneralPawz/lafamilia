@@ -828,6 +828,7 @@ activity_empty = "Hier steht, wer was erledigt, gekocht und eingekauft hat."
 somebody = "Jemand"
 did = "{who}: „{what}“ erledigt"
 confirmed = "{who} hat „{what}“ bestätigt"
+pinned_photo = "{name} hat ein Foto angepinnt"
 pinned = "{who} hat angepinnt: „{what}“"
 bought = { one = "{who} hat {what} eingekauft", other = "{who} hat {count} Sachen eingekauft, zuletzt {what}" }
 cooked = "{who} hat „{what}“ gekocht"

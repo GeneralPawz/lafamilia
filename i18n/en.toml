@@ -829,6 +829,7 @@ activity_empty = "Here you see who did, cooked and bought what."
 somebody = "Somebody"
 did = "{who} did “{what}”"
 confirmed = "{who} confirmed “{what}”"
+pinned_photo = "{name} pinned a photo"
 pinned = "{who} pinned “{what}”"
 bought = { one = "{who} bought {what}", other = "{who} bought {count} things, last {what}" }
 cooked = "{who} cooked “{what}”"

@@ -43,7 +43,7 @@ enum class Busy { Connecting, SigningIn, Working }
 enum class Notice { NoBrowser }
 
 /** A note on the household's board. */
-data class Note(val id: String, val text: String, val author: String, val authorId: String, val created: Long)
+data class Note(val id: String, val text: String, val author: String, val authorId: String, val created: Long, val photo: String = "")
 
 /** Something that just happened and can be taken back. */
 data class Undo(val message: String, val mark: ULong)
@@ -171,13 +171,14 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Pins a note. It shows at once and reaches the others with the next exchange. */
-    fun pin(text: String, onDone: () -> Unit = {}) {
+    fun pin(text: String, photo: String = "", onDone: () -> Unit = {}) {
         val me = (_state.value.status as? Status.SignedIn)?.account ?: return
         change(onDone = onDone) { core, space ->
             val id = core.newRecordId()
             val note = JSONObject()
                 .put("kind", "note")
                 .put("text", text.trim())
+                .apply { if (photo.isNotEmpty()) put("photo", photo) }
                 .put("author", me.name)
                 .put("author_id", me.personId)
                 .put("created", System.currentTimeMillis())
@@ -408,6 +409,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 fields.optString("author"),
                 fields.optString("author_id"),
                 fields.optLong("created"),
+                fields.optString("photo"),
             )
         }.sortedByDescending { it.created }
 

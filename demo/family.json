@@ -1,5 +1,6 @@
 [
   {"id": "seed-note-1", "by": "ada", "hours": 70, "fields": {"kind": "note", "text": "Der Schornsteinfeger kommt am Donnerstag zwischen 8 und 10 Uhr. Bitte den Keller freiräumen.", "author": "Ada Lovelace", "created": {"$ago": 70}, "author_id": {"$person": "ada"}}},
+  {"id": "seed-note-drawing", "by": "katherine", "hours": 3, "fields": {"kind": "note", "text": "Das sind wir!", "author": "Katherine Johnson", "created": {"$ago": 3}, "author_id": {"$person": "katherine"}, "photo": {"$photo": "drawing"}}},
   {"id": "seed-note-2", "by": "grace", "hours": 49, "fields": {"kind": "note", "text": "WLAN für Gäste: steht im Haushandbuch.", "author": "Grace Hopper", "created": {"$ago": 49}, "author_id": {"$person": "grace"}}},
   {"id": "seed-note-3", "by": "alan", "hours": 27, "fields": {"kind": "note", "text": "Wer hat mein Fahrradschloss gesehen?", "author": "Alan Turing", "created": {"$ago": 27}, "author_id": {"$person": "alan"}}},
   {"id": "seed-note-4", "by": "katherine", "hours": 20, "fields": {"kind": "note", "text": "Ich brauche bis Freitag 5 Euro für den Klassenausflug!", "author": "Katherine Johnson", "created": {"$ago": 20}, "author_id": {"$person": "katherine"}}},
