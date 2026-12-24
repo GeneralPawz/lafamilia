@@ -38,6 +38,9 @@ private const val SERVER = "https://family.example.org"
 private const val REDIRECT = "io.generalpawz.lafamilia.dev:/oauth"
 const val SPACE = "space-home"
 
+/** The server has lost the first vault that was made, as an old backup would. */
+var vaultLost = false
+
 /** A server that knows one family and takes every edit. */
 private class DemoServer(private val household: Boolean) : Transport {
     var online = true
@@ -69,7 +72,7 @@ private class DemoServer(private val household: Boolean) : Transport {
         // Grace and Alan have keys of their own; nobody ever opens what is sealed to them.
         val others = JSONArray(listOf("grace" to "Bw".repeat(43), "alan" to "CQ".repeat(43)).map { (id, key) -> JSONObject().put("person_id", id).put("public_key", key) })
         return if (path.startsWith("/v1/vaults")) {
-            JSONObject().put("vaults", JSONArray(vaults))
+            JSONObject().put("vaults", JSONArray(if (vaultLost) vaults.drop(1) else vaults))
         } else {
             JSONObject().put("mine", keys?.let { JSONObject().put("public_key", it.getString("public_key")).put("recovery_box", it.getString("recovery_box")) } ?: JSONObject.NULL).put("members", others)
         }

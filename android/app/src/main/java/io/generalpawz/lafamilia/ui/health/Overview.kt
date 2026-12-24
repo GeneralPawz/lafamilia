@@ -43,6 +43,15 @@ fun HealthOverview(scope: Scope, open: HealthState.Unlocked) {
         stringResource(R.string.nav_health),
         actions = { RoundButton(Icons.Filled.Shield, stringResource(R.string.health_privacy), { scope.nav.open("health_overview", "privacy") }) },
     ) {
+        if (vaults.any { it.odd(me) }) {
+            item(key = "odd") {
+                ListRow(
+                    stringResource(R.string.health_odd), supporting = stringResource(R.string.health_odd_text), whole = true, leading = { Badge(Icons.Filled.Shield) },
+                    below = { SideButton(stringResource(R.string.health_odd_look), { scope.nav.open("health_overview", "privacy") }, modifier = Modifier.padding(top = Space.s)) },
+                    modifier = Modifier.padding(top = Space.s),
+                )
+            }
+        }
         if (!open.readersChecked) {
             item(key = "look") {
                 ListRow(

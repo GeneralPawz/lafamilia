@@ -58,6 +58,7 @@ class ScreensTest {
             RuntimeEnvironment.setQualifiers("en-w360dp-h800dp-notnight-420dpi")
             RuntimeEnvironment.setFontScale(1.5f)
         }
+        vaultLost = false
         DemoApp.demo = demoCore(stage)
         val start = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
         if (route != null) start.putExtra(MainActivity.ROUTE, route)
@@ -136,6 +137,23 @@ class ScreensTest {
     @Test fun healthWelcome() = shot("health-welcome", route = "health_overview/privacy") { see("Versiegelt") }
     @Test fun healthRecovery() = shot("health-recovery", route = "health_overview/privacy") { setUpHealth(); see("Drucken") }
     @Test fun healthPrivacy() = shot("health-privacy", route = "health_overview/privacy") { openHealth(); see("Codes vergleichen") }
+    /** The server has lost an area: the overview says so, and the page behind it offers the way back. */
+    @Test fun healthLost() = shot("health-lost", route = "health_overview") {
+        openHealth()
+        lose()
+        see("Hier stimmt etwas nicht")
+    }
+    @Test fun healthLostWhere() = shot("health-lost-where", route = "health_overview/privacy") {
+        openHealth()
+        lose()
+        see("Wieder auf den Server bringen")
+    }
+    private fun lose() {
+        compose.waitForIdle()
+        vaultLost = true
+        kotlinx.coroutines.runBlocking { DemoApp.demo.healthRefresh() }
+        refresh()
+    }
     @Test fun healthShare() = shot("health-share", route = "health_overview/privacy") {
         openHealth()
         // The rows below load last; before that the ones above still move.

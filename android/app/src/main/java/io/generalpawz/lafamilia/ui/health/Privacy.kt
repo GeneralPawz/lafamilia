@@ -3,6 +3,7 @@ package io.generalpawz.lafamilia.ui.health
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -150,19 +151,24 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
                 )
             }
         }
-        val strange = vaults.filter { it.problem in Odd }.distinctBy { it.personId to it.problem }
+        val strange = vaults.filter { it.odd(me) }.distinctBy { it.personId to it.problem }
         if (strange.isNotEmpty()) section(odd)
         group(strange, key = { "odd${it.personId}${it.problem}" }) { vault, shape ->
+            // Which entries it is about, as far as this phone has ever opened them.
+            val about = vaults.filter { it.personId == vault.personId && it.problem == vault.problem }.mapNotNull { it.area }.distinct().sorted().map { areaName(it) }.joinToString(", ")
             ListRow(
-                vault.name, supporting = stringResource(if (vault.problem == HealthProblem.MISSING) R.string.health_problem_missing else if (vault.problem == HealthProblem.UNTRUSTED) R.string.health_problem_untrusted else R.string.health_problem_back),
+                listOf(if (vault.personId == me && about.isNotEmpty()) "" else vault.name, about).filter { it.isNotEmpty() }.joinToString(" · "),
+                supporting = stringResource(oddText(vault.problem)),
                 whole = true, shape = shape, leading = { Avatar(vault.name, vault.personId) },
                 below = {
-                    Row(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                    FlowRow(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                         // Another who looks after them may have erased it on purpose: so only on command.
                         if (vault.problem == HealthProblem.MISSING && vault.canWrite) {
                             SideButton(stringResource(R.string.health_restore), { scope.model.follow { core, _ -> core.healthRestoreVaults(vault.personId) } })
                         }
-                        QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm)
+                        if (vault.problem == HealthProblem.KEY_CHANGED) SideButton(stringResource(R.string.health_check), { checking = true })
+                        // A key that is only on its way is no reason to delete anything.
+                        if (vault.problem in Leaves) QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm)
                     }
                 },
             )
@@ -270,8 +276,27 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
     }
 }
 
-/** What a vault can be that a person has to decide about. */
-private val Odd = setOf(HealthProblem.MISSING, HealthProblem.UNTRUSTED, HealthProblem.WENT_BACK)
+/** Where this phone may be the last to hold something, and a person decides what becomes of it. */
+private val Leaves = setOf(HealthProblem.MISSING, HealthProblem.UNTRUSTED, HealthProblem.WENT_BACK)
+
+/**
+ * Whether something is wrong with a vault that a person should know of. That
+ * somebody else no longer shares with [me] is not: it is theirs to decide.
+ */
+internal fun HealthVault.odd(me: String): Boolean = when (problem) {
+    null, HealthProblem.LOCKED -> false
+    HealthProblem.NOT_ALLOWED -> personId == me || canWrite
+    else -> true
+}
+
+private fun oddText(problem: HealthProblem?): Int = when (problem) {
+    HealthProblem.MISSING -> R.string.health_problem_missing
+    HealthProblem.UNTRUSTED -> R.string.health_problem_untrusted
+    HealthProblem.WENT_BACK -> R.string.health_problem_back
+    HealthProblem.NOT_ALLOWED, HealthProblem.NO_KEYS -> R.string.health_problem_waiting
+    HealthProblem.KEY_CHANGED -> R.string.health_problem_keeper
+    else -> R.string.health_problem_unreadable
+}
 
 /** Which other grown-ups look after a child's records. [first]: the records are only begun with this. */
 @Composable
