@@ -99,7 +99,7 @@ impl Kitchen {
             client_id: "lafamilia-android".to_owned(),
             redirect_uri: common::REDIRECT.to_owned(),
             app_version: "test".to_owned(),
-            allow_http: true,
+            plain_http: lafamilia_core::PlainHttp::Loopback,
         };
         let core = Core::open(config, web.clone(), Arc::new(Secrets::default())).unwrap();
         Self {

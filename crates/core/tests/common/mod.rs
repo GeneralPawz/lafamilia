@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use lafamilia_core::{
-    Core, CoreConfig, HttpHeader, HttpRequest, HttpResponse, SecureStore, StoreError, Transport,
-    TransportError,
+    Core, CoreConfig, HttpHeader, HttpRequest, HttpResponse, PlainHttp, SecureStore, StoreError,
+    Transport, TransportError,
 };
 
 pub const REDIRECT: &str = "io.generalpawz.lafamilia.dev:/oauth";
@@ -118,7 +118,7 @@ impl Phone {
             client_id: "lafamilia-android".to_owned(),
             redirect_uri: REDIRECT.to_owned(),
             app_version: "test".to_owned(),
-            allow_http: true,
+            plain_http: PlainHttp::Loopback,
         };
         Core::open(config, self.http.clone(), self.secrets.clone()).unwrap()
     }

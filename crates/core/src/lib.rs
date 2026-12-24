@@ -30,6 +30,7 @@ mod stock;
 mod tasks;
 mod upkeep;
 
+use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -107,8 +108,35 @@ pub struct CoreConfig {
     pub redirect_uri: String,
     /// The app's version, for the server's log.
     pub app_version: String,
-    /// Accept plain `http` servers. For development builds only.
-    pub allow_http: bool,
+    /// Which servers may be reached over plain `http`. Release builds say
+    /// [`PlainHttp::Never`].
+    pub plain_http: PlainHttp,
+}
+
+/// When the core accepts a server without TLS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PlainHttp {
+    /// Only `https`.
+    Never,
+    /// `http` too, but only to this machine: `localhost`, `127.0.0.0/8`,
+    /// `[::1]` and `10.0.2.2`, the Android emulator's name for its host. For
+    /// development builds; a phone reaches the machine's loopback through
+    /// `adb reverse`.
+    Loopback,
+}
+
+impl PlainHttp {
+    fn allows(self, host: Option<url::Host<&str>>) -> bool {
+        match (self, host) {
+            (Self::Never, _) | (_, None) => false,
+            (Self::Loopback, Some(host)) => match host {
+                url::Host::Domain(name) => name.eq_ignore_ascii_case("localhost"),
+                url::Host::Ipv4(ip) => ip.is_loopback() || ip == Ipv4Addr::new(10, 0, 2, 2),
+                url::Host::Ipv6(ip) => ip.is_loopback(),
+            },
+        }
+    }
 }
 
 /// An identity provider a server offers.
@@ -281,7 +309,7 @@ fn random_token() -> Result<String, CoreError> {
 /// What a typed or scanned address means: the server's origin. A scanned
 /// code is a link into the server (`…/connect`), and people type addresses
 /// without `https://`; only scheme, host and port count.
-fn normalise(address: &str, allow_http: bool) -> Result<String, CoreError> {
+fn normalise(address: &str, plain_http: PlainHttp) -> Result<String, CoreError> {
     let text = address.trim();
     if text.is_empty() || text.chars().any(char::is_whitespace) {
         return Err(CoreError::BadAddress);
@@ -294,7 +322,7 @@ fn normalise(address: &str, allow_http: bool) -> Result<String, CoreError> {
     let url = Url::parse(&with_scheme).map_err(|_| CoreError::BadAddress)?;
     match url.scheme() {
         "https" => {}
-        "http" if allow_http => {}
+        "http" if plain_http.allows(url.host()) => {}
         "http" => return Err(CoreError::Insecure),
         _ => return Err(CoreError::BadAddress),
     }
@@ -368,7 +396,7 @@ impl Core {
     /// Finds the La Familia server at an address that was typed or scanned,
     /// and remembers it. Connecting to another server than before signs out.
     pub async fn connect(&self, address: String) -> Result<ServerInfo, CoreError> {
-        let url = normalise(&address, self.config.allow_http)?;
+        let url = normalise(&address, self.config.plain_http)?;
 
         let response = self
             .send(
@@ -792,7 +820,7 @@ mod tests {
 
     #[test]
     fn an_address_is_reduced_to_the_servers_origin() {
-        let ok = |text: &str| normalise(text, false).unwrap();
+        let ok = |text: &str| normalise(text, PlainHttp::Never).unwrap();
         assert_eq!(ok("family.example.org"), "https://family.example.org");
         assert_eq!(
             ok("  https://family.example.org/  "),
@@ -813,15 +841,49 @@ mod tests {
     }
 
     #[test]
-    fn plain_http_needs_the_development_switch() {
-        assert_eq!(
-            normalise("http://10.0.0.5:8787", false),
-            Err(CoreError::Insecure)
-        );
-        assert_eq!(
-            normalise("http://10.0.0.5:8787/connect", true).unwrap(),
-            "http://10.0.0.5:8787"
-        );
+    fn plain_http_is_never_accepted_by_default() {
+        for text in [
+            "http://127.0.0.1:8787",
+            "http://localhost",
+            "http://[::1]:1",
+        ] {
+            assert_eq!(
+                normalise(text, PlainHttp::Never),
+                Err(CoreError::Insecure),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn loopback_allows_plain_http_to_this_machine_only() {
+        for (text, origin) in [
+            ("http://127.0.0.1:8787/connect", "http://127.0.0.1:8787"),
+            ("http://127.1.2.3:80", "http://127.1.2.3"),
+            ("http://localhost:5556", "http://localhost:5556"),
+            ("http://LOCALHOST:5556", "http://localhost:5556"),
+            ("http://[::1]:8787", "http://[::1]:8787"),
+            ("http://10.0.2.2:8787", "http://10.0.2.2:8787"),
+        ] {
+            assert_eq!(normalise(text, PlainHttp::Loopback).unwrap(), origin);
+        }
+        for text in [
+            "http://10.0.0.5:8787",
+            "http://10.0.2.3:8787",
+            "http://192.168.1.2",
+            "http://[fc00::1]",
+            "http://printer.local",
+            "http://localhost.example.org",
+            "http://128.0.0.1",
+        ] {
+            assert_eq!(
+                normalise(text, PlainHttp::Loopback),
+                Err(CoreError::Insecure),
+                "{text}"
+            );
+        }
+        // https needs no allowance, anywhere.
+        assert!(normalise("https://10.0.0.5", PlainHttp::Never).is_ok());
     }
 
     #[test]
@@ -835,7 +897,7 @@ mod tests {
             "https://user:pw@example.org",
         ] {
             assert_eq!(
-                normalise(text, true),
+                normalise(text, PlainHttp::Loopback),
                 Err(CoreError::BadAddress),
                 "{text:?}"
             );
