@@ -33,6 +33,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    // The colours and measures that `cargo xtask design` writes.
+    sourceSets["main"].kotlin.srcDir("src/generated/kotlin")
     testOptions {
         unitTests {
             isIncludeAndroidResources = true

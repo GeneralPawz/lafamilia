@@ -1,0 +1,72 @@
+# How La Familia looks, on Android and iPhone alike. `cargo xtask design`
+# writes each platform's constants from here and from the menu's colours
+# (crates/core/src/nav.rs).
+#
+# A screen belongs to a module and takes its tones from that module's colour:
+# the hue comes from the colour, lightness and chroma from the table below
+# (OKLCH: lightness 0 to 1, chroma from 0, a grey, to about 0.2). Screens of
+# no module (Today, Inbox, signing in) use `neutral`.
+#
+# The tests in xtask/src/design.rs hold every pair of text and ground to the
+# contrast that WCAG asks for (4.5), in light and in dark.
+
+# The ink of screens that belong to no module: hue, and how much of a tone's
+# chroma it takes.
+[neutral]
+hue = 265
+chroma = 0.45
+
+[tones.light]
+wash = [0.977, 0.008]        # the ground of a screen
+surface = [0.999, 0.001]     # cards and rows
+raised = [0.945, 0.016]      # fields, the bar below, quiet buttons
+line = [0.885, 0.016]
+ink = [0.225, 0.028]         # text
+ink_soft = [0.475, 0.028]    # text of second rank
+accent = [0.500, 0.140]      # what can be tapped, the main button
+on_accent = [0.995, 0.004]
+soft = [0.915, 0.052]        # badges, chosen things
+on_soft = [0.340, 0.105]
+
+[tones.dark]
+wash = [0.168, 0.014]
+surface = [0.218, 0.018]
+raised = [0.272, 0.022]
+line = [0.345, 0.022]
+ink = [0.945, 0.010]
+ink_soft = [0.745, 0.020]
+accent = [0.805, 0.110]
+on_accent = [0.205, 0.050]
+soft = [0.350, 0.072]
+on_soft = [0.920, 0.050]
+
+# What a state looks like, the same in every module: `soft` as the ground of
+# a label, `text` on it and on cards.
+[states]
+good = 152
+warn = 72
+alarm = 27
+
+[states.light]
+soft = [0.930, 0.060]
+text = [0.450, 0.125]
+
+[states.dark]
+soft = [0.330, 0.070]
+text = [0.850, 0.105]
+
+[space]
+xs = 4
+s = 8
+m = 12
+l = 16
+xl = 24
+xxl = 32
+page = 20        # from the screen's edge to its content
+
+[radius]
+inner = 6        # between rows of one group
+field = 16
+card = 22
+sheet = 30
+badge = 13

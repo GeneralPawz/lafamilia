@@ -2,6 +2,9 @@
 //! shell line.
 //!
 //! - `i18n`: writes the texts of `i18n/*.toml` as Android string resources.
+//! - `design`: writes `design/tokens.toml` as Kotlin constants.
+
+mod design;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -12,7 +15,8 @@ fn main() -> ExitCode {
     let step = std::env::args().nth(1);
     let result = match step.as_deref() {
         Some("i18n") => i18n(),
-        _ => Err("usage: cargo xtask i18n".to_owned()),
+        Some("design") => design::write(&root()),
+        _ => Err("usage: cargo xtask i18n | design".to_owned()),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

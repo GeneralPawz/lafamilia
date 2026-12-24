@@ -28,8 +28,9 @@ test: ## Everything that must pass before a change lands: format, lints, all Rus
 	$(CARGO) clippy -p lafamilia-core --all-targets -- -D warnings
 	$(CARGO) test --workspace
 
-bindings: ## Write what Android takes from Rust: the Kotlin bindings and the texts
+bindings: ## Write what Android takes from Rust: the Kotlin bindings, the texts and the colours
 	$(CARGO) run --quiet -p xtask -- i18n
+	$(CARGO) run --quiet -p xtask -- design
 	$(CARGO) build -p lafamilia-ffi --features bindgen
 	rm -rf $(BINDINGS)
 	target/debug/uniffi-bindgen generate $(HOST_LIB) --language kotlin --no-format --out-dir $(BINDINGS)

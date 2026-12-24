@@ -11,7 +11,8 @@
 pub struct NavModule {
     pub id: String,
     /// The module's colour as `0xRRGGBB`. It tints the module's stretch of
-    /// the outer ring.
+    /// the outer ring, and `cargo xtask design` derives the tones of the
+    /// module's screens from it.
     pub color: u32,
     /// The ids of the module's sections, in the order of the outer ring.
     pub sections: Vec<String>,
@@ -20,27 +21,27 @@ pub struct NavModule {
 const MODULES: &[(&str, u32, &[&str])] = &[
     (
         "tasks",
-        0x2E7D32,
+        0x1C8742,
         &["my_day", "all", "rotation", "routines", "rewards"],
     ),
     (
         "calendar",
-        0x1565C0,
+        0x2171CC,
         &["agenda", "week", "month", "birthdays", "feeds"],
     ),
     (
         "lists",
-        0xEF6C00,
+        0xB66C02,
         &["shopping", "wishlists", "custom", "gifts"],
     ),
     (
         "kitchen",
-        0xC62828,
+        0xCF432C,
         &["recipes", "meal_plan", "cook", "import"],
     ),
     (
         "home",
-        0x6D4C41,
+        0x6358BA,
         &[
             "view_3d",
             "plan",
@@ -52,17 +53,17 @@ const MODULES: &[(&str, u32, &[&str])] = &[
     ),
     (
         "inventory",
-        0x00838F,
+        0x07858A,
         &["places", "search", "scan", "expiring", "low_stock"],
     ),
     (
         "health",
-        0xAD1457,
+        0xC63B6F,
         &["overview", "fitness", "illness", "cycle", "emergency"],
     ),
     (
         "family",
-        0x6A1B9A,
+        0x8E3B94,
         &["members", "board", "documents", "contacts", "activity"],
     ),
 ];
