@@ -130,7 +130,7 @@ private fun TasksButton(scope: Scope) {
 fun entryTones(entry: AgendaEntry): Tones = when (entry.kind) {
     AgendaKind.TASK -> Look.of("tasks")
     AgendaKind.MAINTENANCE -> Look.of("home")
-    AgendaKind.BIRTHDAY -> Look.of("health")
+    AgendaKind.BIRTHDAY, AgendaKind.MEDICATION -> Look.of("health")
     AgendaKind.DOCUMENT -> Look.of("family")
     AgendaKind.EVENT -> entry.who.singleOrNull()?.let { personTones(it) } ?: Look.of("calendar")
 }
@@ -140,7 +140,7 @@ private fun entryIcon(kind: AgendaKind): ImageVector? = when (kind) {
     AgendaKind.MAINTENANCE -> Icons.Filled.Build
     AgendaKind.BIRTHDAY -> Icons.Filled.Cake
     AgendaKind.DOCUMENT -> Icons.Filled.Description
-    AgendaKind.EVENT -> null
+    AgendaKind.EVENT, AgendaKind.MEDICATION -> null
 }
 
 /** What was tapped in a calendar, shown in a sheet over it. */
@@ -163,6 +163,10 @@ fun OpenedSheet(scope: Scope, opened: Opened?, onDismiss: () -> Unit) {
         AgendaKind.MAINTENANCE -> LaunchedEffect(entry) {
             onDismiss()
             scope.nav.open("home_maintenance")
+        }
+        AgendaKind.MEDICATION -> LaunchedEffect(entry) {
+            onDismiss()
+            scope.nav.open("health_illness")
         }
     }
 }

@@ -61,8 +61,16 @@ pub use crate::folks::{
 };
 use crate::health::Ending;
 pub use crate::health::{
-    HealthArea, HealthMember, HealthProblem, HealthState, HealthVault, KeyTrust, VaultEntry,
-    VaultHandle, VaultRead, VaultReader,
+    CycleAccess, CycleDayDraft, CycleDayInfo, CycleForecastInfo, CycleOverview, CyclePeriod,
+    CycleRhythm, CycleSettings, DayMinutes, DaySteps, DoseInfo, DoseState, EpisodeDetail,
+    EpisodeDraft, EpisodeInfo, FitnessOverview, HealthArea, HealthMember, HealthPrefs,
+    HealthProblem, HealthState, HealthVault, IllnessOverview, ImportedData, ImportedEntry,
+    IntakeInfo, KeyTrust, MedicationDraft, MedicationInfo, PastCycle, SleepDraft, SleepInfo,
+    SportMinutes, StepsDraft, StepsInfo, SymptomDraft, SymptomInfo, TemperatureDraft,
+    TemperatureInfo, TimelineEntry, TimelineItem, VaccinationDraft, VaccinationInfo,
+    VaccinationState, VaultEntry, VaultHandle, VaultRead, VaultReader, VisitDraft, VisitInfo,
+    WeightDraft, WeightInfo, WorkoutDraft, WorkoutInfo, cycle_symptoms, illness_symptoms,
+    workout_sports,
 };
 pub use crate::home::{
     DraggedOutline, FurnitureInfo, HomePlan, OpeningInfo, OpeningSpot, OpeningType, PlanHit,

@@ -17,7 +17,12 @@
 //! counted, never dropped silently, and nothing is ever written under a key
 //! epoch lower than the highest one seen.
 
+mod cycle;
+mod fields;
+mod fitness;
+mod illness;
 mod keys;
+mod prefs;
 mod vault;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -31,6 +36,22 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Account, Core, CoreError, MemberRole};
 
+pub use cycle::{
+    CycleAccess, CycleDayDraft, CycleDayInfo, CycleForecastInfo, CycleOverview, CyclePeriod,
+    CycleRhythm, CycleSettings, PastCycle, cycle_symptoms,
+};
+pub use fitness::{
+    DayMinutes, DaySteps, FitnessOverview, ImportedData, ImportedEntry, SleepDraft, SleepInfo,
+    SportMinutes, StepsDraft, StepsInfo, WeightDraft, WeightInfo, WorkoutDraft, WorkoutInfo,
+    workout_sports,
+};
+pub use illness::{
+    DoseInfo, DoseState, EpisodeDetail, EpisodeDraft, EpisodeInfo, IllnessOverview, IntakeInfo,
+    MedicationDraft, MedicationInfo, SymptomDraft, SymptomInfo, TemperatureDraft, TemperatureInfo,
+    TimelineEntry, TimelineItem, VaccinationDraft, VaccinationInfo, VaccinationState, VisitDraft,
+    VisitInfo, illness_symptoms,
+};
+pub use prefs::HealthPrefs;
 pub use vault::{VaultEntry, VaultHandle, VaultRead};
 
 pub(crate) const KEY_KEYS: &str = "health_keys";

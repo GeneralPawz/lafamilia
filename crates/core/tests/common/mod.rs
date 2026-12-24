@@ -10,6 +10,8 @@ use lafamilia_core::{
     Transport, TransportError,
 };
 
+pub mod family;
+
 pub const REDIRECT: &str = "io.generalpawz.lafamilia.dev:/oauth";
 
 /// The platform's HTTP client, played by reqwest. It counts what it sends.

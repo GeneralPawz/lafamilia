@@ -43,6 +43,9 @@ pub enum AgendaKind {
     Maintenance,
     /// A paper that runs out.
     Document,
+    /// A dose of a medicine, from the health vaults. Its title is empty
+    /// unless the person turned discretion off.
+    Medication,
 }
 
 /// One thing on one day.
@@ -898,6 +901,7 @@ impl Core {
             })
             .chain(self.task_reminders(&space, &person, from_ms, to_ms, zone)?)
             .chain(self.document_reminders(&space, &person, from_ms, to_ms, zone)?)
+            .chain(self.medication_reminders(&person, from_ms, to_ms, zone)?)
             .collect();
         reminders.sort_by(|a, b| (a.at_ms, &a.key).cmp(&(b.at_ms, &b.key)));
         reminders.truncate(MAX_REMINDERS_LISTED);

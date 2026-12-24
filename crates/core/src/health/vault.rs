@@ -782,7 +782,12 @@ impl Core {
             )
             .await?;
         self.fetch_health().await?;
-        self.unlocked(|session, stored| self.put_reader(session, stored, &id, &with, &key))
+        self.unlocked(|session, stored| self.put_reader(session, stored, &id, &with, &key))?;
+        if area == HealthArea::CycleForecast {
+            // What a partner is shared exists from the first moment.
+            self.publish_forecast(&person)?;
+        }
+        Ok(())
     }
 
     /// Takes the key from somebody: the `reader` record goes first, so that

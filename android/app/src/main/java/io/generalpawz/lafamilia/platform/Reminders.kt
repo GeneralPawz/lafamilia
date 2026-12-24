@@ -91,6 +91,7 @@ object Reminders {
             AgendaKind.MAINTENANCE -> "home_maintenance"
             AgendaKind.DOCUMENT -> "family_documents"
             AgendaKind.EVENT -> "calendar_agenda"
+            AgendaKind.MEDICATION -> "health_illness"
         }
         val id = reminder.key.hashCode()
         val open = PendingIntent.getActivity(
@@ -108,7 +109,8 @@ object Reminders {
         }
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(reminder.title)
+            // A discreet medication reminder has no title: it says only that there is one.
+            .setContentTitle(if (reminder.kind == AgendaKind.MEDICATION) reminder.title.ifEmpty { context.getString(R.string.shell_reminders) } else reminder.title)
             .setContentText(listOfNotNull(kind, time, reminder.place.ifEmpty { null }).joinToString(" · "))
             .setWhen(reminder.startMs)
             .setCategory(if (reminder.kind == AgendaKind.TASK) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_EVENT)
