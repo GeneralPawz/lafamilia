@@ -814,3 +814,120 @@ async fn a_feed_with_tasks_lists_their_occurrences_for_the_person() {
     assert!(own.contains("Müll") && own.contains("Erledigt"));
     assert!(!own.contains("Bad"));
 }
+
+/// A repeating all-day event from long ago, every day, with texts of the
+/// given size.
+fn daily(text: &str) -> Vec<(&'static str, Value)> {
+    vec![
+        ("kind", json!("event")),
+        ("title", json!(text)),
+        ("note", json!(text)),
+        ("place", json!(text)),
+        ("start_day", json!("2020-01-01")),
+        ("end_day", json!("2020-01-01")),
+        ("repeat", json!({"unit": "day", "every": 1})),
+    ]
+}
+
+fn count(body: &str) -> usize {
+    body.matches("BEGIN:VEVENT").count()
+}
+
+#[tokio::test]
+async fn the_texts_of_an_entry_are_cut_to_a_sensible_size() {
+    let (family, mut rosa) = Family::start().await;
+    let household = family.household(&rosa).await;
+    let space = space_of(&household, SpaceKind::Household);
+    // 65,000 characters each is what one operation may hold.
+    rosa.write(&space, family.now(), "ev", &daily(&"x".repeat(65_000)))
+        .await;
+    let feed = rosa.make_feed(&space, "Familie", None).await.unwrap();
+    let body = family.read_text(&feed.url.unwrap()).await;
+    let unfolded = body.replace("\r\n ", "");
+    let longest = |label: &str| {
+        unfolded
+            .lines()
+            .filter_map(|line| line.strip_prefix(label))
+            .map(str::len)
+            .max()
+            .unwrap()
+    };
+    assert_eq!(longest("SUMMARY:"), 200);
+    assert_eq!(longest("LOCATION:"), 200);
+    assert_eq!(longest("DESCRIPTION:"), 1000);
+    assert!(count(&body) > 400);
+    assert!(body.len() < 1024 * 1024, "{}", body.len());
+}
+
+#[tokio::test]
+async fn a_feed_has_at_most_twenty_thousand_entries() {
+    let (family, mut rosa) = Family::start().await;
+    let household = family.household(&rosa).await;
+    let space = space_of(&household, SpaceKind::Household);
+    // 60 series of 431 days are 25,860 entries.
+    for n in 0..60 {
+        rosa.write(&space, family.now(), &format!("ev{n}"), &daily("Turnen"))
+            .await;
+    }
+    let feed = rosa.make_feed(&space, "Familie", None).await.unwrap();
+    let body = family.read_text(&feed.url.unwrap()).await;
+    assert_eq!(count(&body), 20_000);
+    assert!(body.ends_with("END:VCALENDAR\r\n"));
+    // The earliest days are what stays: the file starts a month back and
+    // does not reach the last days of the window.
+    let last = day_in(&family, 400).replace('-', "");
+    assert!(body.contains(&format!(
+        "DTSTART;VALUE=DATE:{}",
+        day_in(&family, -31).replace('-', "")
+    )));
+    assert!(!body.contains(&format!("DTSTART;VALUE=DATE:{last}")));
+}
+
+#[tokio::test]
+async fn a_feed_is_at_most_eight_megabytes() {
+    let (family, mut rosa) = Family::start().await;
+    let household = family.household(&rosa).await;
+    let space = space_of(&household, SpaceKind::Household);
+    // Entries of the largest size the texts allow, 60 series of them.
+    for n in 0..60 {
+        rosa.write(
+            &space,
+            family.now(),
+            &format!("ev{n}"),
+            &daily(&",".repeat(60_000)),
+        )
+        .await;
+    }
+    let feed = rosa.make_feed(&space, "Familie", None).await.unwrap();
+    let body = family.read_text(&feed.url.unwrap()).await;
+    assert!(body.len() <= 8 * 1024 * 1024, "{}", body.len());
+    assert!(body.len() > 2 * 1024 * 1024, "{}", body.len());
+    assert!(count(&body) < 20_000);
+    assert!(body.ends_with("END:VCALENDAR\r\n"));
+}
+
+#[tokio::test]
+async fn a_feed_that_was_just_made_is_served_again_but_never_stale() {
+    let (family, mut rosa) = Family::start().await;
+    let household = family.household(&rosa).await;
+    let space = space_of(&household, SpaceKind::Household);
+    let day = day_in(&family, 3);
+    rosa.write(&space, family.now(), "e1", &lunch(&day, "Erstes"))
+        .await;
+    let feed = rosa.make_feed(&space, "Familie", None).await.unwrap();
+    let url = feed.url.clone().unwrap();
+    let first = family.read_text(&url).await;
+    assert_eq!(family.read_text(&url).await, first);
+
+    // A change to the calendar shows at once, and so does an ended link.
+    rosa.write(&space, family.now(), "e2", &lunch(&day, "Zweites"))
+        .await;
+    let second = family.read_text(&url).await;
+    assert!(second.contains("Zweites") && !first.contains("Zweites"));
+    assert_eq!(
+        rosa.delete(&format!("/v1/spaces/{space}/feeds/{}", feed.id))
+            .await,
+        204
+    );
+    assert_eq!(family.read(&url).await.status(), 404);
+}

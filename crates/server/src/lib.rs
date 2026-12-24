@@ -73,6 +73,7 @@ pub struct Inner {
     pub clock: Clock,
     pub live: Arc<live::Live>,
     pub push: push::Push,
+    pub renders: feeds::Renders,
 }
 
 /// What every route works with. Cheap to clone.
@@ -127,6 +128,7 @@ impl AppState {
             clock: Clock::default(),
             live: Arc::default(),
             push,
+            renders: feeds::Renders::new(),
         })))
     }
 
