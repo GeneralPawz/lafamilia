@@ -20,6 +20,7 @@ order.
 | `crates/core` | The client engine in Rust. Android and iPhone both run it; they only draw, send requests and keep secrets. |
 | `crates/ffi` | The core as a native library, with Kotlin and Swift bindings written by UniFFI. |
 | `crates/server` | The server: one binary, one SQLite database. Signs people in with OpenID Connect (Keycloak, Authentik, Dex and the like). |
+| `crates/cli` | `lafamilia`, the core on the command line: for tests, scripting and the terminal. |
 | `crates/sync` | How edits from different devices become one state: clock, operations, merge. |
 | `crates/plan` | A home's floor plan: the rules of its geometry, what a touch on it means, and its 3D model. |
 | `crates/model` | Days, recurrence and calendar files: when a repeating thing falls, what an event looks like in another time zone, and the `.ics` text. Pure, shared by core and server. |
@@ -61,6 +62,26 @@ valid makes the server refuse to start.
 
 From source: `cargo run -p lafamilia-server -- serve`, with the same
 `LAFAMILIA_*` variables or a configuration file (`--config`).
+
+## Command line
+
+`lafamilia` is the same core as in the apps, with a terminal in front. It
+signs in through your browser, which is sent back to a port of `127.0.0.1`
+(RFC 8252), and keeps its state per profile in
+`$XDG_DATA_HOME/lafamilia/<profile>/`. `secrets.json` there holds the
+sign-in: treat it like a password. `--json` makes every command print JSON;
+exit codes are 0 done, 1 failed, 2 wrong usage or an ambiguous name, 3 not
+signed in.
+
+```sh
+lafamilia login https://familie.example.org      # opens nothing; add --open
+lafamilia task add "Müll jeden Dienstag um 8" && lafamilia sync
+lafamilia --json event list --days 14
+```
+
+`lafamilia --help` lists the rest: `task`, `event`, `find`, `invite`,
+`join`, `records` and `watch`. Run it against a development server with
+`--allow-http`.
 
 ## Develop
 

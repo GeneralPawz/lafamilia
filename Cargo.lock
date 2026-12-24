@@ -1512,6 +1512,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "lafamilia-cli"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "clap",
+ "jiff 1.1.1",
+ "lafamilia-api",
+ "lafamilia-core",
+ "lafamilia-server",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "url",
+]
+
+[[package]]
 name = "lafamilia-core"
 version = "0.1.0"
 dependencies = [
