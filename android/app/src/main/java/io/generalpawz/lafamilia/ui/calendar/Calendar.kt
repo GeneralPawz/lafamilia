@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Cake
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.outlined.CalendarMonth
+import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -103,7 +104,25 @@ fun zone(): String = ZoneId.systemDefault().id
 /** What is on from one day to another, from the core. */
 @Composable
 fun Scope.agenda(from: LocalDate, to: LocalDate): List<AgendaDay>? =
-    loaded(from, to) { core, space -> core.agenda(space, from.toString(), to.toString(), today(), zone()) }
+    loaded(from, to) { core, space -> core.agenda(space, from.toString(), to.toString(), today(), zone()) }?.let { days ->
+        // Daily chores would bury the events, so they come when asked for.
+        if (nav.withTasks) days else remember(days) {
+            days.map { day -> day.copy(entries = day.entries.filter { it.kind != AgendaKind.TASK && it.kind != AgendaKind.MAINTENANCE }) }
+                .filter { it.entries.isNotEmpty() }
+        }
+    }
+
+/** Shows or hides the tasks in a calendar. */
+@Composable
+private fun TasksButton(scope: Scope) {
+    val on = scope.nav.withTasks
+    RoundButton(
+        if (on) Icons.Filled.TaskAlt else Icons.Outlined.TaskAlt,
+        stringResource(if (on) R.string.calendar_hide_tasks else R.string.calendar_show_tasks),
+        { scope.nav.withTasks = !on },
+        chosen = on,
+    )
+}
 
 /** An entry's colours: those of the one person it is about, else those of what it is. */
 @Composable
@@ -205,7 +224,7 @@ fun Agenda(scope: Scope) {
     val days = scope.agenda(start, start.plusDays(90))
     var opened by remember { mutableStateOf<Opened?>(null) }
     val months = DateTimeFormatter.ofPattern("LLLL y")
-    Page(stringResource(R.string.nav_calendar_agenda), subtitle = longDay(start)) {
+    Page(stringResource(R.string.nav_calendar_agenda), subtitle = longDay(start), actions = { TasksButton(scope) }) {
         days ?: return@Page
         if (days.isEmpty()) {
             item(key = "empty") {
@@ -287,6 +306,7 @@ fun Month(scope: Scope) {
                     coroutines.launch { pager.animateScrollToPage(NOW) }
                 })
             }
+            TasksButton(scope)
         },
     ) {
         item(key = "grid") {
@@ -449,6 +469,7 @@ fun Week(scope: Scope) {
             if (pager.currentPage != NOW) {
                 RoundButton(Icons.Filled.Today, stringResource(R.string.calendar_today), { coroutines.launch { pager.animateScrollToPage(NOW) } })
             }
+            TasksButton(scope)
         }
         HorizontalPager(pager, Modifier.weight(1f)) { page ->
             val start = monday.plusWeeks((page - NOW).toLong())
@@ -551,7 +572,16 @@ private fun DayColumn(
                     .clickable { onOpen(slot.entry) }
                     .padding(horizontal = 3.dp, vertical = 2.dp),
             ) {
-                Text(slot.entry.title, fontSize = 11.sp, lineHeight = 13.sp, color = tones.onSoft, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
+                Text(
+                    slot.entry.title,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp, lineHeight = 13.sp,
+                        hyphens = androidx.compose.ui.text.style.Hyphens.Auto,
+                        lineBreak = androidx.compose.ui.text.style.LineBreak.Paragraph,
+                    ),
+                    color = tones.onSoft,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
         if (date == LocalDate.now()) {

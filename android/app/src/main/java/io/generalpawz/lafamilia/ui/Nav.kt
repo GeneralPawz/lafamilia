@@ -23,6 +23,9 @@ class Nav(routes: List<String> = listOf(TODAY), level: Int = 0) {
     /** The storey that the plan, the 3D view and the rooms show. */
     var level by mutableIntStateOf(level)
 
+    /** Whether the calendars show tasks among the events. */
+    var withTasks by mutableStateOf(false)
+
     /** The kind of thing being made in the sheet from below; `null`: none. */
     var adding by mutableStateOf<String?>(null)
 

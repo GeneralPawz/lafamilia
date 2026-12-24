@@ -30,6 +30,8 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         return try {
             if (core.status() !is Status.SignedIn) return Result.success()
             core.sync()
+            // What others planned rings on this phone too.
+            Reminders.plan(applicationContext, core)
             Result.success()
         } catch (_: CoreException.Offline) {
             Result.retry()

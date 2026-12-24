@@ -100,7 +100,7 @@ fun RoutineCards(scope: Scope, routines: List<RoutineToday>, modifier: Modifier 
             val all = routine.steps.size
             Row(
                 Modifier
-                    .width(210.dp)
+                    .then(if (routines.size == 1) Modifier.fillParentMaxWidth() else Modifier.width(210.dp))
                     .clip(RoundedCornerShape(Radius.card))
                     .background(tones.soft)
                     .clickable(role = Role.Button) { open = routine.id }

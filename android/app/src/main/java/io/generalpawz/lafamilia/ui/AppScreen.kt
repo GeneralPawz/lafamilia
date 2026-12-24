@@ -15,7 +15,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import io.generalpawz.lafamilia.AppModel
 import io.generalpawz.lafamilia.core.Status
 import io.generalpawz.lafamilia.ui.kit.LaFamiliaTheme
-import kotlinx.coroutines.delay
 
 /** Finds the family's server, signs in, and from then on shows the household. */
 @Composable
@@ -27,15 +26,9 @@ fun AppScreen(model: AppModel) {
     }
     when (val status = state.status) {
         is Status.SignedIn -> {
-            // While the app is in front, it exchanges with the server now and then.
             val lifecycle = LocalLifecycleOwner.current
             LaunchedEffect(lifecycle, status.account.personId) {
-                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                    while (true) {
-                        model.sync()
-                        delay(20_000)
-                    }
-                }
+                lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { model.stayCurrent() }
             }
             Shell(model, state, status.server, status.account)
         }

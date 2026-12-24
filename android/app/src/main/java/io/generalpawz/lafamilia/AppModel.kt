@@ -15,6 +15,8 @@ import io.generalpawz.lafamilia.core.MeterInfo
 import io.generalpawz.lafamilia.core.NavModule
 import io.generalpawz.lafamilia.core.Status
 import io.generalpawz.lafamilia.core.navigation
+import io.generalpawz.lafamilia.platform.Reminders
+import io.generalpawz.lafamilia.platform.SyncWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -23,6 +25,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -119,7 +123,10 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         exchange(it)
     }
 
-    fun signOut() = run(Busy.Working) { it.signOut() }
+    fun signOut() = run(Busy.Working) {
+        it.signOut()
+        SyncWorker.cancel(getApplication())
+    }
 
     fun forgetServer() = run(Busy.Working) { it.forgetServer() }
 
@@ -212,6 +219,28 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * Keeps the household current while the app is on screen: at once, when
+     * the server says that somebody changed something, and now and then in
+     * case the line to it is cut. What still waits when the app leaves the
+     * screen is sent from the background.
+     */
+    suspend fun stayCurrent() {
+        val app = getApplication<LaFamiliaApp>()
+        SyncWorker.schedule(app)
+        try {
+            coroutineScope {
+                launch { app.live.changes(withContext(Dispatchers.IO) { app.core }).collect { sync() } }
+                while (true) {
+                    sync()
+                    delay(if (_state.value.online == false) 15_000 else 120_000)
+                }
+            }
+        } finally {
+            if (_state.value.waiting > 0) SyncWorker.soon(app)
+        }
+    }
+
     /** Sends what waits and fetches what others did. Quiet: the screen keeps working meanwhile. */
     fun sync() {
         if (_state.value.status !is Status.SignedIn) return
@@ -272,6 +301,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     revision = it.revision + 1,
                 )
             }
+            if (shown.household != null) onCore { Reminders.plan(getApplication(), it) }
         } catch (e: CoreException) {
             _state.update { it.copy(error = e) }
         }

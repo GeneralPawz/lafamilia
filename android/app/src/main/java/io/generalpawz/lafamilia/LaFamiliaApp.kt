@@ -4,10 +4,14 @@ import android.app.Application
 import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreConfig
 import io.generalpawz.lafamilia.platform.KeystoreSecureStore
+import io.generalpawz.lafamilia.platform.Live
 import io.generalpawz.lafamilia.platform.OkHttpTransport
 import java.io.File
 
 open class LaFamiliaApp : Application() {
+    /** Tells while the app is open that others have changed something. */
+    val live: Live by lazy { Live(this) }
+
     /**
      * The engine that Android and iPhone share. Opening it reads the local
      * database and may create the Keystore key, so the first access belongs

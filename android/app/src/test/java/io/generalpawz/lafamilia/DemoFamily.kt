@@ -1,5 +1,7 @@
 package io.generalpawz.lafamilia
 
+import androidx.work.Configuration
+import androidx.work.WorkManager
 import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreConfig
 import io.generalpawz.lafamilia.core.HttpHeader
@@ -121,6 +123,13 @@ private fun json(value: Any, now: Long): String = when {
 /** The app with a core that a test chose. */
 class DemoApp : LaFamiliaApp() {
     override val core: Core get() = demo
+
+    override fun onCreate() {
+        super.onCreate()
+        // What Android starts by itself on a phone.
+        if (!WorkManager.isInitialized()) WorkManager.initialize(this, Configuration.Builder().build())
+    }
+
     companion object {
         lateinit var demo: Core
     }

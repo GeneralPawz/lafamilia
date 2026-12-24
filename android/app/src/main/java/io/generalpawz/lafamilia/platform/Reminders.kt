@@ -1,0 +1,168 @@
+package io.generalpawz.lafamilia.platform
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import io.generalpawz.lafamilia.LaFamiliaApp
+import io.generalpawz.lafamilia.MainActivity
+import io.generalpawz.lafamilia.R
+import io.generalpawz.lafamilia.core.AgendaKind
+import io.generalpawz.lafamilia.core.Core
+import io.generalpawz.lafamilia.core.CoreException
+import io.generalpawz.lafamilia.core.Reminder
+import io.generalpawz.lafamilia.core.Status
+import io.generalpawz.lafamilia.today
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.format.FormatStyle
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+/**
+ * Rings for events, birthdays and tasks. The core says what rings and when;
+ * this keeps one alarm for the next of them, shows what is due when it goes
+ * off, and sets the next.
+ */
+object Reminders {
+    private const val CHANNEL = "reminders"
+    private const val STORE = "reminders"
+    private const val SHOWN = "shown_until"
+    private const val DAY = 24 * 60 * 60 * 1000L
+
+    /** After a long time without a phone, what is older than this rings no more. */
+    private const val STALE = DAY / 2
+
+    fun allowed(context: Context): Boolean =
+        NotificationManagerCompat.from(context).areNotificationsEnabled() &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+
+    /** Shows what is due and sets the alarm for what comes next. Call it when records changed; it is cheap. */
+    fun plan(context: Context, core: Core) {
+        val store = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+        val now = System.currentTimeMillis()
+        val since = store.getLong(SHOWN, now).coerceIn(now - STALE, now)
+        val (due, coming) = upcoming(core, since, now + 7 * DAY).partition { it.atMs <= now }
+        if (allowed(context)) due.forEach { show(context, it) }
+        store.edit().putLong(SHOWN, now).apply()
+
+        val alarms = context.getSystemService(AlarmManager::class.java)
+        val alarm = PendingIntent.getBroadcast(
+            context, 0, Intent(context, ReminderReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        // Without anything to come, look again in a week.
+        val next = coming.minOfOrNull { it.atMs } ?: (now + 6 * DAY)
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()) {
+            alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm)
+        } else {
+            alarms.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm)
+        }
+    }
+
+    private fun upcoming(core: Core, from: Long, to: Long): List<Reminder> = try {
+        val me = (core.status() as? Status.SignedIn)?.account?.personId
+        val space = core.households().firstOrNull()?.sharedSpace
+        // The core's range starts with `from`, which has rung already.
+        if (me == null || space == null) emptyList() else core.reminders(space, me, from + 1, to, ZoneId.systemDefault().id)
+    } catch (_: CoreException) {
+        emptyList()
+    }
+
+    private fun show(context: Context, reminder: Reminder) {
+        val manager = NotificationManagerCompat.from(context)
+        manager.createNotificationChannel(
+            NotificationChannel(CHANNEL, context.getString(R.string.shell_reminders), NotificationManager.IMPORTANCE_HIGH),
+        )
+        val route = when (reminder.kind) {
+            AgendaKind.TASK -> "tasks_my_day"
+            AgendaKind.BIRTHDAY -> "calendar_birthdays"
+            AgendaKind.MAINTENANCE -> "home_maintenance"
+            AgendaKind.EVENT -> "calendar_agenda"
+        }
+        val id = reminder.key.hashCode()
+        val open = PendingIntent.getActivity(
+            context, id,
+            Intent(context, MainActivity::class.java).putExtra(MainActivity.ROUTE, route).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val start = Instant.ofEpochMilli(reminder.startMs).atZone(ZoneId.systemDefault())
+        val time = if (reminder.allDay) null else start.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT))
+        val kind = when (reminder.kind) {
+            AgendaKind.BIRTHDAY -> context.getString(R.string.calendar_birthday)
+            AgendaKind.TASK -> context.getString(R.string.calendar_task)
+            else -> null
+        }
+        val builder = NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(reminder.title)
+            .setContentText(listOfNotNull(kind, time, reminder.place.ifEmpty { null }).joinToString(" · "))
+            .setWhen(reminder.startMs)
+            .setCategory(if (reminder.kind == AgendaKind.TASK) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_EVENT)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            // On a locked phone only that there is something: the family's plans are nobody else's business.
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+        if (reminder.kind == AgendaKind.TASK) {
+            val done = Intent(context, ReminderReceiver::class.java)
+                .setAction(ReminderReceiver.DONE).putExtra(ReminderReceiver.TASK, reminder.id).putExtra(ReminderReceiver.NOTIFICATION, id)
+            builder.addAction(
+                0, context.getString(R.string.tasks_do),
+                PendingIntent.getBroadcast(context, id, done, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE),
+            )
+        }
+        try {
+            manager.notify(id, builder.build())
+        } catch (_: SecurityException) {
+            // Taken back between the question and now.
+        }
+    }
+}
+
+/** Wakes for the next reminder, after a restart or a change of the clock, and when a task is ticked in its notification. */
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext as LaFamiliaApp
+        val pending = goAsync()
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                if (intent.action == DONE) finish(app, intent)
+                Reminders.plan(app, app.core)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    private fun finish(app: LaFamiliaApp, intent: Intent) {
+        val task = intent.getStringExtra(TASK) ?: return
+        val core = app.core
+        try {
+            val me = (core.status() as? Status.SignedIn)?.account?.personId ?: return
+            val space = core.households().firstOrNull()?.sharedSpace ?: return
+            core.completeTask(space, task, me, today())
+            SyncWorker.soon(app)
+        } catch (_: CoreException) {
+            // Somebody was faster.
+        }
+        NotificationManagerCompat.from(app).cancel(intent.getIntExtra(NOTIFICATION, 0))
+    }
+
+    companion object {
+        const val DONE = "io.generalpawz.lafamilia.TASK_DONE"
+        const val TASK = "task"
+        const val NOTIFICATION = "notification"
+    }
+}

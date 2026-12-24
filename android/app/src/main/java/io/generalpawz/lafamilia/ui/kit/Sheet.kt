@@ -87,6 +87,7 @@ fun Sheet(
             Row(
                 Modifier.fillMaxWidth().padding(start = Space.xl, end = Space.l, bottom = Space.s),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.s),
             ) {
                 Text(
                     title,
@@ -199,7 +200,9 @@ fun PickLine(
     ) {
         Icon(icon, contentDescription = null, tint = Look.tones.inkSoft, modifier = Modifier.size(22.dp))
         Column(Modifier.weight(1f).padding(horizontal = Space.m, vertical = Space.s)) {
-            if (value != null) {
+            if (value != null && label.isEmpty()) {
+                Text(value, style = MaterialTheme.typography.bodyLarge, maxLines = 1)
+            } else if (value != null) {
                 Text(label, style = MaterialTheme.typography.bodySmall, color = Look.tones.inkSoft)
                 Text(value, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
             } else {

@@ -100,7 +100,8 @@ fun Pill(text: String, mood: Mood = Mood.Quiet, modifier: Modifier = Modifier, i
     }
 }
 
-private val PersonHues = listOf("calendar", "lists", "tasks", "health", "family", "inventory", "home", "kitchen")
+// The calendar's own blue comes last: there it stands for everybody.
+private val PersonHues = listOf("health", "lists", "tasks", "family", "inventory", "kitchen", "home", "calendar")
 
 /** A person's colour: the same everywhere, and nobody else's while the household has at most eight members. */
 @Composable

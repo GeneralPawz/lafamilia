@@ -1,5 +1,7 @@
 package io.generalpawz.lafamilia.ui
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -15,6 +17,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.HourglassBottom
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ProductionQuantityLimits
 import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +33,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
@@ -39,6 +43,7 @@ import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.AgendaKind
 import io.generalpawz.lafamilia.core.MaintenanceState
 import io.generalpawz.lafamilia.core.TaskState
+import io.generalpawz.lafamilia.platform.Reminders
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.calendar.EntryCard
 import io.generalpawz.lafamilia.ui.calendar.Opened
@@ -57,6 +62,7 @@ import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.QuietButton
+import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.group
 import io.generalpawz.lafamilia.ui.kit.section
@@ -106,6 +112,14 @@ fun Today(scope: Scope) {
     val tasks = day?.tasks.orEmpty().filter { it.state != TaskState.WHENEVER } + day?.done.orEmpty()
     var opened by remember { mutableStateOf<Opened?>(null) }
     var openTask by remember { mutableStateOf<String?>(null) }
+    // Asked where it matters: as soon as there is something to be reminded of.
+    val context = LocalContext.current
+    var declined by rememberSaveable { mutableStateOf(Reminders.allowed(context)) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        declined = true
+        scope.model.sync()
+    }
+    val askReminders = !declined && (todays.isNotEmpty() || tomorrows.isNotEmpty() || tasks.isNotEmpty())
     val eventsTitle = stringResource(R.string.shell_events)
     val tomorrowTitle = stringResource(R.string.calendar_tomorrow)
     val tasksTitle = stringResource(R.string.nav_tasks)
@@ -132,8 +146,26 @@ fun Today(scope: Scope) {
                 }
             }
         }
+        if (askReminders) {
+            item(key = "reminders") {
+                ListRow(
+                    stringResource(R.string.shell_reminders_off),
+                    supporting = stringResource(R.string.shell_reminders_off_text),
+                    leading = { Badge(Icons.Filled.NotificationsActive) },
+                    below = {
+                        Row(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                            SideButton(stringResource(R.string.shell_reminders_on), {
+                                if (android.os.Build.VERSION.SDK_INT >= 33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS) else declined = true
+                            })
+                            QuietButton(stringResource(R.string.shell_not_now), { declined = true }, mood = Mood.Quiet)
+                        }
+                    },
+                    modifier = Modifier.padding(top = Space.s),
+                )
+            }
+        }
         if (!day?.routines.isNullOrEmpty()) {
-            item(key = "routines") { RoutineCards(scope, day!!.routines, Modifier.padding(top = Space.s)) }
+            item(key = "routines") { RoutineCards(scope, day.routines, Modifier.padding(top = Space.s)) }
         }
         if (todays.isNotEmpty()) {
             section(eventsTitle) {
