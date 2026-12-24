@@ -12,6 +12,7 @@
 //! has none.
 
 mod calendar;
+pub mod cycle;
 mod day;
 mod event;
 mod ics;
