@@ -221,5 +221,7 @@ private fun problem(state: UiState): String? {
         is CoreException.Invalid -> stringResource(R.string.app_error_generic, error.reason)
         is CoreException.Storage -> stringResource(R.string.app_error_generic, error.reason)
         is CoreException.Health -> stringResource(R.string.app_error_generic, "health ${error.problem}")
+        // The screen that asks, then calls allowHealthWipe, is the user's to write.
+        is CoreException.HealthOfOther -> stringResource(R.string.app_error_generic, "health of ${error.name}")
     }
 }
