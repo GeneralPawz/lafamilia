@@ -16,6 +16,7 @@ mod day;
 mod event;
 mod ics;
 mod quick;
+pub mod recipe;
 mod repeat;
 mod task;
 mod taskrec;
