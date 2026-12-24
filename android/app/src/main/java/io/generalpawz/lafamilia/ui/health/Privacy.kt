@@ -98,16 +98,8 @@ fun Privacy(scope: Scope) {
     var sharing by remember { mutableStateOf<Pair<String, HealthArea>?>(null) }
     var checking by remember { mutableStateOf(false) }
     var newKey by remember { mutableStateOf(false) }
-    var recovery by remember { mutableStateOf<String?>(null) }
     var scanned by remember { mutableStateOf<String?>(null) }
     val scanPhone = rememberScanner(stringResource(R.string.health_link_scan), onlyQr = true) { scanned = it }
-    recovery?.let { key ->
-        RecoveryPage(key, onDone = {
-            recovery = null
-            coroutines.launch { scope.model.read { core, _ -> core.healthRecoveryConfirmed() } }
-        })
-        return
-    }
     val prefs = scope.loaded(changes) { core, _ -> core.healthPrefs() }
     fun prefer(new: HealthPrefs) {
         scope.model.change(onDone = { changes++ }) { core, _ -> core.setHealthPrefs(new) }
@@ -170,7 +162,7 @@ fun Privacy(scope: Scope) {
     if (newKey) {
         Sheet(stringResource(R.string.health_new_key), onDismiss = { newKey = false }, save = stringResource(R.string.health_new_key_do), onSave = {
             newKey = false
-            coroutines.launch { recovery = scope.model.read { core, _ -> core.healthNewRecoveryKey() } }
+            scope.model.makeRecoveryKey { it.healthNewRecoveryKey() }
         }) { Text(stringResource(R.string.health_new_key_why), style = MaterialTheme.typography.bodyLarge) }
     }
     scanned?.let { code ->

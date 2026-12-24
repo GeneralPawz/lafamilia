@@ -5,11 +5,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -31,25 +26,15 @@ import io.generalpawz.lafamilia.ui.kit.groupShape
 import io.generalpawz.lafamilia.ui.kit.section
 import io.generalpawz.lafamilia.ui.loaded
 import java.time.LocalDate
-import kotlinx.coroutines.launch
 
 /** How things stand today, area by area, and what others share. */
 @Composable
 fun HealthOverview(scope: Scope, recoveryConfirmed: Boolean) {
     val me = scope.account.personId
-    val coroutines = rememberCoroutineScope()
     val fitness = scope.loaded { core, _ -> core.fitnessOverview(me, today(), here()) }
     val illness = scope.loaded { core, _ -> core.illnessOverview(me, today(), here()) }
     val cycle = scope.loaded { core, _ -> core.cycleOverview(me, today()) }
     val vaults = scope.loaded { core, _ -> core.healthVaults() }.orEmpty()
-    var recovery by remember { mutableStateOf<String?>(null) }
-    recovery?.let { key ->
-        RecoveryPage(key, onDone = {
-            recovery = null
-            scope.model.change { core, _ -> core.healthRecoveryConfirmed() }
-        })
-        return
-    }
     val doses = stringResource(R.string.health_doses)
     val areas = stringResource(R.string.health_areas)
     val shared = stringResource(R.string.health_shared_with_you)
@@ -63,9 +48,7 @@ fun HealthOverview(scope: Scope, recoveryConfirmed: Boolean) {
                     stringResource(R.string.health_recovery_missing_title), supporting = stringResource(R.string.health_recovery_missing), whole = true,
                     leading = { Badge(Icons.Filled.Key) },
                     below = {
-                        SideButton(stringResource(R.string.health_recovery_missing_do), {
-                            coroutines.launch { recovery = scope.model.read { core, _ -> core.healthNewRecoveryKey() } }
-                        }, modifier = Modifier.padding(top = Space.s))
+                        SideButton(stringResource(R.string.health_recovery_missing_do), { scope.model.makeRecoveryKey { it.healthNewRecoveryKey() } }, modifier = Modifier.padding(top = Space.s))
                     },
                     modifier = Modifier.padding(top = Space.s),
                 )

@@ -8,6 +8,7 @@ import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreException
 import io.generalpawz.lafamilia.core.HomePlan
 import io.generalpawz.lafamilia.core.HouseholdInfo
+import io.generalpawz.lafamilia.core.ImportedEntry
 import io.generalpawz.lafamilia.core.InvitationInfo
 import io.generalpawz.lafamilia.core.MaintenanceInfo
 import io.generalpawz.lafamilia.core.ManualInfo
@@ -271,6 +272,38 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             left = SystemClock.elapsedRealtime()
             if (_state.value.waiting > 0) SyncWorker.soon(app)
         }
+    }
+
+    /** The recovery key while it waits to be written down. In memory only, and not a screen's to lose. */
+    val recovery = MutableStateFlow<String?>(null)
+
+    /** Keys are being made: until then nobody asks how things stand. */
+    val makingKeys = MutableStateFlow(false)
+
+    /** Makes a recovery key, by setting health up, starting over or replacing the old one. */
+    fun makeRecoveryKey(make: suspend (Core) -> String) {
+        if (makingKeys.value) return
+        makingKeys.value = true
+        viewModelScope.launch {
+            read { core, _ -> make(core) }?.let { recovery.value = it }
+            makingKeys.value = false
+            show()
+        }
+    }
+
+    fun recoveryWritten() {
+        recovery.value = null
+        change { core, _ -> core.healthRecoveryConfirmed() }
+    }
+
+    /** Takes over health entries that other apps have noted; nothing moves on screen unless some are new. */
+    suspend fun take(person: String, entries: List<ImportedEntry>) {
+        val new = try {
+            onCore { it.fitnessImport(person, entries) }
+        } catch (_: CoreException) {
+            0u
+        }
+        if (new > 0u) sync()
     }
 
     /** When the app left the screen last; 0: not yet. */

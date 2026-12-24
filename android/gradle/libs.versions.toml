@@ -1,4 +1,5 @@
 [versions]
+health-connect = "1.1.0"
 agp = "9.5.3"
 kotlin = "2.5.0"
 compose-bom = "2026.12.00"
@@ -18,6 +19,7 @@ robolectric = "4.18.1"
 roborazzi = "1.83.0"
 
 [libraries]
+health-connect = { module = "androidx.health.connect:connect-client", version.ref = "health-connect" }
 compose-bom = { module = "androidx.compose:compose-bom", version.ref = "compose-bom" }
 compose-material3 = { module = "androidx.compose.material3:material3" }
 compose-ui = { module = "androidx.compose.ui:ui" }

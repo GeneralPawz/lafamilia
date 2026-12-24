@@ -1,5 +1,6 @@
 package io.generalpawz.lafamilia.ui.health
 
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,10 +18,12 @@ import androidx.compose.material.icons.filled.Pool
 import androidx.compose.material.icons.filled.SelfImprovement
 import androidx.compose.material.icons.filled.Sports
 import androidx.compose.material.icons.filled.SportsSoccer
+import androidx.compose.material.icons.filled.Watch
 import androidx.compose.material.icons.outlined.FitnessCenter
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -36,6 +39,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.health.connect.client.PermissionController
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.HealthArea
 import io.generalpawz.lafamilia.core.SleepDraft
@@ -45,6 +49,7 @@ import io.generalpawz.lafamilia.core.WeightInfo
 import io.generalpawz.lafamilia.core.WorkoutDraft
 import io.generalpawz.lafamilia.core.WorkoutInfo
 import io.generalpawz.lafamilia.core.workoutSports
+import io.generalpawz.lafamilia.platform.HealthConnect
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.dayText
@@ -113,6 +118,7 @@ fun Fitness(scope: Scope) {
     var weight by remember { mutableStateOf<WeightInfo?>(null) }
     var sleep by remember { mutableStateOf<SleepInfo?>(null) }
     val latest = stringResource(R.string.health_workouts)
+    val connect = rememberConnect(scope, whose.id)
     Page(stringResource(R.string.nav_health_fitness)) {
         item(key = "whose") { whose.choose() }
         overview ?: return@Page
@@ -126,6 +132,7 @@ fun Fitness(scope: Scope) {
                     action = stringResource(R.string.health_workout_new).takeIf { overview.canWrite }, onAction = { scope.nav.adding = "workout" },
                 )
             }
+            if (connect != null) item(key = "connect") { connect() }
             return@Page
         }
         item(key = "week") {
@@ -190,6 +197,7 @@ fun Fitness(scope: Scope) {
                 )
             }
         }
+        if (connect != null) item(key = "connect") { connect() }
         if (!workouts.isNullOrEmpty()) {
             section(latest)
             group(workouts.sortedByDescending { it.at }, key = { it.id }) { each, shape ->
@@ -209,6 +217,40 @@ fun Fitness(scope: Scope) {
     workout?.let { WorkoutSheet(scope, whose.id, it, onDismiss = { workout = null }) }
     weight?.let { WeightSheet(scope, whose.id, it, onDismiss = { weight = null }) }
     sleep?.let { SleepSheet(scope, whose.id, it, onDismiss = { sleep = null }) }
+}
+
+/**
+ * Takes over what other apps have noted, each time the person opens their
+ * own fitness; before they have allowed it, a row that offers to. `null`
+ * where there is nothing to offer.
+ */
+@Composable
+private fun rememberConnect(scope: Scope, person: String): (@Composable () -> Unit)? {
+    val context = LocalContext.current
+    val connect = remember { HealthConnect(context.applicationContext) }
+    var allowed by remember { mutableStateOf<Boolean?>(null) }
+    val mine = person == scope.account.personId && remember { connect.available }
+    LaunchedEffect(mine, allowed) {
+        if (!mine) return@LaunchedEffect
+        // Another app answers here, and it may be missing, asleep or being updated.
+        runCatching {
+            if (connect.allowed().isEmpty()) {
+                allowed = false
+                return@runCatching
+            }
+            allowed = true
+            val found = connect.read(30)
+            if (found.isNotEmpty()) scope.model.take(person, found)
+        }
+    }
+    val ask = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted -> if (granted.isNotEmpty()) allowed = true }
+    if (!mine || allowed != false) return null
+    return {
+        ListRow(
+            stringResource(R.string.health_connect), supporting = stringResource(R.string.health_connect_text), whole = true,
+            leading = { Badge(Icons.Filled.Watch) }, onClick = { ask.launch(HealthConnect.PERMISSIONS) }, modifier = Modifier.padding(top = Space.m),
+        )
+    }
 }
 
 @Composable

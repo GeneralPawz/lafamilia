@@ -27,6 +27,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,11 +103,10 @@ fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfir
     var state by remember { mutableStateOf<HealthState?>(null) }
     // The person wants to be asked for a finger or the pin first.
     var asks by remember { mutableStateOf(false) }
-    // The recovery key, while it is on screen: never saved anywhere.
-    var recovery by remember { mutableStateOf<String?>(null) }
+    val recovery by scope.model.recovery.collectAsState()
     // Until the server's answer is in, nobody makes or replaces keys.
     var busy by remember { mutableStateOf(true) }
-    var making by remember { mutableStateOf(false) }
+    val making by scope.model.makingKeys.collectAsState()
     val coroutines = rememberCoroutineScope()
     fun act(block: suspend () -> HealthState?) {
         busy = true
@@ -115,7 +115,8 @@ fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfir
             busy = false
         }
     }
-    LaunchedEffect(scope.state.revision) {
+    LaunchedEffect(scope.state.revision, making) {
+        if (making) return@LaunchedEffect
         val now = scope.model.read { core, _ -> core.healthState() }
         asks = scope.model.read { core, _ -> core.healthPrefs().askToUnlock } ?: false
         state = if (now is HealthState.Locked && !asks) scope.model.read { core, _ -> core.healthUnlock() } else now
@@ -127,10 +128,7 @@ fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfir
     }
 
     recovery?.let { key ->
-        RecoveryPage(key, onDone = {
-            recovery = null
-            act { scope.model.read { core, _ -> core.healthRecoveryConfirmed(); core.healthState() } }
-        })
+        RecoveryPage(key, onDone = scope.model::recoveryWritten)
         return
     }
     when (val now = state) {
@@ -141,28 +139,17 @@ fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfir
             if (asks) Unseen()
             content(now.recoveryConfirmed)
         }
-        HealthState.NotSetUp -> Welcome(title, busy, making) {
-            making = true
-            act {
-                scope.model.read { core, _ ->
-                    recovery = core.healthSetUp()
-                    core.healthState()
-                }.also { making = false }
-            }
+        HealthState.NotSetUp -> Welcome(title, busy || making, making) {
+            scope.model.makeRecoveryKey { it.healthSetUp() }
         }
         is HealthState.WaitingForLink -> LinkPage(scope, now, onState = { state = it })
         HealthState.KeysElsewhere, HealthState.KeysReplaced -> Bring(
             replaced = now is HealthState.KeysReplaced,
-            busy = busy,
+            busy = busy || making,
             onLink = { act { scope.model.read { core, _ -> core.healthBeginLink() } } },
             onRecover = { typed -> act { scope.model.read { core, _ -> core.healthRecover(typed) } } },
             onStartOver = {
-                act {
-                    scope.model.read { core, _ ->
-                        recovery = core.healthStartOver()
-                        core.healthState()
-                    }
-                }
+                scope.model.makeRecoveryKey { it.healthStartOver() }
             },
         )
     }

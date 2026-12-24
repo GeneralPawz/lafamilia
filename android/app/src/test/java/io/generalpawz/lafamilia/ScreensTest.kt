@@ -72,13 +72,16 @@ class ScreensTest {
     }
 
     /** Waits until a text is on screen: what the core answers comes from another thread. */
-    private fun see(text: String) =
+    private fun see(text: String) = try {
         compose.waitUntilAtLeastOneExists(hasText(text, substring = true), timeoutMillis = 10_000)
+    } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+        // What was there instead says more than the text that was not.
+        captureScreenRoboImage(File(System.getProperty("lafamilia.shots")!!, "failed.png").path)
+        throw e
+    }
 
     private fun setUpHealth() {
         compose.waitUntilAtLeastOneExists(hasText("Einrichten") and isEnabled(), timeoutMillis = 10_000)
-        // The first sync is still under way, and until #34 it may get in between.
-        Thread.sleep(1_500)
         tap("Einrichten")
     }
 
