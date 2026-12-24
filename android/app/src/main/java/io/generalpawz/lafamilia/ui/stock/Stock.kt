@@ -490,7 +490,7 @@ fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, 
         canSave = name.isNotBlank() && amount != null && amount >= 0 && least != null && least >= 0,
         onSave = {
             onDismiss()
-            val draft = ItemDraft(item?.id.orEmpty(), name, unit, amount ?: 0.0, least ?: 0.0, bestBefore, barcode, note, place)
+            val draft = ItemDraft(item?.id.orEmpty(), name, unit, amount ?: 0.0, least ?: 0.0, bestBefore, barcode, note, place, item?.photo.orEmpty())
             scope.model.change(onDone = {
                 // A thing made elsewhere: show where it went.
                 if (item == null && scope.state.moduleOf(scope.nav.section) != "inventory") scope.nav.open("inventory_places", place)

@@ -85,7 +85,7 @@ enum class Stage { Fresh, SignedOut, NoHousehold, EmptyHome, Full }
 fun demoCore(stage: Stage): Core {
     val dir = Files.createTempDirectory("lafamilia-shots").toFile().apply { deleteOnExit() }
     val core = Core.open(
-        CoreConfig(File(dir, "app.db").path, "lafamilia-android", REDIRECT, "test", PlainHttp.NEVER),
+        CoreConfig(File(dir, "app.db").path, "lafamilia-android", REDIRECT, File(dir, "photos").path, "test", PlainHttp.NEVER),
         DemoServer(household = stage >= Stage.EmptyHome),
         Memory(),
     )

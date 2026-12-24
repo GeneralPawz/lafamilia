@@ -386,6 +386,8 @@ fun RecipeSheet(scope: Scope, draft: RecipeDraft?, above: (@Composable () -> Uni
                 prep.toUIntOrNull() ?: 0u, cook.toUIntOrNull() ?: 0u,
                 tags.split(',').map { it.trim() }.filter { it.isNotEmpty() }, draft?.source.orEmpty(), lines,
                 steps.split(Regex("\n\\s*\n")).map { it.trim() }.filter { it.isNotEmpty() },
+                // No screen for photos yet: an edit keeps the one it found.
+                draft?.photo.orEmpty(),
             )
             var made: String? = null
             scope.model.change(onDone = { if (new) scope.nav.open("kitchen_recipes", made) }) { core, space -> made = core.saveRecipe(space, saved, scope.account.personId) }

@@ -11,6 +11,7 @@ use lafamilia_model::Day;
 use serde_json::{Value, json};
 
 use crate::home::{named, number, text};
+use crate::photos::{photo_change, photo_in, photo_of};
 use crate::{Core, CoreError, PlaceStep};
 
 const CONTACT: &str = "contact";
@@ -132,6 +133,8 @@ pub struct DocumentInfo {
     /// Days from today to the last day; negative once it has passed.
     pub days_left: Option<i32>,
     pub state: DocumentState,
+    /// The name of its photo (see [`Core::photo_path`]); empty: none.
+    pub photo: String,
 }
 
 /// A document as the person entered it. An empty `id` makes a new one.
@@ -149,6 +152,10 @@ pub struct DocumentDraft {
     pub remind_days: u32,
     pub place: String,
     pub note: String,
+    /// The name of its photo from [`Core::add_photo`]; empty: none. Saving
+    /// with another one replaces it, so a paper that has a photo is saved
+    /// with it.
+    pub photo: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -557,6 +564,7 @@ impl Core {
                     note: text(&record, "note").unwrap_or_default(),
                     days_left,
                     state: document_state(days_left, remind_days),
+                    photo: photo_in(&record),
                 }
             })
             .collect();
@@ -590,6 +598,7 @@ impl Core {
             "" => String::new(),
             day => day_of(day, "the last day of a document")?.to_string(),
         };
+        let photo = photo_of(&draft.photo)?;
         let place = draft.place.trim().to_owned();
         if !place.is_empty()
             && !self
@@ -599,7 +608,7 @@ impl Core {
         {
             return Err(invalid("there is no such place"));
         }
-        let fields = vec![
+        let mut fields = vec![
             ("name", json!(named(&draft.name)?)),
             ("type", json!(draft.kind)),
             ("who", json!(people_of(&draft.who)?)),
@@ -610,9 +619,11 @@ impl Core {
             ("note", json!(short(&draft.note, 2000, "a note")?)),
         ];
         if draft.id.is_empty() {
+            fields.extend(photo_change(None, &photo));
             return self.create(&space, DOCUMENT, fields);
         }
         let record = self.one(&space, DOCUMENT, &draft.id)?;
+        fields.extend(photo_change(Some(&record), &photo));
         let changed: Vec<_> = fields
             .into_iter()
             .filter(|(field, value)| record.get(field) != Some(value))

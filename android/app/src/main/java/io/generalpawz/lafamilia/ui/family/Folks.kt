@@ -337,7 +337,7 @@ fun DocumentSheet(scope: Scope, document: DocumentInfo?, above: (@Composable () 
         canSave = name.isNotBlank(),
         onSave = {
             onDismiss()
-            val draft = DocumentDraft(document?.id.orEmpty(), name, kind, who, number, until.orEmpty(), ahead.toUInt(), place.orEmpty(), note)
+            val draft = DocumentDraft(document?.id.orEmpty(), name, kind, who, number, until.orEmpty(), ahead.toUInt(), place.orEmpty(), note, document?.photo.orEmpty())
             scope.model.change(onDone = { if (document == null && scope.nav.section != "family_documents") scope.nav.open("family_documents") }) { core, space -> core.saveDocument(space, draft) }
         },
         onDelete = document?.takeIf { scope.canEdit }?.let {

@@ -132,6 +132,8 @@ pub struct DoneRecord {
     pub skipped: bool,
     pub checked_by: String,
     pub refused: bool,
+    /// The name of the photo that shows it was done; empty: none.
+    pub photo: String,
 }
 
 impl DoneRecord {
@@ -157,6 +159,7 @@ impl DoneRecord {
             skipped: flag(record, "skipped"),
             checked_by: text(record, "checked_by").unwrap_or_default(),
             refused: flag(record, "refused"),
+            photo: text(record, "photo").unwrap_or_default(),
         })
     }
 

@@ -24,6 +24,7 @@ mod kitchen;
 mod lists;
 mod local;
 mod nav;
+mod photos;
 mod platform;
 mod quick;
 mod repeat;
@@ -111,6 +112,9 @@ pub struct CoreConfig {
     pub client_id: String,
     /// Where the browser hands a finished sign-in back to the app.
     pub redirect_uri: String,
+    /// The folder for photos, in the app's private files: the core keeps
+    /// them under it by space and name, and may delete what it finds there.
+    pub files_dir: String,
     /// The app's version, for the server's log.
     pub app_version: String,
     /// Which servers may be reached over plain `http`. Release builds say
@@ -301,6 +305,8 @@ pub struct Core {
     tokens: async_lock::Mutex<Tokens>,
     /// Held while a sync runs: one at a time.
     syncing: async_lock::Mutex<()>,
+    /// The photos being downloaded, so that each is downloaded once.
+    downloads: photos::Downloads,
 }
 
 fn random_token() -> Result<String, CoreError> {
@@ -369,6 +375,11 @@ impl Core {
         transport: Arc<dyn Transport>,
         secrets: Arc<dyn SecureStore>,
     ) -> Result<Arc<Self>, CoreError> {
+        if config.files_dir.trim().is_empty() {
+            return Err(CoreError::Invalid {
+                reason: "files_dir is missing: the folder for photos".to_owned(),
+            });
+        }
         let local = Local::open(&config.db_path)?;
         Ok(Arc::new(Self {
             config,
@@ -377,6 +388,7 @@ impl Core {
             secrets,
             tokens: async_lock::Mutex::new(Tokens::default()),
             syncing: async_lock::Mutex::new(()),
+            downloads: photos::Downloads::default(),
         }))
     }
 
@@ -638,6 +650,7 @@ impl Core {
     fn clear_session(&self, tokens: &mut Tokens) -> Result<(), CoreError> {
         *tokens = Tokens::default();
         self.local.clear_family()?;
+        self.keep_photos_of(&[])?;
         self.local.remove(family::KEY_HOUSEHOLDS)?;
         self.local.remove(family::KEY_PENDING_INVITATION)?;
         self.local.remove(KEY_ACCOUNT)?;
@@ -709,17 +722,20 @@ impl Core {
         Ok(self.transport.send(request).await?)
     }
 
-    async fn send_json(
+    /// A request with the access token. `body` is a content type and the
+    /// bytes; `accept` is what the answer should be.
+    async fn send_with(
         &self,
         method: &str,
         url: &str,
         token: &str,
-        json: Option<&[u8]>,
+        accept: &str,
+        body: Option<(&str, &[u8])>,
     ) -> Result<HttpResponse, CoreError> {
         let mut headers = vec![
             HttpHeader {
                 name: "Accept".to_owned(),
-                value: "application/json".to_owned(),
+                value: accept.to_owned(),
             },
             HttpHeader {
                 name: "User-Agent".to_owned(),
@@ -730,17 +746,17 @@ impl Core {
                 value: format!("Bearer {token}"),
             },
         ];
-        if json.is_some() {
+        if let Some((content_type, _)) = body {
             headers.push(HttpHeader {
                 name: "Content-Type".to_owned(),
-                value: "application/json".to_owned(),
+                value: content_type.to_owned(),
             });
         }
         let request = HttpRequest {
             method: method.to_owned(),
             url: url.to_owned(),
             headers,
-            body: json.map(<[u8]>::to_vec),
+            body: body.map(|(_, bytes)| bytes.to_vec()),
         };
         Ok(self.transport.send(request).await?)
     }
@@ -803,13 +819,26 @@ impl Core {
         url: &str,
         json: Option<&[u8]>,
     ) -> Result<HttpResponse, CoreError> {
+        let body = json.map(|bytes| ("application/json", bytes));
+        self.authorized_with(method, url, "application/json", body)
+            .await
+    }
+
+    /// Like [`Core::authorized`], for a body and an answer of any type.
+    pub(crate) async fn authorized_with(
+        &self,
+        method: &str,
+        url: &str,
+        accept: &str,
+        body: Option<(&str, &[u8])>,
+    ) -> Result<HttpResponse, CoreError> {
         let token = self.access_token(None).await?;
-        let response = self.send_json(method, url, &token, json).await?;
+        let response = self.send_with(method, url, &token, accept, body).await?;
         if response.status != 401 {
             return Ok(response);
         }
         let token = self.access_token(Some(&token)).await?;
-        let response = self.send_json(method, url, &token, json).await?;
+        let response = self.send_with(method, url, &token, accept, body).await?;
         if response.status == 401 {
             let mut tokens = self.tokens.lock().await;
             self.clear_session(&mut tokens)?;

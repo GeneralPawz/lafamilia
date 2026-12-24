@@ -113,13 +113,19 @@ impl Phone {
 
     /// Starts the app.
     pub fn start(&self) -> Arc<Core> {
+        self.start_with(self.http.clone())
+    }
+
+    /// Starts the app on a transport of the test's own.
+    pub fn start_with(&self, transport: Arc<dyn Transport>) -> Arc<Core> {
         let config = CoreConfig {
             db_path: self.dir.path().join("app.db").to_str().unwrap().to_owned(),
             client_id: "lafamilia-android".to_owned(),
             redirect_uri: REDIRECT.to_owned(),
+            files_dir: self.dir.path().join("photos").to_str().unwrap().to_owned(),
             app_version: "test".to_owned(),
             plain_http: PlainHttp::Loopback,
         };
-        Core::open(config, self.http.clone(), self.secrets.clone()).unwrap()
+        Core::open(config, transport, self.secrets.clone()).unwrap()
     }
 }

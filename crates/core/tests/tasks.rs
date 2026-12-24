@@ -1279,3 +1279,52 @@ fn a_completion_remembers_the_name_the_task_had() {
         .unwrap();
     assert_eq!(done["name"], "Alter Name");
 }
+
+#[test]
+fn a_completion_carries_a_photo_as_proof_which_the_adult_sees() {
+    let house = House::new();
+    let task = house.save(TaskDraft {
+        points: 10,
+        check: true,
+        ..weekly("Zimmer", "2026-12-21")
+    });
+    let proof = "c".repeat(64);
+    // A name that is no photo is refused, and nothing is done.
+    assert!(matches!(
+        house.core.complete_task_with(
+            space(),
+            task.clone(),
+            "ann".to_owned(),
+            day("2026-12-21"),
+            "x".to_owned()
+        ),
+        Err(CoreError::Invalid { .. })
+    ));
+    assert!(house.core.to_check(space()).unwrap().is_empty());
+
+    house
+        .core
+        .complete_task_with(
+            space(),
+            task,
+            "ann".to_owned(),
+            day("2026-12-21"),
+            proof.clone(),
+        )
+        .unwrap();
+    let waiting = house.core.to_check(space()).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].photo, proof);
+}
+
+#[test]
+fn a_completion_without_a_photo_shows_none() {
+    let house = House::new();
+    let task = house.save(TaskDraft {
+        points: 10,
+        check: true,
+        ..weekly("Zimmer", "2026-12-21")
+    });
+    house.complete(&task, "ann", "2026-12-21");
+    assert_eq!(house.core.to_check(space()).unwrap()[0].photo, "");
+}

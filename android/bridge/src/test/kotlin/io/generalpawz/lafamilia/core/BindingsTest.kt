@@ -54,6 +54,7 @@ class BindingsTest {
                 dbPath = dir.resolve("app.db").toString(),
                 clientId = "lafamilia-android",
                 redirectUri = "io.generalpawz.lafamilia.dev:/oauth",
+                filesDir = dir.resolve("photos").toString(),
                 appVersion = "test",
                 plainHttp = plainHttp,
             ),

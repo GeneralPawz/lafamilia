@@ -44,6 +44,19 @@ const MIGRATIONS: &[&str] = &[
         cursor INTEGER NOT NULL
     ) STRICT;
     ",
+    "
+    -- The photos this phone holds as files, by space and name. `pending`: the
+    -- server has not got it yet, so it must not be dropped. `used` is when it
+    -- was last shown, in milliseconds, for dropping the least recent.
+    CREATE TABLE photos (
+        space TEXT NOT NULL,
+        hash TEXT NOT NULL,
+        bytes INTEGER NOT NULL,
+        used INTEGER NOT NULL,
+        pending INTEGER NOT NULL,
+        PRIMARY KEY (space, hash)
+    ) STRICT;
+    ",
 ];
 
 pub struct Local {
@@ -572,7 +585,129 @@ impl Local {
         journal.entries.clear();
         drop(journal);
         self.with(|conn| {
-            conn.execute_batch("DELETE FROM records; DELETE FROM outbox; DELETE FROM cursors;")
+            conn.execute_batch(
+                "DELETE FROM records; DELETE FROM outbox; DELETE FROM cursors; DELETE FROM photos;",
+            )
+        })
+    }
+}
+
+/// The photos held as files, and which of them still wait for the server.
+impl Local {
+    /// Notes a photo that is here now and counts it as used. With `pending`
+    /// the server has to be given it (again); without, a photo that was
+    /// waiting still waits.
+    pub fn photo_note(
+        &self,
+        space: &str,
+        hash: &str,
+        bytes: u64,
+        now_millis: u64,
+        pending: bool,
+    ) -> Result<(), CoreError> {
+        self.with(|conn| {
+            conn.execute(
+                "INSERT INTO photos (space, hash, bytes, used, pending) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT (space, hash) DO UPDATE SET
+                    used = excluded.used, pending = MAX(pending, excluded.pending)",
+                rusqlite::params![
+                    space,
+                    hash,
+                    bytes.min(i64::MAX as u64) as i64,
+                    now_millis.min(i64::MAX as u64) as i64,
+                    pending
+                ],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// The photos of a space that the server has not got yet, oldest first.
+    pub fn photos_waiting(&self, space: &str) -> Result<Vec<String>, CoreError> {
+        self.with(|conn| {
+            conn.prepare("SELECT hash FROM photos WHERE space = ?1 AND pending = 1 ORDER BY rowid")?
+                .query_map([space], |row| row.get(0))?
+                .collect()
+        })
+    }
+
+    /// The photo no longer waits: the server has it, or will not take it.
+    pub fn photo_settled(&self, space: &str, hash: &str) -> Result<(), CoreError> {
+        self.with(|conn| {
+            conn.execute(
+                "UPDATE photos SET pending = 0 WHERE space = ?1 AND hash = ?2",
+                [space, hash],
+            )
+        })?;
+        Ok(())
+    }
+
+    pub fn photo_forget(&self, space: &str, hash: &str) -> Result<(), CoreError> {
+        self.with(|conn| {
+            conn.execute(
+                "DELETE FROM photos WHERE space = ?1 AND hash = ?2",
+                [space, hash],
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Forgets every photo of the spaces not in `keep`. Returns those
+    /// spaces.
+    pub fn photos_forget_spaces_but(&self, keep: &[String]) -> Result<Vec<String>, CoreError> {
+        self.with(|conn| {
+            let held: Vec<String> = conn
+                .prepare("SELECT DISTINCT space FROM photos")?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let gone: Vec<String> = held.into_iter().filter(|s| !keep.contains(s)).collect();
+            for space in &gone {
+                conn.execute("DELETE FROM photos WHERE space = ?1", [space])?;
+            }
+            Ok(gone)
+        })
+    }
+
+    /// Drops the photos that were used longest ago, those the server has
+    /// got only, until the rest weighs at most `limit` bytes. Returns what
+    /// was dropped.
+    pub fn photos_evict(&self, limit: u64) -> Result<Vec<(String, String)>, CoreError> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let total: i64 =
+                tx.query_row("SELECT COALESCE(SUM(bytes), 0) FROM photos", [], |r| {
+                    r.get(0)
+                })?;
+            let mut excess = (total.max(0) as u64).saturating_sub(limit);
+            let mut dropped = Vec::new();
+            if excess > 0 {
+                let candidates = tx
+                    .prepare(
+                        "SELECT space, hash, bytes FROM photos WHERE pending = 0
+                         ORDER BY used, rowid",
+                    )?
+                    .query_map([], |row| {
+                        Ok((
+                            row.get::<_, String>(0)?,
+                            row.get::<_, String>(1)?,
+                            row.get::<_, i64>(2)?,
+                        ))
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                for (space, hash, bytes) in candidates {
+                    if excess == 0 {
+                        break;
+                    }
+                    tx.execute(
+                        "DELETE FROM photos WHERE space = ?1 AND hash = ?2",
+                        [&space, &hash],
+                    )?;
+                    excess = excess.saturating_sub(bytes.max(0) as u64);
+                    dropped.push((space, hash));
+                }
+            }
+            tx.commit()?;
+            Ok(dropped)
         })
     }
 }

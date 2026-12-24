@@ -254,6 +254,13 @@ impl Core {
             }
         }
         self.local.set(KEY_HOUSEHOLDS, &answer.households)?;
+        // A space the person is no longer in takes its photos with it.
+        let spaces: Vec<String> = answer
+            .households
+            .iter()
+            .flat_map(|household| household.spaces.iter().map(|space| space.id.clone()))
+            .collect();
+        self.keep_photos_of(&spaces)?;
         self.households()
     }
 
@@ -536,6 +543,8 @@ impl Core {
         };
         for household in self.refresh_households().await? {
             for space in std::iter::once(household.shared_space).chain(household.personal_space) {
+                // The photos first: nobody may see a record before its photo.
+                self.upload_photos(&space, &mut summary).await?;
                 self.sync_space(&space, &mut summary).await?;
             }
         }

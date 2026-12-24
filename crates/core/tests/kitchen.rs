@@ -98,6 +98,7 @@ impl Kitchen {
             db_path: dir.path().join("app.db").to_str().unwrap().to_owned(),
             client_id: "lafamilia-android".to_owned(),
             redirect_uri: common::REDIRECT.to_owned(),
+            files_dir: dir.path().join("photos").to_str().unwrap().to_owned(),
             app_version: "test".to_owned(),
             plain_http: lafamilia_core::PlainHttp::Loopback,
         };
@@ -120,6 +121,7 @@ impl Kitchen {
             .save_item(
                 space(),
                 ItemDraft {
+                    photo: String::new(),
                     id: String::new(),
                     name: name.to_owned(),
                     unit: unit.to_owned(),
@@ -161,6 +163,7 @@ fn lines(lines: &[&str]) -> Vec<IngredientDraft> {
 
 fn recipe(title: &str, ingredients: &[&str], steps: &[&str]) -> RecipeDraft {
     RecipeDraft {
+        photo: String::new(),
         id: String::new(),
         title: title.to_owned(),
         note: String::new(),
@@ -1116,4 +1119,58 @@ async fn a_page_in_latin_1_keeps_its_umlauts() {
         .await
         .unwrap();
     assert_eq!(draft.title, "Käsespätzle");
+}
+
+const PHOTO: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+#[test]
+fn a_recipe_carries_a_photo_which_an_edit_keeps_and_can_replace() {
+    let kitchen = Kitchen::new();
+    let id = kitchen.save(RecipeDraft {
+        photo: PHOTO.to_owned(),
+        ..recipe("Käsekuchen", &["500 g Quark"], &["Backen."])
+    });
+    assert_eq!(kitchen.view(&id, None).photo, PHOTO);
+    let card = &kitchen.core.recipes(space(), String::new(), None).unwrap()[0];
+    assert_eq!(card.photo, PHOTO);
+
+    // Editing from the draft brings the photo back unchanged.
+    let mut draft = kitchen.core.recipe_draft(space(), id.clone()).unwrap();
+    assert_eq!(draft.photo, PHOTO);
+    draft.title = "Käsekuchen mit Rosinen".to_owned();
+    kitchen.save(draft.clone());
+    assert_eq!(kitchen.view(&id, None).photo, PHOTO);
+
+    let other = "f".repeat(64);
+    draft.photo.clone_from(&other);
+    kitchen.save(draft.clone());
+    assert_eq!(kitchen.view(&id, None).photo, other);
+    draft.photo = String::new();
+    kitchen.save(draft);
+    assert_eq!(kitchen.view(&id, None).photo, "");
+}
+
+#[test]
+fn a_recipe_without_a_photo_writes_no_field_for_it_and_a_bad_name_is_refused() {
+    let kitchen = Kitchen::new();
+    let id = kitchen.save(recipe("Brot", &["500 g Mehl"], &[]));
+    let record = kitchen
+        .core
+        .records(space())
+        .unwrap()
+        .into_iter()
+        .find(|r| r.id == id)
+        .unwrap();
+    assert!(!record.fields_json.contains("photo"));
+    for bad in ["x", "ABCDEF", "../../etc/passwd", &PHOTO.to_uppercase()] {
+        let result = kitchen.core.save_recipe(
+            space(),
+            RecipeDraft {
+                photo: bad.to_owned(),
+                ..recipe("Brot", &[], &[])
+            },
+            ADA.to_owned(),
+        );
+        assert!(matches!(result, Err(CoreError::Invalid { .. })), "{bad}");
+    }
 }

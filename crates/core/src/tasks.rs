@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 
 use crate::family::now_millis;
 use crate::home::{KIND, named, number, text};
+use crate::photos::photo_of;
 use crate::repeat::RepeatRule;
 use crate::{Core, CoreError};
 
@@ -250,6 +251,9 @@ pub struct CheckInfo {
     pub by: String,
     pub at: i64,
     pub points: u32,
+    /// The name of the photo that shows it was done (see
+    /// [`Core::photo_path`]); empty: none.
+    pub photo: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -798,6 +802,7 @@ impl Board {
                         by: done.by.clone(),
                         at: done.at,
                         points: done.points,
+                        photo: photo_of(&done.photo).unwrap_or_default(),
                     });
                 }
             }
@@ -937,8 +942,10 @@ impl Core {
         person: &str,
         today: &str,
         skipped: bool,
+        photo: &str,
     ) -> Result<String, CoreError> {
         let person = person_of(person)?;
+        let photo = photo_of(photo)?;
         let board = self.board(space, today)?;
         let entry = board.entry(task)?;
         // What is upcoming may be done early; it counts for its next day.
@@ -946,31 +953,31 @@ impl Core {
         if !entry.status.open && !early {
             return Err(invalid("nothing is open for this task"));
         }
-        self.create(
-            space,
-            DONE,
-            vec![
-                ("task", json!(task)),
-                ("name", json!(entry.task.name)),
-                ("by", json!(person)),
-                ("at", json!(now_millis())),
-                (
-                    "day",
-                    json!(
-                        entry
-                            .status
-                            .counts_for
-                            .map(|day| day.to_string())
-                            .unwrap_or_default()
-                    ),
+        let mut fields = vec![
+            ("task", json!(task)),
+            ("name", json!(entry.task.name)),
+            ("by", json!(person)),
+            ("at", json!(now_millis())),
+            (
+                "day",
+                json!(
+                    entry
+                        .status
+                        .counts_for
+                        .map(|day| day.to_string())
+                        .unwrap_or_default()
                 ),
-                ("points", json!(entry.task.points)),
-                ("skipped", json!(skipped)),
-                ("checked_by", json!("")),
-                ("refused", json!(false)),
-                ("on", json!(board.today.to_string())),
-            ],
-        )
+            ),
+            ("points", json!(entry.task.points)),
+            ("skipped", json!(skipped)),
+            ("checked_by", json!("")),
+            ("refused", json!(false)),
+            ("on", json!(board.today.to_string())),
+        ];
+        if !photo.is_empty() {
+            fields.push(("photo", json!(photo)));
+        }
+        self.create(space, DONE, fields)
     }
 }
 
@@ -1149,7 +1156,21 @@ impl Core {
         person: String,
         today: String,
     ) -> Result<String, CoreError> {
-        self.finish(&space, &id, &person, &today, false)
+        self.finish(&space, &id, &person, &today, false, "")
+    }
+
+    /// Like [`Core::complete_task`], with a photo as proof: a name from
+    /// [`Core::add_photo`], or empty for none. The adult who checks the
+    /// completion sees it.
+    pub fn complete_task_with(
+        &self,
+        space: String,
+        id: String,
+        person: String,
+        today: String,
+        photo: String,
+    ) -> Result<String, CoreError> {
+        self.finish(&space, &id, &person, &today, false, &photo)
     }
 
     /// Takes the open (or, early, the upcoming) occurrence off the list
@@ -1161,7 +1182,7 @@ impl Core {
         person: String,
         today: String,
     ) -> Result<String, CoreError> {
-        self.finish(&space, &id, &person, &today, true)
+        self.finish(&space, &id, &person, &today, true, "")
     }
 
     /// Takes a completion back: the task is open again.

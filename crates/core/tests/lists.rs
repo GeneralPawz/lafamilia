@@ -573,6 +573,7 @@ fn supply(home: &Home, name: &str, unit: &str, quantity: f64, minimum: f64) -> S
         .save_item(
             SPACE.to_owned(),
             ItemDraft {
+                photo: String::new(),
                 id: String::new(),
                 name: name.to_owned(),
                 unit: unit.to_owned(),
@@ -764,6 +765,7 @@ fn what_a_recipe_lacks_joins_what_is_on_the_list_already() {
         .save_item(
             SPACE.to_owned(),
             ItemDraft {
+                photo: String::new(),
                 id: String::new(),
                 name: "Mehl".to_owned(),
                 unit: "g".to_owned(),
@@ -782,6 +784,7 @@ fn what_a_recipe_lacks_joins_what_is_on_the_list_already() {
         .save_recipe(
             SPACE.to_owned(),
             RecipeDraft {
+                photo: String::new(),
                 id: String::new(),
                 title: "Pfannkuchen".to_owned(),
                 note: String::new(),

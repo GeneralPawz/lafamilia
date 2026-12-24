@@ -66,6 +66,7 @@ impl Kitchen {
 
 fn draft(name: &str, quantity: f64, place: Option<&str>) -> ItemDraft {
     ItemDraft {
+        photo: String::new(),
         id: String::new(),
         name: name.to_owned(),
         unit: String::new(),
@@ -284,4 +285,62 @@ fn the_model_marks_where_a_thing_is() {
         core.home_model(space(), None, Some(nowhere)).unwrap(),
         plain
     );
+}
+
+#[test]
+fn a_thing_carries_a_photo_which_an_edit_can_keep_replace_and_remove() {
+    let kitchen = Kitchen::new();
+    let photo = "a".repeat(64);
+    let id = kitchen
+        .core
+        .save_item(
+            space(),
+            ItemDraft {
+                photo: photo.clone(),
+                ..draft("Mehl", 2.0, Some(&kitchen.tin))
+            },
+            today(),
+        )
+        .unwrap();
+    let item = kitchen.core.item(space(), id.clone(), today()).unwrap();
+    assert_eq!(item.photo, photo);
+
+    // Saved again as it was shown, the photo stays.
+    let same = ItemDraft {
+        id: id.clone(),
+        photo: item.photo.clone(),
+        ..draft("Mehl", 2.0, Some(&kitchen.tin))
+    };
+    kitchen.core.save_item(space(), same, today()).unwrap();
+    assert_eq!(
+        kitchen
+            .core
+            .item(space(), id.clone(), today())
+            .unwrap()
+            .photo,
+        photo
+    );
+
+    let gone = ItemDraft {
+        id: id.clone(),
+        ..draft("Mehl", 2.0, Some(&kitchen.tin))
+    };
+    kitchen.core.save_item(space(), gone, today()).unwrap();
+    assert_eq!(
+        kitchen
+            .core
+            .item(space(), id.clone(), today())
+            .unwrap()
+            .photo,
+        ""
+    );
+
+    let bad = ItemDraft {
+        photo: "not a photo".to_owned(),
+        ..draft("Reis", 1.0, None)
+    };
+    assert!(matches!(
+        kitchen.core.save_item(space(), bad, today()),
+        Err(CoreError::Invalid { .. })
+    ));
 }

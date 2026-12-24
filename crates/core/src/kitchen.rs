@@ -28,6 +28,7 @@ use url::{Host, Url};
 
 use crate::family::now_millis;
 use crate::home::{number, text};
+use crate::photos::{photo_change, photo_in, photo_of};
 use crate::platform::{HttpHeader, HttpRequest, HttpResponse};
 use crate::stock::ItemInfo;
 use crate::{Core, CoreError};
@@ -72,6 +73,8 @@ pub struct RecipeCard {
     /// asks for (salt, pepper and water always are).
     pub in_stock: u32,
     pub ingredients: u32,
+    /// The name of its photo (see [`Core::photo_path`]); empty: none.
+    pub photo: String,
 }
 
 /// Whether the inventory has what an ingredient asks for.
@@ -153,6 +156,8 @@ pub struct RecipeView {
     pub steps: Vec<StepView>,
     pub cooked: u32,
     pub last_cooked: Option<i64>,
+    /// The name of its photo (see [`Core::photo_path`]); empty: none.
+    pub photo: String,
 }
 
 /// One ingredient as a line of text; the line is read when it is saved. An
@@ -183,6 +188,8 @@ pub struct RecipeDraft {
     pub source: String,
     pub ingredients: Vec<IngredientDraft>,
     pub steps: Vec<String>,
+    /// The name of its photo from [`Core::add_photo`]; empty: none.
+    pub photo: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -404,6 +411,7 @@ struct Rec {
     tags: Vec<String>,
     source: String,
     favourite: bool,
+    photo: String,
 }
 
 impl Rec {
@@ -421,6 +429,7 @@ impl Rec {
             tags: strings(record, "tags"),
             source: text(record, "source").unwrap_or_default(),
             favourite: flag(record, "favourite"),
+            photo: photo_in(record),
         }
     }
 }
@@ -649,6 +658,7 @@ fn draft_of(imported: ImportedRecipe) -> RecipeDraft {
         source: imported.source,
         ingredients,
         steps: imported.steps,
+        photo: String::new(),
     }
 }
 
@@ -927,6 +937,7 @@ impl Core {
                 last_cooked: (times > 0).then_some(last),
                 in_stock,
                 ingredients: list.len() as u32,
+                photo: rec.photo,
             });
         }
         cards.sort_by(|a, b| {
@@ -1021,6 +1032,7 @@ impl Core {
             steps,
             cooked: times,
             last_cooked: (times > 0).then_some(last),
+            photo: rec.photo,
         })
     }
 
@@ -1062,6 +1074,7 @@ impl Core {
             source: rec.source,
             ingredients: lines,
             steps,
+            photo: rec.photo,
         })
     }
 
@@ -1082,6 +1095,7 @@ impl Core {
             Some(self.one(&space, RECIPE, &draft.id)?)
         };
         let by = person_of(&person)?;
+        let photo = photo_of(&draft.photo)?;
         let lines = read_lines(&draft.ingredients)?;
         let kept = self.ingredients_of(&space, &draft.id)?;
         for line in &lines {
@@ -1119,6 +1133,7 @@ impl Core {
             ("tags", json!(tags_of(&draft.tags)?)),
             ("source", json!(source_of(&draft.source)?)),
         ];
+        fields.extend(photo_change(existing.as_ref(), &photo));
         let id = match &existing {
             Some(record) => self.write(&space, RECIPE, Some((&draft.id, record)), fields)?,
             None => {

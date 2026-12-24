@@ -86,6 +86,7 @@ fn contact(name: &str, group: &str, phones: Vec<PhoneNumber>) -> ContactDraft {
 
 fn paper(name: &str, kind: &str, valid_until: &str) -> DocumentDraft {
     DocumentDraft {
+        photo: String::new(),
         id: String::new(),
         name: name.to_owned(),
         kind: kind.to_owned(),
@@ -472,6 +473,7 @@ fn activity_reads_who_did_what_from_the_records() {
         .save_recipe(
             space(),
             RecipeDraft {
+                photo: String::new(),
                 id: String::new(),
                 title: "Pizza".to_owned(),
                 note: String::new(),
@@ -617,4 +619,36 @@ fn the_feed_is_cut_at_since_and_limit() {
 
     invalid(core.activity(SPACE.to_owned(), 0, 0));
     invalid(core.activity(SPACE.to_owned(), 0, 501));
+}
+
+#[test]
+fn a_document_carries_a_photo_of_the_paper() {
+    let home = Home::new();
+    let photo = "b".repeat(64);
+    let id = home.document(DocumentDraft {
+        photo: photo.clone(),
+        ..paper("Reisepass", "passport", "2030-05-01")
+    });
+    assert_eq!(home.documents()[0].photo, photo);
+
+    // An edit that still carries the name keeps it; an empty one removes it.
+    home.document(DocumentDraft {
+        id: id.clone(),
+        photo: photo.clone(),
+        ..paper("Reisepass Ada", "passport", "2030-05-01")
+    });
+    assert_eq!(home.documents()[0].photo, photo);
+    home.document(DocumentDraft {
+        id,
+        ..paper("Reisepass Ada", "passport", "2030-05-01")
+    });
+    assert_eq!(home.documents()[0].photo, "");
+
+    invalid(home.core.save_document(
+        SPACE.to_owned(),
+        DocumentDraft {
+            photo: "x".to_owned(),
+            ..paper("Pass", "passport", "2030-05-01")
+        },
+    ));
 }

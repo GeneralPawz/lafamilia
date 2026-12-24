@@ -25,6 +25,7 @@ open class LaFamiliaApp : Application() {
                 clientId = "lafamilia-android",
                 // The manifest claims this scheme for MainActivity.
                 redirectUri = "${BuildConfig.APPLICATION_ID}:/oauth",
+                filesDir = File(filesDir, "photos").path,
                 appVersion = BuildConfig.VERSION_NAME,
                 // Plain http to this machine, in debug builds only; the debug
                 // network security config allows the same hosts.

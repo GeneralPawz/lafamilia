@@ -62,6 +62,7 @@ impl Ctx {
             db_path: dir.join("core.db").to_string_lossy().into_owned(),
             client_id: CLIENT_ID.to_owned(),
             redirect_uri: redirect.to_owned(),
+            files_dir: dir.join("photos").to_string_lossy().into_owned(),
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             plain_http: if self.allow_http {
                 PlainHttp::Loopback

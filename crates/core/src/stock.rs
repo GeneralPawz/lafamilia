@@ -10,6 +10,7 @@ use serde_json::json;
 
 use crate::family::now_millis;
 use crate::home::{named, number, text};
+use crate::photos::{photo_change, photo_in, photo_of};
 use crate::{Core, CoreError};
 
 const ITEM: &str = "item";
@@ -88,6 +89,8 @@ pub struct ItemInfo {
     /// Where it is, from the room down to its place.
     pub path: Vec<PlaceStep>,
     pub level: Option<i32>,
+    /// The name of its photo (see [`Core::photo_path`]); empty: none.
+    pub photo: String,
 }
 
 /// One place opened: what lies in it directly.
@@ -139,6 +142,10 @@ pub struct ItemDraft {
     pub barcode: String,
     pub note: String,
     pub place: Option<String>,
+    /// The name of its photo from [`Core::add_photo`]; empty: none. Saving
+    /// with another one replaces it, so a thing that has a photo is saved
+    /// with it.
+    pub photo: String,
 }
 
 /// What a label stuck on a place says, to print as a QR code.
@@ -417,6 +424,7 @@ impl Core {
                     .map(|place| inventory.path(place))
                     .unwrap_or_default(),
                 level: place.as_deref().and_then(|place| inventory.level(place)),
+                photo: photo_in(&record),
                 place,
                 id,
             });
@@ -666,7 +674,8 @@ impl Core {
             }
         };
         let quantity = amount(draft.quantity, "a quantity")?;
-        let fields = vec![
+        let photo = photo_of(&draft.photo)?;
+        let mut fields = vec![
             ("name", json!(named(&draft.name)?)),
             ("unit", json!(short(&draft.unit, 12, "a unit")?)),
             ("minimum", json!(amount(draft.minimum, "a minimum")?)),
@@ -676,6 +685,7 @@ impl Core {
             ("place", json!(draft.place.unwrap_or_default())),
         ];
         if draft.id.is_empty() {
+            fields.extend(photo_change(None, &photo));
             let id = self.create(&space, ITEM, fields)?;
             self.book(&space, &id, quantity)?;
             return Ok(id);
@@ -686,6 +696,7 @@ impl Core {
             .find(|item| item.id == draft.id)
             .ok_or_else(|| invalid("there is no such thing"))?;
         let record = self.one(&space, ITEM, &draft.id)?;
+        fields.extend(photo_change(Some(&record), &photo));
         let changed: Vec<_> = fields
             .into_iter()
             .filter(|(field, value)| record.get(field) != Some(value))
