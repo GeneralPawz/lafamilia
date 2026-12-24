@@ -1,0 +1,57 @@
+# What La Familia protects, and what it does not
+
+For whoever runs a server for their family, and for whoever reviews the code.
+The reasons behind each choice are in [`docs/adr/`](adr/).
+
+## Who can see what
+
+| | Household records (tasks, calendar, lists, recipes, home, inventory, documents, photos) | Personal space | Health |
+| --- | --- | --- | --- |
+| The person | yes | yes | yes |
+| Household members | yes, guests read only | no | only what was shared, area by area |
+| Whoever runs the server | **yes** | **yes** | no: sealed on the phone |
+| Somebody on the network | no: https only | no | no |
+| Somebody who steals a backup | **yes, unless it was encrypted** | the same | no |
+
+The first bold cell is the one to be clear about. Everything except health
+lies readable in the server's database, since the server checks edits, writes
+calendar files and shows wishlists. Run the server yourself or let somebody
+run it whom you would also hand your family calendar to.
+
+## Threats and what stands against them
+
+| Threat | What helps |
+| --- | --- |
+| Guessed or stolen passwords | There are none here. People sign in at your identity provider, with whatever second factor it asks for. |
+| Another app on the phone starts a sign-in | The server asks "Sign in on this phone?" every time (ADR 3). |
+| A stolen token | Access tokens last 15 minutes. A refresh token works once; using it twice ends the sign-in. The database holds digests only, the phone keeps tokens under a Keystore key. |
+| A lost phone | Whoever unlocks it sees what the person sees. An administrator ends its sign-ins with `lafamilia-server sign-out`. |
+| Plain http by mistake | The app refuses it, except to its own device in development builds. |
+| A calendar or wishlist link that gets around | It opens one calendar or one list, read only. It can be ended at any time, and ends by itself when its maker leaves. |
+| Guessing such links | 256 random bits, one answer for every link that does not work. |
+| Pages of the server misused by other sites | No scripts, a strict content policy, no framing, forms accepted from the page itself only. |
+| Swamping the server with sign-ins | A limit per source and one overall. |
+| A harmful file as a photo | Only JPEG, PNG and WebP by their content, at most 8 MB, never served as anything a browser would run. |
+| A member who should not be one any more | An admin removes them; their phone deletes what the household shares at its next contact. What they saw or copied before, nobody can take back. |
+
+## Known limits
+
+- **The server's owner is trusted** with everything but health, and can
+  delete anything, health included.
+- **Metadata of health records** is visible to the server: who has them, who
+  shares with whom, when something was written and roughly how much.
+- **First contact:** the first time a phone sees another person's health key
+  it takes the server's word for it. Comparing codes in person settles that.
+- **Backups are not encrypted** by the server. They contain its key. Encrypt
+  them before they leave the machine ([how](self-hosting.md)).
+- **Roles are about managing, not secrecy.** Apart from guests, every member
+  reads and changes all shared records, children included.
+- **One stolen phone** cannot be shut out of health alone: the key belongs to
+  the person, not to the device. Start over with a new key if a phone was
+  stolen unlocked.
+- The project has not been audited by an outside party.
+
+## Reporting a problem
+
+Please do not open a public issue for something that endangers other
+families. Use *Security → Report a vulnerability* on GitHub.
