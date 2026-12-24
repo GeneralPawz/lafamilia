@@ -78,7 +78,7 @@ class ScreensTest {
     @Test fun todayNight() = shot("today-night", night = true) { see("Bad putzen") }
     @Test fun todayEmpty() = shot("today-empty", Stage.EmptyHome) { see("Ada") }
     @Test fun inbox() = shot("inbox", route = "inbox") { see("Konto") }
-    @Test fun add() = shot("add") { see("Ada"); described("Neu").performClick(); see("Anpinnen") }
+    @Test fun add() = shot("add") { see("Ada"); described("Neu").performClick(); see("Was ist zu tun") }
 
     @Test fun radial() = shot("radial-1") { see("Ada"); described("Menü").performClick() }
     @Test fun radialSections() = shot("radial-2", route = "home_rooms") {

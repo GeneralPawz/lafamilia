@@ -302,25 +302,48 @@ impl Local {
         change: Change,
         now_millis: u64,
     ) -> Result<(), CoreError> {
-        let field = match &change {
-            Change::Set { field, .. } => Some(field.clone()),
-            Change::Delete => None,
-        };
+        self.edit_all(space, record, vec![change], now_millis)
+    }
+
+    /// Makes several edits of one record, all or none. One write to the
+    /// disk for all of them is what keeps saving quick.
+    pub fn edit_all(
+        &self,
+        space: &str,
+        record: &str,
+        changes: Vec<Change>,
+        now_millis: u64,
+    ) -> Result<(), CoreError> {
+        if changes.is_empty() {
+            return Ok(());
+        }
+        let fields: Vec<Option<String>> = changes
+            .iter()
+            .map(|change| match change {
+                Change::Set { field, .. } => Some(field.clone()),
+                Change::Delete => None,
+            })
+            .collect();
         let before = self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             let before = held(&tx, space, record)?;
-            edit_in(&tx, space, record, change, now_millis)?;
+            for change in changes {
+                edit_in(&tx, space, record, change, now_millis)?;
+            }
             tx.commit()?;
             Ok(before)
         })?;
         let mut journal = self.journal();
-        journal.entries.push_back(Entry {
-            space: space.to_owned(),
-            record: record.to_owned(),
-            field,
-            before,
-        });
-        if journal.entries.len() > JOURNAL {
+        for field in fields {
+            journal.entries.push_back(Entry {
+                space: space.to_owned(),
+                record: record.to_owned(),
+                field,
+                // What the record held before the first of them.
+                before: before.clone(),
+            });
+        }
+        while journal.entries.len() > JOURNAL {
             journal.entries.pop_front();
             journal.first += 1;
         }

@@ -130,15 +130,14 @@ impl Core {
         record: &str,
         fields: Vec<(&str, Value)>,
     ) -> Result<(), CoreError> {
-        let now = now_millis();
-        for (field, value) in fields {
-            let change = Change::Set {
+        let changes = fields
+            .into_iter()
+            .map(|(field, value)| Change::Set {
                 field: field.to_owned(),
                 value,
-            };
-            self.local.edit(space, record, change, now)?;
-        }
-        Ok(())
+            })
+            .collect();
+        self.local.edit_all(space, record, changes, now_millis())
     }
 
     /// Makes a record of a kind and returns its id.

@@ -278,6 +278,27 @@ impl Core {
             .edit(&space, &record, Change::Set { field, value }, now_millis())
     }
 
+    /// Sets several fields of a record at once; `fields_json` is a JSON
+    /// object.
+    pub fn set_fields(
+        &self,
+        space: String,
+        record: String,
+        fields_json: String,
+    ) -> Result<(), CoreError> {
+        checked_id(&record, "record id")?;
+        let fields: serde_json::Map<String, serde_json::Value> = serde_json::from_str(&fields_json)
+            .map_err(|_| CoreError::Invalid {
+                reason: "the fields are not a JSON object".to_owned(),
+            })?;
+        let mut changes = Vec::with_capacity(fields.len());
+        for (field, value) in fields {
+            checked_id(&field, "field name")?;
+            changes.push(Change::Set { field, value });
+        }
+        self.local.edit_all(&space, &record, changes, now_millis())
+    }
+
     /// Deletes a record.
     pub fn delete_record(&self, space: String, record: String) -> Result<(), CoreError> {
         checked_id(&record, "record id")?;

@@ -156,11 +156,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val me = (_state.value.status as? Status.SignedIn)?.account ?: return
         change(onDone = onDone) { core, space ->
             val id = core.newRecordId()
-            core.setField(space, id, "kind", JSONObject.quote("note"))
-            core.setField(space, id, "text", JSONObject.quote(text.trim()))
-            core.setField(space, id, "author", JSONObject.quote(me.name))
-            core.setField(space, id, "author_id", JSONObject.quote(me.personId))
-            core.setField(space, id, "created", System.currentTimeMillis().toString())
+            val note = JSONObject()
+                .put("kind", "note")
+                .put("text", text.trim())
+                .put("author", me.name)
+                .put("author_id", me.personId)
+                .put("created", System.currentTimeMillis())
+            core.setFields(space, id, note.toString())
         }
     }
 

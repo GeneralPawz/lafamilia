@@ -103,9 +103,8 @@ private fun fill(core: Core) {
     for (i in 0 until records.length()) {
         val record = records.getJSONObject(i)
         val fields = record.getJSONObject("fields")
-        for (field in fields.keys()) {
-            core.setField(SPACE, record.getString("id"), field, json(fields.get(field), now))
-        }
+        val all = fields.keys().asSequence().joinToString(",", "{", "}") { "${JSONObject.quote(it)}:${json(fields.get(it), now)}" }
+        core.setFields(SPACE, record.getString("id"), all)
     }
     // The edits are the server's too: nothing waits.
     runBlocking { core.sync() }
