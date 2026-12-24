@@ -28,6 +28,7 @@ mod photos;
 mod platform;
 mod quick;
 mod repeat;
+mod search;
 mod stock;
 mod tasks;
 mod upkeep;
@@ -79,6 +80,7 @@ pub use crate::quick::{
     QuickAmount, QuickEntry, QuickPerson, QuickSpan, QuickWhat, read_amount, read_quick,
 };
 pub use crate::repeat::RepeatRule;
+pub use crate::search::{Hit, HitKind};
 pub use crate::stock::{
     ExpiryState, FoundThings, ItemDraft, ItemInfo, PlaceInfo, PlaceKind, PlaceStep, PlaceView,
     Scanned, place_label,
