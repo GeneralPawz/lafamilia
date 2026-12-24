@@ -15,14 +15,24 @@ use crate::source::{Cidr, default_trusted};
 
 /// The app clients that ship with La Familia. A public client has no secret,
 /// so its redirect addresses are what identifies it.
-const BUILT_IN_CLIENTS: &[(&str, &str, &[&str])] = &[(
-    "lafamilia-android",
-    "La Familia for Android",
-    &[
-        "io.generalpawz.lafamilia:/oauth",
-        "io.generalpawz.lafamilia.dev:/oauth",
-    ],
-)];
+///
+/// A loopback address without a port, as the command line client has it, is
+/// registered for any port (RFC 8252 section 7.3): see [`redirect_matches`].
+const BUILT_IN_CLIENTS: &[(&str, &str, &[&str])] = &[
+    (
+        "lafamilia-android",
+        "La Familia for Android",
+        &[
+            "io.generalpawz.lafamilia:/oauth",
+            "io.generalpawz.lafamilia.dev:/oauth",
+        ],
+    ),
+    (
+        "lafamilia-cli",
+        "La Familia on the command line",
+        &["http://127.0.0.1/callback", "http://[::1]/callback"],
+    ),
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -154,6 +164,15 @@ pub struct ClientConfig {
     pub client_id: String,
     pub name: String,
     pub redirect_uris: Vec<String>,
+}
+
+impl ClientConfig {
+    /// Whether the app may be sent back to `uri`.
+    pub fn accepts_redirect(&self, uri: &str) -> bool {
+        self.redirect_uris
+            .iter()
+            .any(|registered| redirect_matches(registered, uri))
+    }
 }
 
 pub const DEFAULT_SCOPES: &[&str] = &["profile", "email"];
@@ -467,6 +486,41 @@ pub fn check_redirect_uri(uri: &str) -> Result<(), String> {
     }
 }
 
+/// Whether `presented` is the registered redirect address. It must be the
+/// same string, except for a registered `http` address on 127.0.0.1 or
+/// [::1] that names no port: an app on a computer or phone takes any free
+/// port there (RFC 8252 section 7.3), and only the port may differ. The host
+/// is the IP literal itself, never `localhost`, which a hosts file or a
+/// resolver may point elsewhere. The presented address must also be in its
+/// canonical form, so that no spelling the server and the app read
+/// differently gets through.
+pub fn redirect_matches(registered: &str, presented: &str) -> bool {
+    if registered == presented {
+        return true;
+    }
+    let (Ok(known), Ok(asked)) = (Url::parse(registered), Url::parse(presented)) else {
+        return false;
+    };
+    let loopback = |host: Option<url::Host<&str>>| match host {
+        Some(url::Host::Ipv4(ip)) => ip == std::net::Ipv4Addr::LOCALHOST,
+        Some(url::Host::Ipv6(ip)) => ip == std::net::Ipv6Addr::LOCALHOST,
+        _ => false,
+    };
+    known.scheme() == "http"
+        && asked.scheme() == "http"
+        && known.port().is_none()
+        && loopback(known.host())
+        && known.host() == asked.host()
+        && asked.port().is_some_and(|port| port != 0)
+        && known.path() == asked.path()
+        && known.query().is_none()
+        && asked.query().is_none()
+        && asked.fragment().is_none()
+        && asked.username().is_empty()
+        && asked.password().is_none()
+        && asked.as_str() == presented
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -605,6 +659,69 @@ mod tests {
         assert!(check_redirect_uri("http://localhost/cb").is_err());
         assert!(check_redirect_uri("http://example.org/cb").is_err());
         assert!(check_redirect_uri("io.example.app:/oauth#x").is_err());
+    }
+
+    #[test]
+    fn a_loopback_address_without_a_port_takes_any_port_and_nothing_else() {
+        let client = Config::from_raw(raw(BASE), &no_env)
+            .unwrap()
+            .client("lafamilia-cli")
+            .cloned()
+            .unwrap();
+        for good in [
+            "http://127.0.0.1:50321/callback",
+            "http://127.0.0.1:1/callback",
+            "http://[::1]:8080/callback",
+            "http://127.0.0.1/callback",
+        ] {
+            assert!(client.accepts_redirect(good), "{good}");
+        }
+        for bad in [
+            // not the IP literal
+            "http://localhost:8080/callback",
+            "http://127.0.0.2:8080/callback",
+            "http://127.1:8080/callback",
+            "http://[::2]:8080/callback",
+            // another host, scheme, path, query, userinfo or port
+            "http://127.0.0.1.example.org:8080/callback",
+            "http://evil.example@127.0.0.1:8080/callback",
+            "http://127.0.0.1:8080@evil.example/callback",
+            "https://127.0.0.1:8080/callback",
+            "http://127.0.0.1:8080/callback/",
+            "http://127.0.0.1:8080/callback/../callback",
+            "http://127.0.0.1:8080/other",
+            "http://127.0.0.1:8080/callbackx",
+            "http://127.0.0.1:8080/callback?next=1",
+            "http://127.0.0.1:8080/callback#x",
+            "http://127.0.0.1:0/callback",
+            "http://127.0.0.1:99999/callback",
+            "http://127.0.0.1:08080/callback",
+            "http://127.0.0.1:8080/Callback",
+            "HTTP://127.0.0.1:8080/callback",
+            "http://127.0.0.1:8080\\@evil.example/callback",
+            " http://127.0.0.1:8080/callback",
+            "",
+        ] {
+            assert!(!client.accepts_redirect(bad), "{bad}");
+        }
+        // A port that is registered is the only one.
+        assert!(redirect_matches(
+            "http://127.0.0.1:9000/cb",
+            "http://127.0.0.1:9000/cb"
+        ));
+        assert!(!redirect_matches(
+            "http://127.0.0.1:9000/cb",
+            "http://127.0.0.1:9001/cb"
+        ));
+        // Other schemes and hosts match exactly, as before.
+        assert!(!redirect_matches(
+            "https://app.example.org/cb",
+            "https://app.example.org:444/cb"
+        ));
+        assert!(!redirect_matches(
+            "http://localhost/cb",
+            "http://localhost:8080/cb"
+        ));
     }
 
     #[test]

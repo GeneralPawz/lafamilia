@@ -135,9 +135,7 @@ pub async fn authorize(
     let Some(client) = get("client_id").and_then(|id| state.config.client(id)) else {
         return problem(lang, Problem::Client);
     };
-    let Some(redirect_uri) =
-        get("redirect_uri").filter(|uri| client.redirect_uris.iter().any(|known| known == uri))
-    else {
+    let Some(redirect_uri) = get("redirect_uri").filter(|uri| client.accepts_redirect(uri)) else {
         return problem(lang, Problem::Client);
     };
     let Some(app_state) =
