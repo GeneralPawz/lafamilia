@@ -3,6 +3,8 @@
     xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To notice when the network returns (WorkManager asks for it too). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <!-- Nothing of the app is copied off the phone by Android's backup: the
          family's data lives on the family's server. -->

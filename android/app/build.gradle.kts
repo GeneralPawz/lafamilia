@@ -70,6 +70,7 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.browser)
     implementation(libs.okhttp)
+    implementation(libs.work.runtime)
     implementation(libs.zxing.embedded)
     implementation(libs.filament)
     implementation(libs.filament.gltfio)
