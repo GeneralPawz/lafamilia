@@ -29,6 +29,7 @@ mod news;
 mod outside;
 mod photos;
 mod platform;
+mod push;
 mod quick;
 mod repeat;
 mod search;
@@ -697,6 +698,7 @@ impl Core {
         self.local.remove(family::KEY_PENDING_INVITATION)?;
         self.local.remove(KEY_ACCOUNT)?;
         self.local.remove(news::KEY_TOLD)?;
+        self.local.remove(push::KEY_PUSH)?;
         self.local.remove(KEY_PENDING)?;
         self.secrets.remove(SECRET_VERIFIER.to_owned())?;
         self.secrets.remove(SECRET_REFRESH.to_owned())?;
