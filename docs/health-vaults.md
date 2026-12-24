@@ -1,0 +1,575 @@
+# Health, end-to-end encrypted: the design
+
+The design that the health module (#7) is built from; docs/adr/0008 will
+give the decisions and their reasons in short. The test vectors come from an
+independent Python implementation, which also reproduces RFC 9180 A.2.1 and
+A.2.3.
+
+The emergency card (section 6) is open: it is the one thing the design leaves
+unencrypted, and it is not built until that is decided.
+
+## 0. Decisions in brief
+
+| Topic | Decision |
+| --- | --- |
+| Carrier | Existing `Op`/`Record` and `POST /v1/sync`. Vaults get their own server tables, not rows in `spaces`/`changes`. |
+| Record shape | One ciphertext per record **and device** ("slot"). Inside is a whole `lafamilia_sync::Record`. Readers merge all slots. |
+| History | The server keeps only the current slot of each device plus deletions, not every old version. |
+| Keys | One X25519 identity per person. One random key per vault and epoch, wrapped with HPKE **Auth mode**. |
+| What the server learns | Who has vaults, how many, who may open which, times, coarse sizes. **Not** which vault is cycle, illness or fitness. |
+| New phone | The **new** phone shows a QR with an ephemeral public key. The old phone scans it and relays the sealed identity through the server. No code comparison needed. |
+| Partner's reduced view | A separate small vault, "cycle forecast", with its own key. The partner cannot decrypt the rest. |
+| Emergency card | **Not** encrypted. An ordinary household record, opt-in, with a plain warning (section 6). Needs the owner's nod. |
+
+### Points to confirm
+1. **Emergency card in the clear.** It is the one exception to "the admin sees only ciphertext". It is built last and stands alone, so it can be dropped or changed cheaply.
+2. **QR direction.** The plan can be read as "the old phone shows the code". I reversed it, because then a photographed QR is worthless.
+3. **Children without a phone** become managed members. The plan names them, but they do not exist yet, and without them a toddler cannot have an illness diary. Task 2 adds them.
+4. The plan demands an **independent crypto review** before M6 ships. Do it after task 3.
+
+## 1. How vault data travels
+
+| Option | Leaks | Merge | Verdict |
+| --- | --- | --- | --- |
+| One ciphertext field per record | Little | Whole record, last writer wins. Two parents editing one medication plan offline silently lose a dose change. | Rejected |
+| One ciphertext per field | Number of fields, which field changes when, size of each. Encrypted names still show patterns. | Good | Rejected |
+| **One ciphertext per device slot** | The device id, which the stamp already shows | Lossless per field, using stamps the server cannot alter | **Chosen** |
+
+Vaults do not become a `SpaceKind`:
+- An old app fails to parse a whole `Households` answer that contains an unknown enum value.
+- Feeds and wishes look only in `spaces`, so they can never reach a vault.
+- Vaults need other rules for history, quota and permission.
+
+This changes ADR 4's wording, not its intent.
+
+### Outer record (all the server sees)
+- `record`: 32 lowercase hex, random (`new_record_id`).
+- `field`: the writing device as 16 lowercase hex, equal to `stamp.device`.
+- `value`: base64url without padding of an *entry envelope*.
+- Deletion is the ordinary `Change::Delete`. An edit made after a deletion brings the whole record back.
+
+### Byte formats, version 1
+`ctx(a, b, …)` is, for each part, a u16 big-endian length followed by the bytes. Ids are UTF-8, `be32` is u32 big-endian. Every envelope starts with version byte `01`; any other value is refused.
+
+| Envelope | Layout | Key | AAD or info |
+| --- | --- | --- | --- |
+| Entry | `01 ‖ epoch be32 ‖ nonce[24] ‖ ct` | vault key of that epoch | `ctx("lafamilia/entry/1", vault, record, slot, epoch)` |
+| Previous key | `01 ‖ nonce[24] ‖ ct[48]` | new vault key; plaintext is the old key | `ctx("lafamilia/previous/1", vault, new_epoch)` |
+| Grant | `01 ‖ enc[32] ‖ ct[49]` (82 bytes) | HPKE Auth, sender to recipient; plaintext `area u8 ‖ vault key[32]` | info `ctx("lafamilia/grant/1", vault, epoch, subject, sender, recipient)`, empty aad |
+| Identity box | `01 ‖ nonce[24] ‖ ct[48]` (73 bytes) | recovery wrap key | `ctx("lafamilia/identity/1", person, public_key[32])` |
+| Link | `01 ‖ enc[32] ‖ ct` | HPKE Base to the ephemeral key | info `ctx("lafamilia/link/1", person, ephemeral_pk[32])`, empty aad |
+
+- AEAD for entry, previous key and identity box: XChaCha20-Poly1305 with a random nonce.
+- HPKE suite: X25519-HKDF-SHA256, HKDF-SHA256, ChaCha20-Poly1305.
+- **Padding** (entries and link payloads): plaintext, `80`, then zeros up to 1024, 2048, 4096, 8192, 16384 or 32768 bytes. Longer input is `TooLarge`. 1024 is the floor so that an intake, a weight and a symptom look alike. The largest entry is about 43.8 KB as text, below `MAX_OP_BYTES`.
+- **Entry plaintext**: `serde_json` of the inner `Record`, holding ordinary fields such as `kind` and `at` with their own stamps.
+
+### Reading and writing
+- **Read:** open every live slot, `Record::merge` them, use the result. Skip and count a slot that does not open.
+- **Write:** open and merge all slots, apply every changed field with the *one* new stamp, seal into this device's own slot. One save is one operation.
+- If this device's own slot does not open, refuse the write. Never overwrite what cannot be read.
+
+### What still leaks
+Time of each edit, device, author, number of records, deletions, coarse size, who holds grants. Someone patient could guess which vault is the cycle vault from its rhythm.
+
+## 2. Keys and flows
+
+```text
+recovery key (128 bit, on paper) --HKDF--> wrap key --> identity box (server)
+identity: X25519, one per person, in SecureStore on each of their phones
+ └─ HPKE Auth --> vault key, epoch N (grant, server)
+                      ├─ entries of epoch N
+                      └─ previous box --> key N-1 --> … --> key 1
+```
+
+**Why Auth mode:** with Base mode the server could wrap a key it knows to someone's public key, and the phone would encrypt new entries under it. Auth mode proves the grant came from the sender's identity.
+
+### Areas
+`1` fitness, `2` illness, `3` cycle, `4` cycle forecast. The area is inside the grant's plaintext, so the server never sees it. All four vaults are made together at set-up, in random order, so their existence says nothing.
+
+### Who may write
+- Normally only the person themself.
+- If the person has role `child` in a household: that household's `admin`s and `adult`s ("guardians"). The child can at most read.
+- Everyone else holding a grant reads.
+
+### SecureStore and local storage
+- SecureStore, one entry: `health_identity` = `{"v":1,"person":"…","secret":"<b64url 32 bytes>"}`. Vault keys are never stored unwrapped; they are opened from grants at unlock.
+- `kv` (nothing secret):
+- `health_keys`: last server answer
+- `health_vaults`: last server answer, sealed boxes included
+- `health_pins`: `{person, pins:{id:{key, verified}}, epochs:{vault:highest seen}}`
+- `health_prefs`
+- `health_recovery_confirmed`
+
+**Sign-out rules**
+- `sign_out` and `forget_server` remove all of the above.
+- An **involuntary** end (`clear_session` after a 401) and `connect` to another address keep `health_identity`, `health_pins` and `health_prefs`, drop the rest, and lock. Otherwise an expired session could lose the only key, or a hostile server could force a fresh first-trust by answering 401.
+- When a **different** person signs in, remove everything.
+
+### Set-up (first use only)
+1. Reuse the identity in SecureStore if it belongs to this person, else generate one and store it **first**.
+2. Generate a recovery key, seal the identity box, `POST /v1/keys`. On 409 `keys_exist`, remove an identity made in step 1 and return `AlreadySetUp`.
+3. Make the four vaults at epoch 1, each with a grant to oneself (skipped if own role is `child`).
+4. Return the recovery text. If the app dies here nothing is lost: `health_new_recovery_key` makes a new one from any unlocked phone and replaces the box.
+
+### Recovery key
+- 16 random bytes ‖ first 4 bytes of `SHA-256(ctx("lafamilia/recovery-check/1", secret))`, as Crockford base32: 32 characters in 8 groups of 4.
+- Input ignores case, spaces and hyphens, and reads `I`,`L` as `1` and `O` as `0`.
+- Wrap key = HKDF-SHA256(no salt, ikm = secret, info = `ctx("lafamilia/recovery/1", person)`). No slow hash is needed at 128 random bits.
+- Base32 rather than words: shorter, no word list, same in German and English.
+- After opening, the public key derived from the secret must equal the server's, else `KeyMismatch`.
+
+### New phone by QR
+1. New phone (signed in as the same person) makes an ephemeral key in memory and shows `lafamilia-link:1:<b64url pk>`.
+2. Old phone, unlocked, scans it, shows "Only continue if this code is on **your own** new phone", then seals `{"v":1,"secret","pins","epochs"}` to that key.
+3. It posts `{id, sealed}` to `/v1/keys/links`, where `id` = hex of `SHA-256(ctx("lafamilia/link-id/1", pk))`.
+4. New phone polls `GET /v1/keys/links/{id}` every 2 seconds for at most 10 minutes, opens it, checks the public key against a fresh `GET /v1/keys`, stores the identity, deletes the link, unlocks.
+
+| Threat | Outcome |
+| --- | --- |
+| QR photographed | Harmless alone: it holds only a public key |
+| Server reads the relay | Ciphertext |
+| Server injects its own identity | It never sees the ephemeral key, only a hash. It would also need a photo of the QR. Accepted. |
+| Someone tricks you into scanning their QR | They must also be signed in as you, or control the server. The confirmation text is the defence. |
+
+A comparison code would add only the "photo plus hostile server" case, so it is left out.
+
+### Trust in other people's keys
+- First sight pins the key the server gives (`New`, then `Unverified`).
+- Verification QR: `lafamilia-verify:1:<person_id>:<b64url pk>`. Scanning compares with the server's key. Equal gives `Verified`, unequal gives `KeyMismatch` and changes nothing. Each side scans the other once.
+- If the server later shows another key, trust is `Changed`. Sharing refuses until the person accepts or verifies the new key.
+- A key swapped at **first** contact is found only by the QR check. The UI says "not checked yet".
+
+### Sharing
+1. Require trust other than `Changed`. Pin if `New`.
+2. `POST` the grant for the current epoch, **then** write an encrypted `reader` record (`person`, `key`, `since`) into the vault.
+
+The `reader` records, not the server's list, decide who gets the key at a rotation. Otherwise a hostile server could add a ghost reader. A new reader sees the whole vault, past included; the UI says so.
+
+### Un-sharing (rotation)
+1. Delete the `reader` record **first**, so that a crash can never re-grant.
+2. New random key, epoch + 1, previous box, grants to oneself and to every remaining `reader` whose stored key equals the pin and the server's key.
+3. `POST …/rotate`. 409 `epoch` means someone else rotated: refresh and let the person retry.
+4. Use the new key only once the refreshed listing shows it.
+
+The removed person keeps what they already read and the old keys. New entries are closed to them. Old entries are not re-encrypted.
+
+**Epochs never go back:** refuse to write when the server's epoch is below the highest seen (`WentBack`).
+
+### Adopting grants
+When an unlocked phone opens a grant sent by someone else, it re-seals the key to itself and posts that. Later recovery then does not depend on the sender's key still being the same.
+
+### Losing everything
+`health_start_over` makes a new identity. In one transaction the server replaces the key, deletes the person's grants, their own vaults, and any child vault left without a grant. A child's vault survives if another guardian holds it and shares again. Readers of others' vaults must be re-shared, and everyone else sees `Changed`.
+
+## 3. Crates
+
+Workspace changes:
+```toml
+lafamilia-crypto = { path = "crates/crypto" }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc", "zeroize"] }  # was 0.10
+hpke = { version = "0.15.3", default-features = false, features = ["alloc", "getrandom", "x25519", "chacha"] }
+hkdf = "0.13"
+zeroize = "1.9"
+```
+Already present and compatible: `sha2` 0.11, `getrandom` 0.4, `base64` 0.23, `subtle` 2.6.
+
+- `hpke` 0.15.3 (MIT/Apache) needs exactly chacha20poly1305 0.11, hkdf 0.13, sha2 0.11, x25519-dalek 3.0, curve25519-dalek 5. The lockfile's curve25519-dalek 5.1.0 already has the fix for RUSTSEC-2026-0620. Do not name x25519-dalek ourselves.
+- I found no advisory for `hpke` itself. It has had no paid audit; Cloudflare reviewed 0.8. Rejected: `hpke-rs`, which has several 2026 advisories.
+- **Server follow-up in `crates/server/src/secrets.rs`:** `XNonce::from_slice` is deprecated and fails clippy. Use `XNonce::from(nonce)` when sealing and `XNonce::try_from(slice)` when opening. The sealed format is unchanged.
+
+### `lafamilia-crypto` API
+`#![forbid(unsafe_code)]`. No JSON, clock or network. Secret types have no `Debug` that prints them, and zeroize on drop.
+
+```rust
+pub struct PublicKey([u8; 32]);                       // Copy, Eq; to_text / from_text (b64url)
+pub struct Identity;                                  // generate() / from_secret([u8;32]) / secret() / public()
+pub struct VaultKey;                                  // Clone; generate()
+pub struct RecoveryKey;                               // generate() / parse(&str) / to_text() -> Zeroizing<String>
+pub struct EntryPlace<'a> { pub vault: &'a str, pub record: &'a str, pub slot: &'a str, pub epoch: u32 }
+pub struct GrantPlace<'a> { pub vault: &'a str, pub epoch: u32, pub subject: &'a str, pub sender: &'a str, pub recipient: &'a str }
+
+pub fn seal_entry(key: &VaultKey, at: &EntryPlace, plain: &[u8]) -> Result<Vec<u8>, CryptoError>;
+pub fn entry_epoch(sealed: &[u8]) -> Result<u32, CryptoError>;
+pub fn open_entry(key: &VaultKey, at: &EntryPlace, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError>;
+pub fn looks_like_entry(sealed: &[u8]) -> Option<u32>;   // server: version and length class; returns the epoch
+pub fn seal_grant(key: &VaultKey, area: u8, at: &GrantPlace, sender: &Identity, to: &PublicKey) -> Result<Vec<u8>, CryptoError>;
+pub fn open_grant(sealed: &[u8], at: &GrantPlace, me: &Identity, sender: &PublicKey) -> Result<(u8, VaultKey), CryptoError>;
+pub fn seal_previous(new: &VaultKey, old: &VaultKey, vault: &str, new_epoch: u32) -> Result<Vec<u8>, CryptoError>;
+pub fn open_previous(new: &VaultKey, vault: &str, new_epoch: u32, sealed: &[u8]) -> Result<VaultKey, CryptoError>;
+pub fn seal_identity(r: &RecoveryKey, person: &str, id: &Identity) -> Result<Vec<u8>, CryptoError>;
+pub fn open_identity(r: &RecoveryKey, person: &str, public: &PublicKey, sealed: &[u8]) -> Result<Identity, CryptoError>;
+pub struct LinkOffer;                                 // new() / text() / id() / open(person, sealed)
+pub struct LinkTarget;                                // parse(text) / id() / seal(person, payload)
+pub fn verify_text(person: &str, key: &PublicKey) -> String;
+pub fn read_verify_text(text: &str) -> Result<(String, PublicKey), CryptoError>;
+
+pub enum CryptoError { Random, Format, Version, TooLarge, Open, RecoveryKey }
+```
+- `Open` covers every authentication failure and says nothing more.
+- Call `getrandom::fill` and map its failure to `Random` before any `hpke` call; `hpke` panics if randomness fails.
+- HPKE calls: `hpke::setup_sender::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(&OpModeS::Auth((sk, pk)), …)` and `setup_receiver` with `OpModeR::Auth(pk)`.
+
+## 4. Server
+
+### Migration (one new entry at the end of `MIGRATIONS`)
+```sql
+CREATE TABLE identity_keys (
+  person_id TEXT PRIMARY KEY REFERENCES people(id) ON DELETE CASCADE,
+  public_key TEXT NOT NULL, recovery_box TEXT NOT NULL, created_at INTEGER NOT NULL) STRICT;
+CREATE TABLE key_links (
+  id TEXT PRIMARY KEY, person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  sealed TEXT NOT NULL, expires_at INTEGER NOT NULL) STRICT;
+CREATE TABLE vaults (
+  id TEXT PRIMARY KEY, person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  epoch INTEGER NOT NULL, next_seq INTEGER NOT NULL DEFAULT 1,
+  bytes INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL) STRICT;
+CREATE INDEX vaults_by_person ON vaults(person_id);
+CREATE TABLE vault_previous (
+  vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+  epoch INTEGER NOT NULL, sealed TEXT NOT NULL, PRIMARY KEY (vault_id, epoch)) STRICT;
+-- sender_id has no foreign key: a grant outlives its sender.
+CREATE TABLE vault_grants (
+  vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+  person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+  epoch INTEGER NOT NULL, sender_id TEXT NOT NULL, recipient_key TEXT NOT NULL,
+  sealed TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (vault_id, person_id)) STRICT;
+-- field is '' for a deletion
+CREATE TABLE vault_ops (
+  vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+  seq INTEGER NOT NULL, record TEXT NOT NULL, field TEXT NOT NULL, stamp TEXT NOT NULL,
+  body TEXT NOT NULL, PRIMARY KEY (vault_id, seq), UNIQUE (vault_id, stamp, record)) STRICT;
+CREATE INDEX vault_ops_by_record ON vault_ops(vault_id, record, field);
+```
+
+### Permission helpers (new `crates/server/src/vaults.rs`)
+- `manages(conn, subject, caller)`: if the subject has role `child` anywhere, true when the caller is `admin` or `adult` in a household where the subject is a child. Otherwise `caller == subject`. Being instance admin gives nothing.
+- `access(conn, vault, person) -> Option<bool>`: `None` without a grant at the current epoch, or when the holder neither manages nor shares a household with the subject. Otherwise `Some(manages)`.
+- Leave `family::access` as it is. `family::sync` checks first whether the id is a vault and, if so, calls `vaults::sync`. `live.rs` `hears` asks `family::access`, then `vaults::access`.
+
+### Routes (`lafamilia_api::health_paths`)
+
+| Route | Who | Does |
+| --- | --- | --- |
+| `GET /v1/keys` | anyone signed in | Own key and recovery box; public keys of people sharing a household |
+| `POST /v1/keys` | self | Create; same key replaces the box only; another key needs `replaces` = current key and runs start-over; else 409 `keys_exist` |
+| `POST /v1/keys/links` | self | Store for 600 s, at most 5 per person (429 `too_many_links`) |
+| `GET`, `DELETE /v1/keys/links/{id}` | same person | 404 until present |
+| `GET /v1/vaults` | anyone signed in | Vaults where the caller has a grant or manages |
+| `POST /v1/vaults` | manager | Create a batch; `known` must equal the subject's current number of vaults, else 409 `vaults_exist`; at most 8 per person |
+| `POST /v1/vaults/{id}/grants` | manager with a grant; or any holder, for themself | Add or replace; 409 `epoch`, 409 `key_changed` |
+| `POST /v1/vaults/{id}/rotate` | manager with a grant | `epoch` = current + 1; one transaction replaces **all** grants and must include the caller |
+| `DELETE /v1/vaults/{id}` | manager | Erases vault and entries |
+| `POST /v1/households/{id}/members` | household admin | `{name}`: a managed member with role `child`, no identity |
+
+Recipients must share a household with the subject and have keys, and `recipient_key` must be their current one. Unknown and not-allowed vaults both answer 404. Creating, granting, rotating and deleting send `live.changed(vault)`. `purge_expired` also clears `key_links`.
+
+### `vaults::sync`, in one transaction
+1. No access: 404. Operations without write permission: 403.
+2. Each op passes `check_op`, then: `record` is 32 lowercase hex; a `Set` has `field == format!("{:016x}", stamp.device)` and a string value that decodes and passes `looks_like_entry`, with epoch between 1 and the current one. Otherwise 400 `not_sealed`.
+3. Accept but do not store an op if a row of the same record has `stamp >=` it and the same field or `''`.
+4. Insert with `next_seq`. Then delete rows of the record with a smaller stamp and the same field (all fields, if the op is a deletion). Keep `bytes` up to date.
+5. If `bytes` grew and exceeds 64 MiB: roll back, **507** `vault_full`. Not 413, which the client treats as "drop this edit".
+
+An older epoch is accepted: refusing it would lose edits made offline before a rotation.
+
+### API types (`crates/api/src/health.rs`)
+```rust
+pub struct Keys { pub mine: Option<MyKeys>, pub members: Vec<MemberKey> }
+pub struct MyKeys { pub public_key: String, pub recovery_box: String }
+pub struct MemberKey { pub person_id: String, pub public_key: String }
+pub struct SetKeys { pub public_key: String, pub recovery_box: String, pub replaces: Option<String> }
+pub struct KeyLink { pub id: String, pub sealed: String }
+pub struct Vaults { pub vaults: Vec<Vault> }
+pub struct Vault { pub id: String, pub person_id: String, pub epoch: u32, pub previous: Vec<PreviousKey>,
+                 pub grant: Option<VaultGrant>, pub holders: Vec<Holder>, pub may_write: bool } // holders: managers only
+pub struct PreviousKey { pub epoch: u32, pub sealed: String }
+pub struct VaultGrant { pub sender_id: String, pub recipient_key: String, pub sealed: String }
+pub struct Holder { pub person_id: String, pub recipient_key: String }
+pub struct NewVaults { pub person_id: String, pub known: u32, pub vaults: Vec<NewVault> }
+pub struct NewVault { pub id: String, pub grants: Vec<NewGrant> }
+pub struct NewGrant { pub person_id: String, pub recipient_key: String, pub sealed: String }
+pub struct AddGrant { pub epoch: u32, pub grant: NewGrant }
+pub struct RotateVault { pub epoch: u32, pub previous: String, pub grants: Vec<NewGrant> }
+pub struct NewManagedMember { pub name: String }
+```
+`Member` gains `#[serde(default)] managed: bool` (no row in `identities`).
+
+## 5. Core
+
+### Local database (`local.rs`)
+- `edit_with(&self, space, record, now, make: impl FnOnce(Stamp, &Record) -> Result<Change, CoreError>)`: ticks the clock, hands over the stamp and the held outer record, merges, queues. **Not journalled**: `undo_to` does not cover vaults, so the app asks before deleting.
+- `Local::edit` refuses any space that is a known vault (a `Mutex<HashSet<String>>` filled from `health_vaults` at open and on every refresh). This one gate keeps `set_field`, `create_task` and the rest from writing plaintext into a vault.
+- `forget_space(space)` drops records, outbox and cursor. Use it when a vault leaves the listing, except an own vault with unsent edits.
+
+### Sync
+- `Core::sync` handles households as today, then vaults, but only if `health_keys` knows an own key.
+- It fetches `/v1/keys` and `/v1/vaults`, stores both, then calls `sync_space` for each vault with a grant. It never needs unlocking.
+- A vault's error does not stop the others; the first one is returned at the end.
+
+### State and session API (`crates/core/src/health/`)
+```rust
+pub enum HealthState {
+  NotSetUp,
+  KeysElsewhere,                                   // keys exist, this phone has none: link or recover
+  WaitingForLink { qr: String, seconds_left: u64 },
+  KeysReplaced,                                    // this phone's key is not the server's any more
+  Locked,
+  Unlocked { recovery_confirmed: bool },
+}
+pub enum HealthArea { Fitness, Illness, Cycle, CycleForecast }
+pub enum KeyTrust { NoKeys, New, Unverified, Verified, Changed }
+pub enum HealthProblem { Locked, NotSetUp, AlreadySetUp, NoKeys, WrongRecoveryKey, KeyChanged, KeyMismatch,
+                       LinkExpired, NotAllowed, Unreadable, WentBack }
+// CoreError gains: Health { problem: HealthProblem }
+
+impl Core {
+  pub fn health_state(&self) -> Result<HealthState, CoreError>;
+  pub async fn health_refresh(&self) -> Result<HealthState, CoreError>;   // server state; adopts grants; makes missing own vaults
+  pub async fn health_set_up(&self) -> Result<String, CoreError>;         // the recovery key, once
+  pub fn health_recovery_confirmed(&self) -> Result<(), CoreError>;
+  pub async fn health_new_recovery_key(&self) -> Result<String, CoreError>;
+  pub async fn health_recover(&self, recovery_key: String) -> Result<HealthState, CoreError>;
+  pub async fn health_start_over(&self) -> Result<String, CoreError>;
+  pub fn health_unlock(&self) -> Result<HealthState, CoreError>;
+  pub fn health_lock(&self);
+  pub fn health_begin_link(&self) -> Result<HealthState, CoreError>;
+  pub async fn health_poll_link(&self) -> Result<HealthState, CoreError>;
+  pub fn health_cancel_link(&self);
+  pub async fn health_approve_link(&self, scanned: String) -> Result<(), CoreError>;
+  pub fn health_verify_code(&self) -> Result<String, CoreError>;
+  pub fn health_verify(&self, scanned: String) -> Result<String, CoreError>;       // the person's id
+  pub fn health_accept_key(&self, person: String) -> Result<(), CoreError>;
+  pub fn health_members(&self) -> Result<Vec<HealthMember>, CoreError>;            // person_id, name, trust
+  pub fn health_vaults(&self) -> Result<Vec<HealthVault>, CoreError>;
+  pub async fn health_share(&self, person: String, area: HealthArea, with: String) -> Result<(), CoreError>;
+  pub async fn health_unshare(&self, person: String, area: HealthArea, with: String) -> Result<(), CoreError>;
+  pub async fn health_set_up_child(&self, child: String, guardians: Vec<String>) -> Result<(), CoreError>;
+  pub async fn health_delete_vault(&self, person: String, area: HealthArea) -> Result<(), CoreError>;
+  pub async fn add_managed_member(&self, household: String, name: String) -> Result<(), CoreError>;
+}
+```
+`HealthVault { person_id, name, area, can_write, readers: Vec<VaultReader { person_id, name, trust, needs_reshare }>, problem: Option<HealthProblem> }`. `readers` is the union of server holders and `reader` records, without oneself.
+
+**State from local facts:** no own key known is `NotSetUp`. Key known but no secret is `KeysElsewhere` or `WaitingForLink`. Secret's public key differs is `KeysReplaced`. Otherwise `Locked` or `Unlocked`.
+
+**Session:** `Mutex<Option<Session>>` holds the identity, the keys per vault and epoch, and a cache `(vault, record) -> (outer latest stamp, inner Record)`, reused while the stamp matches. `health_lock` drops it. Views live only there.
+
+**Biometrics are a screen lock, not cryptography.** The platform shows its prompt, then calls `health_unlock`. A platform-bound key would need a second secure store and is left out.
+
+### Domain records
+All live in the vault. Integers for units, days as `YYYY-MM-DD`, moments as milliseconds. Each kind gets `…Draft`/`…Info` types and `add_`, `save_`, `delete_` and list functions taking `person: String`, in the style of `tasks.rs`.
+
+| Area | `kind` | Fields |
+| --- | --- | --- |
+| any | `reader` | `person`, `key`, `since` |
+| Fitness | `workout` | `sport` (`walk run cycle swim strength yoga ball hike other`), `at`, `minutes`, `metres`, `kcal`, `effort` 1–5, `note`, `source` |
+| | `weight` | `at`, `grams`, `note`, `source` |
+| | `sleep` | `from`, `to`, `quality` 1–5, `source` |
+| | `steps` | `day`, `count`, `source` (largest count per day wins when read) |
+| Illness | `episode` | `name`, `from`, `to`, `note` |
+| | `symptom` | `episode`, `at`, `name`, `severity` 1–3, `note` |
+| | `temperature` | `episode`, `at`, `centi` (3000–4500), `note` |
+| | `medication` | `name`, `dose`, `times` [`HH:MM`], `repeat`, `from`, `to`, `paused`, `remind` [person ids], `note` |
+| | `intake` | `medication`, `name`, `dose`, `day`, `time` (`""`: as needed), `at`, `by`, `state` (`taken`, `skipped`) |
+| | `vaccination` | `name`, `day`, `batch`, `doctor`, `next` |
+| | `visit` | `episode`, `at`, `doctor`, `reason`, `note` |
+| Cycle | `cycle_day` | `day`, `flow` 0–4, `symptoms` [ids], `mood` 1–5, `centi`, `lh`, `pregnancy` (`positive`, `negative`), `note` |
+| | `cycle_settings` | `enabled` |
+| Forecast | `cycle_forecast` | `last_start`, `typical`, `shortest`, `longest`, `period_days` |
+
+- Two `cycle_day` records for one day (phones apart) are merged when read; for each field the later record wins.
+- `intake` is append-only. Two intakes for one dose are **both** shown, because a double dose matters.
+- `AfterDone` is refused for medication. No `times` means "as needed".
+- Import: `fitness_import(person, Vec<ImportedEntry>) -> u32` skips known `source` ids.
+
+```rust
+pub fn medication_day(&self, person: String, day: String) -> Result<Vec<DoseInfo>, CoreError>; // state Open | Taken | Skipped, by, at, key
+pub fn answer_dose(&self, key: String, taken: bool) -> Result<(), CoreError>;                  // works while locked
+pub fn take_as_needed(&self, person: String, medication: String) -> Result<(), CoreError>;
+pub fn cycle_overview(&self, person: String, today: String) -> Result<CycleOverview, CoreError>; // for owner, full reader or forecast reader
+```
+
+### Cycle prediction (`crates/model/src/cycle.rs`, pure)
+- **Period:** days with flow ≥ 2 (light) or more, joined across gaps of at most 2 days. Spotting does not start one.
+- **Cycle length:** start to start; ignore lengths outside 15–60. Use the last 6; with fewer than 2, return `None` ("not enough yet").
+- `typical` = median (the lower of two middles). `shortest = min(shortest seen, typical - 1)`, `longest = max(longest seen, typical + 1)`.
+- **Next period:** `last_start + shortest … + longest`, most likely `+ typical`.
+- **Fertile days, rough:** from `earliest - 19` to `latest - 13`.
+- `irregular` if `longest - shortest > 9`. `late_days` counts days after the latest date; the range does not roll forward.
+- Every answer carries `contraception_notice: true`, and the UI must show `health_cycle_notice`.
+
+Worked example (use as a test): starts 2026-01-01, 01-29, 02-28, 03-27 give lengths 28, 30, 27. Next period 04-23 to 04-26, most likely 04-24. Fertile 04-04 to 04-13.
+
+### Partner sharing
+Two choices: **"Dates and forecast only"** shares the forecast vault, **"Everything"** shares the cycle vault. The forecast record is written when it is first shared and after each cycle edit that changes it, never while unshared. The forecast vault holds no symptoms, mood, tests or fertile days, and the partner's view does not compute fertile days.
+
+### Medication reminders while locked
+- `Core::reminders()` also returns doses when `person` is the signed-in person. It builds a **temporary** session from SecureStore, reads only illness vaults, and drops it. No plaintext schedule is ever stored.
+- A dose rings for the people in `remind`, unless an intake for that day and time exists.
+- New `AgendaKind::Medication`; `id` and `key` = `med|vault|medication|day|HH:MM`.
+- `title` is **empty** unless the person turned "discreet" off (`HealthPrefs { discreet: true, ask_to_unlock: false }`, per phone). The app then shows a neutral text.
+- The notification's "Taken" and "Skipped" call `answer_dose`.
+- After a restart, reminders come once the phone has been unlocked, as today. If keys are missing, there are none and nothing fails.
+
+## 6. Emergency card: not encrypted
+- Record `emergency` in the household space: `person`, `blood`, `allergies`, `conditions`, `medication`, `contacts` [`name`,`phone`], `doctor`, `note`. One per person.
+- **Why:** in an emergency it must open for any family member, including one who never set up health or whose key just changed. A card that fails to open is worse than one the admin can read.
+- **Limits:** opt-in; never filled from the vault; the editor says "Everyone in the household and whoever runs the server can read this."
+- **Lock screen:** a second opt-in on the person's own phone, as an ongoing notification with public visibility.
+- **Alternative if the owner refuses:** a fifth area shared to every member with keys, plus a local copy for the lock screen. Members without keys would see nothing.
+
+## 7. Threat model
+
+| Against | Protected | Not protected |
+| --- | --- | --- |
+| Server admin, stolen database or backup | All entries, area names, keys, recovery key | Who has vaults, who shares, times, counts, sizes; the emergency card |
+| Hostile server | Reading; forging entries or grants; restamping old content; ghost readers; rolling back an epoch | Withholding or deleting data; a key swapped at first contact until checked by QR |
+| Household member, or household or server admin | Writing to or reading others' vaults (server refuses, and they have no key) | Guardians can delete a child's vault |
+| Reader of a shared vault | Changing it through the server | Copying what they see; with a hostile server's help, forging entries, since they hold the key |
+| Removed reader | New entries | What they already had; edits sealed offline before the rotation, if the server helps |
+| Stolen access token | Content | Start-over or deletion destroys data |
+| Someone holding the unlocked phone | With "ask to unlock": the screens | A rooted or compromised phone |
+| Found recovery sheet | Useless without signing in as the person or the database | Both together open everything |
+| Losing all phones and the sheet | – | The data is gone; set-up says so |
+
+### Left out of version 1
+- Ending one lost phone's access by itself: keys are per person. Signing it out stops new data only.
+- Recovering one's own vault from a reader; handing over when a child becomes a teen (no role change exists yet).
+- Undo for health entries; photos; family challenges; stock deduction for medicines.
+- Re-encrypting old entries; hiding timing; post-quantum keys; biometrics bound to the key.
+
+## 8. Tests
+
+**Fixed vectors.** Inputs: identity secrets are 32×`11` (A), 32×`22` (B), 32×`33` (E, ephemeral), all clamped; vault keys 32×`44` (epoch 1), 32×`55` (epoch 2); nonce `00..17`; vault `00000000000000000000000000000001`; record `…0002`; slot `00000000000000ff`; person `ada`, recipient `bea`. The tests **open** these.
+```text
+pub A 7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13
+pub B 0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20
+pub E 7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14
+entry, plaintext {"fields":{}} epoch 1: 1069 bytes, SHA-256
+bad8e9b008ffbf6ce1ab085eb1ee5a3e51a7b190cb53a8b8f564126ddc05e113
+(seal deterministically inside the test with the fixed nonce, compare the hash)
+previous (epoch 2 wraps epoch 1)
+01000102030405060708090a0b0c0d0e0f10111213141516170325fd52012a3807806f679302d87e6f6865b79e7b2479e93b74d0830c0fb1a896454b62854711eea00af50ac67f634e
+grant (epoch 1, subject ada, sender ada=A, recipient bea=B, area 3)
+017b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14d21cfd41199051c35612d43e5823bc4a516570c186bedf72d35a550430c65654804092a353ecb4af4b67c2e08b6a920d3b
+recovery key of bytes 00..0f
+000G-40R4-0M30-E209-185G-R38E-1YTW-4545
+recovery wrap key for ada
+ce023bc4f7117b52e652a265a0eb0a5e67d1e23cd31725275b833c87990e0269
+identity box (A, ada)
+01000102030405060708090a0b0c0d0e0f10111213141516178e7dad51e7e327a4f0c772f6aa2e907729d1b945a14981520a6edf23717ec2e05caa334b8689e8e586b534c3019a03ef
+link id of E
+55edbaf57aae4ed6ec150e340b5113e7b85f9e5a564a724b24cf77409fd3733f
+```
+Also open the first ciphertexts of RFC 9180 A.2.1 (Base) and A.2.3 (Auth) through the crate's own suite types.
+
+**Properties** (proptest):
+- Every envelope round-trips; any flipped bit, or any changed part of its place, fails.
+- Sealed length depends only on the padding class.
+- Recovery text survives case, spaces and `O`/`I`/`L`; one wrong character is refused.
+- Random edits on three devices through slots end in the same record as plain `Record` merging.
+
+**Proof that only ciphertext arrives** (`crates/core/tests/health.rs`): the test `Http` keeps all request bodies. Write marker words into every kind of record, sync, then search for them, and for `medication`, `cycle_day` and the raw secrets, in all bodies, in the server's `lafamilia.db` and `-wal`, and in the phone's `app.db` and `-wal`. No hit is allowed.
+
+## 9. Implementer tasks
+
+Tasks 1 and 2 can overlap once 1 has `looks_like_entry`; the rest run in order. Each ends with `make test`, scoped Conventional Commits. Suggested as sub-issues of #7, each blocked by the one before.
+
+**Task 1: `feat(crypto)`: the crate**
+- Files: `Cargo.toml`, `crates/crypto/{Cargo.toml,src/lib.rs,context.rs,entry.rs,grant.rs,recovery.rs,link.rs}`, `crates/server/src/secrets.rs`, README table.
+- First: add the dependencies, build for the host and with `cargo ndk`, and check that `cargo tree -d` shows one chacha20poly1305.
+- Accept: the vectors and properties above; a provider secret sealed by the *old* server code (capture one before the bump) still opens.
+
+**Task 2: `feat(server)`: keys, vaults, managed members**
+- Files: `crates/api/src/{lib.rs,health.rs}`, `crates/server/src/{db.rs,keys.rs,vaults.rs,family.rs,live.rs,store.rs,lib.rs}`, `crates/server/tests/health.rs`, ADR 8.
+- Accept, over real HTTP:
+- another adult, the household admin and the instance admin get 404 on read and write; a reader gets 403 on write
+- a guardian writes a child's vault, a teen's not
+- plaintext, a wrong slot, a bad length or a future epoch gives 400
+- superseded slots vanish, a deletion removes all older slots, and a new device still reaches the same state
+- resending changes nothing; 507 when full, while deleting still works
+- rotation is atomic, 409 on a stale epoch, and the removed person gets 404
+- start-over deletes exactly what section 2 says
+- links expire and are invisible to others; feeds and wishes refuse vault ids
+
+**Task 3: `feat(core)`: keys, sharing, sealed records**
+- Files: `crates/core/src/health/{mod.rs,keys.rs,vault.rs}`, `local.rs`, `family.rs`, `lib.rs`, `crates/core/tests/{common/mod.rs,health.rs}`.
+- Internal helpers for task 4: `vault_of(person, area)`, `vault_records`, `vault_put`, `vault_create`, `vault_delete`.
+- Accept, with several phones and a real server:
+- set-up, link and recovery each open the same data; a wrong recovery key is refused
+- two phones of one person edit one record offline and lose nothing
+- share, read on the partner's phone, unshare: new entries stay closed
+- a server that swaps a key gives `Changed`; one that lowers the epoch gives `WentBack`; an invented holder gets no key at rotation
+- an involuntary sign-out keeps identity and pins, a voluntary one removes them
+- ordinary functions cannot write into a vault; the ciphertext proof passes
+- **Then the independent review.**
+
+**Task 4: `feat(model)`, `feat(core)`: fitness, illness, cycle, reminders, card**
+- Files: `crates/model/src/cycle.rs`, `crates/core/src/health/{fitness,illness,cycle}.rs`, `crates/core/src/emergency.rs`, `calendar.rs`, tests.
+- Accept: the worked example; too few, irregular and late cycles; gaps and spotting; doses ring while locked and stop once answered; a discreet title is empty; both guardians' intakes show; a forecast reader's phone holds no key for the cycle vault; import twice adds nothing.
+
+**Task 5: `feat(android)`: screens and Health Connect**
+- Files: `ui/health/{Setup,Overview,Fitness,Illness,Cycle,Emergency,Sharing}.kt`, `platform/{Reminders,HealthConnect}.kt`, `ui/{Welcome,Shell}.kt` (new error), `i18n/*.toml`, `demo/family.json`, manifest, `libs.versions.toml` (`androidx.health.connect:connect-client` 1.1.0, `androidx.biometric:biometric` 1.4.0).
+- Set-up appears only when someone first adds a health entry. The recovery screen offers print and "I wrote it down". Recovery, link and verify screens use `FLAG_SECURE`.
+- Opening Health calls `health_unlock`, after the biometric prompt if `ask_to_unlock` is on. With it on, lock after 2 minutes in the background.
+- Signing out warns when health is set up on this phone.
+- Health Connect reads workouts, steps, weight and sleep after its own permission, and only passes them to `fitness_import`. Can be split off.
+- Accept: `make android android-test`, `make shots`, and on two phones the milestone's "done when": a shared vault opens on the partner's device.
+
+## 10. Draft ADR: `docs/adr/0008-health-vaults.md`
+
+```markdown
+# 8. Health records are sealed on the phone
+
+Status: accepted
+
+## Context
+
+Fitness, illness and cycle records are nobody's business but the person's
+and those they choose, not even the family member's who runs the server.
+Yet they must sync, merge and be shared like everything else, and a lost
+phone must not mean lost records. ADR 4 promised this; this record says how.
+
+## Decision
+
+- A person has vaults, one per area. A vault's records travel through the
+ordinary sync as opaque text. The server checks who may write and that
+what arrives looks sealed. It cannot tell which vault is which area.
+- Each device writes its whole view of a record, sealed, into its own field
+of that record. Readers merge these with the usual rule. The stamps that
+decide are inside, where the server cannot change them.
+- The server keeps the latest version only, so that what was corrected or
+deleted does not stay.
+- Entries use XChaCha20-Poly1305 under the vault's key, are bound to vault,
+record, device and key epoch, and are padded to 1 KiB at least.
+- A person has one X25519 key pair, made when they first use health. Vault
+keys are wrapped to people with HPKE in its authenticated mode, so that
+nobody but a known sender can hand out a key.
+- Un-sharing makes a new key. Who gets it is read from the vault itself,
+not from the server.
+- A new phone shows a code with a one-time public key; a phone that has the
+keys scans it and sends them sealed. Or the recovery key opens a copy
+that lies sealed on the server.
+- Keys of others are remembered at first sight, checked by scanning each
+other's code, and a change is shown and stops sharing.
+- A child's vaults belong to the guardians. A teen's are their own.
+- A partner may be given the cycle's dates and forecast only. That is a
+vault of its own, so the rest is closed to them, not just hidden.
+- Reminders for medication open the vault for a moment in the background.
+Asking for a fingerprint guards the screens, not the stored key.
+- The emergency card is not sealed. It has to open for everybody in the
+family at the worst moment. It is optional and says who can read it.
+
+## Consequences
+
+- Whoever runs the server sees who has vaults, who shares with whom, when
+something was written and roughly how much. They can delete, not read.
+- A key swapped at the very first contact goes unnoticed until two people
+scan each other's codes.
+- Somebody who is removed keeps what they have seen.
+- Without any phone and without the recovery key the records are gone.
+- One lost phone cannot be shut out by itself, since keys are per person.
+- The server cannot search, remind or compute anything from these records;
+the phones do.
+```
