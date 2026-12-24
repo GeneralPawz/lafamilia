@@ -560,7 +560,8 @@ fun ItemSheet(scope: Scope, editing: Editing, above: (@Composable () -> Unit)?, 
 /** A place's name with the way to it, by its id. */
 @Composable
 internal fun rememberPath(scope: Scope, place: String?): String {
-    var steps by remember { mutableStateOf<List<PlaceStep>>(emptyList()) }
+    // `null` while it is looked up: "nowhere" would be wrong, if only for a moment.
+    var steps by remember { mutableStateOf<List<PlaceStep>?>(if (place == null) emptyList() else null) }
     LaunchedEffect(place) {
         steps = if (place == null) {
             emptyList()
@@ -568,7 +569,7 @@ internal fun rememberPath(scope: Scope, place: String?): String {
             scope.model.read { core, space -> core.inventoryPlace(space, place, today()) }?.here?.let { it.path + it.place }.orEmpty()
         }
     }
-    return pathText(steps)
+    return steps?.let { pathText(it) } ?: "…"
 }
 
 /** Chooses a day in a calendar; days are `YYYY-MM-DD`. */

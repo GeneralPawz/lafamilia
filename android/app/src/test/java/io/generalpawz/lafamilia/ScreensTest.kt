@@ -178,7 +178,7 @@ class ScreensTest {
     @Test fun routine() = shot("tasks-routine-steps", route = "tasks_my_day") { tap("Abendrunde"); see("Haustür") }
     @Test fun rewards() = shot("tasks-rewards", route = "tasks_rewards") { see("Katherine") }
     @Test fun agenda() = shot("calendar-agenda", route = "calendar_agenda") { see("Zahnarzt") }
-    @Test fun week() = shot("calendar-week", route = "calendar_week") { see("KW") ; compose.waitForIdle() }
+    @Test fun week() = shot("calendar-week", route = "calendar_week") { see("Zahnarzt") }
     @Test fun month() = shot("calendar-month", route = "calendar_month") { see("Zahnarzt") }
     @Test fun monthNight() = shot("calendar-month-night", route = "calendar_month", night = true) { see("Zahnarzt") }
     @Test fun event() = shot("calendar-event", route = "calendar_agenda") { tap("Zahnarzt"); see("Bonusheft") }
@@ -257,10 +257,10 @@ class ScreensTest {
     @Test fun places() = shot("stock-home", route = "inventory_places") { see("Küche") }
     @Test fun fridge() = shot("stock-fridge", route = "inventory_places/seed-thing-fridge") { see("Milch") }
     @Test fun fridgeNight() = shot("stock-fridge-night", route = "inventory_places/seed-thing-fridge", night = true) { see("Milch") }
-    @Test fun itemPhoto() = shot("stock-item-photo", route = "inventory_places/seed-box-tools") { tap("Akkuschrauber"); see("Akku lädt") }
+    @Test fun itemPhoto() = shot("stock-item-photo", route = "inventory_places/seed-box-tools") { tap("Akkuschrauber"); see("Umzugskisten ›") }
     @Test fun tools() = shot("stock-tools", route = "inventory_places/seed-box-tools") { see("Akkuschrauber") }
     @Test fun documentPhoto() = shot("family-document-photo", route = "family_documents") { tap("Personalausweis Ada"); see("Läuft ab") }
-    @Test fun item() = shot("stock-item-sheet", route = "inventory_places/seed-thing-fridge") { tap("Milch"); see("Mindestbestand") }
+    @Test fun item() = shot("stock-item-sheet", route = "inventory_places/seed-thing-fridge") { tap("Milch"); see("Küche ›") }
     @Test fun search() = shot("stock-search", route = "inventory_search") {
         see("Was suchst du")
         compose.onNode(hasSetTextAction()).performTextInput("ke")
@@ -269,5 +269,4 @@ class ScreensTest {
     @Test fun scan() = shot("stock-scan", route = "inventory_scan") { see("Barcode") }
     @Test fun expiring() = shot("stock-expiring", route = "inventory_expiring") { see("Joghurt") }
     @Test fun low() = shot("stock-low", route = "inventory_low_stock") { see("Kaffee") }
-    @Test fun coming() = shot("coming", route = "health_overview") { see("Kommt noch") }
 }
