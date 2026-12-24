@@ -67,6 +67,7 @@ import io.generalpawz.lafamilia.ui.weekdayText
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.temporal.IsoFields
+import java.util.Locale
 
 @Composable
 fun slotName(slot: MealSlot): String = stringResource(
@@ -106,7 +107,7 @@ fun MealPlan(scope: Scope) {
     val meals = scope.loaded(first) { core, space -> core.meals(space, first.toString(), first.plusDays(6).toString()) }
     var editing by remember { mutableStateOf<MealInfo?>(null) }
     var adding by remember { mutableStateOf<String?>(null) }
-    val short = DateTimeFormatter.ofPattern("d. M.")
+    val short = DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "dMMM"))
     val listName = stringResource(R.string.nav_lists_shopping)
     val added = stringResource(R.string.kitchen_added_missing)
     Page(

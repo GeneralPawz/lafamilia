@@ -48,9 +48,13 @@ class ScreensTest {
     @get:Rule
     val compose = createEmptyComposeRule()
 
-    private fun shot(name: String, stage: Stage = Stage.Full, route: String? = null, night: Boolean = false, act: () -> Unit = {}) {
+    private fun shot(name: String, stage: Stage = Stage.Full, route: String? = null, night: Boolean = false, large: Boolean = false, act: () -> Unit = {}) {
         assumeTrue(name.contains(System.getProperty("lafamilia.only").orEmpty()))
         if (night) RuntimeEnvironment.setQualifiers("+night")
+        if (large) {
+            RuntimeEnvironment.setQualifiers("en-w360dp-h800dp-notnight-420dpi")
+            RuntimeEnvironment.setFontScale(1.5f)
+        }
         DemoApp.demo = demoCore(stage)
         val start = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
         if (route != null) start.putExtra(MainActivity.ROUTE, route)
@@ -83,6 +87,16 @@ class ScreensTest {
         see(text)
         compose.onAllNodesWithText(text, substring = true)[0].performClick()
     }
+
+    // The densest screens on a narrow phone, in English, with type at 150 %.
+    @Test fun largeToday() = shot("large-today", large = true) { see("Bad putzen") }
+    @Test fun largeWeek() = shot("large-week", route = "calendar_week", large = true) { see("Zahnarzt") }
+    @Test fun largeShopping() = shot("large-shopping", route = "lists_shopping", large = true) { see("Bananen") }
+    @Test fun largeRecipe() = shot("large-recipe", route = "kitchen_recipes/seed-recipe-pasta", large = true) { see("Tomaten") }
+    @Test fun largeMeals() = shot("large-meals", route = "kitchen_meal_plan", large = true) { see("Nudeln") }
+    @Test fun largeRewards() = shot("large-rewards", route = "tasks_rewards", large = true) { see("Katherine") }
+    @Test fun largeStock() = shot("large-stock", route = "inventory_places/seed-thing-fridge", large = true) { see("Milch") }
+    @Test fun largeMembers() = shot("large-members", route = "family_members", large = true) { see("Grace") }
 
     @Test fun connect() = shot("connect", Stage.Fresh) { see("Server") }
     @Test fun signIn() = shot("sign-in", Stage.SignedOut) { see("Familien-Login") }

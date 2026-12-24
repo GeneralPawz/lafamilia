@@ -466,7 +466,7 @@ fun Week(scope: Scope) {
     val density = LocalDensity.current
     LaunchedEffect(Unit) { hours.scrollTo(with(density) { (HOUR * 7).roundToPx() }) }
     var opened by remember { mutableStateOf<Opened?>(null) }
-    val short = DateTimeFormatter.ofPattern("d. MMM").takeIf { Locale.getDefault().language == "de" } ?: DateTimeFormatter.ofPattern("MMM d")
+    val short = DateTimeFormatter.ofPattern(android.text.format.DateFormat.getBestDateTimePattern(Locale.getDefault(), "dMMM"))
     ForNew(scope, if (LocalDate.now() in first..last) today() else first.toString())
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         PageTitle(

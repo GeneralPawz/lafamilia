@@ -91,12 +91,12 @@ fun Pill(text: String, mood: Mood = Mood.Quiet, modifier: Modifier = Modifier, i
         Mood.Alarm -> Look.states.alarm.soft to Look.states.alarm.text
     }
     Row(
-        modifier.clip(CircleShape).background(ground).padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier.clip(RoundedCornerShape(13.dp)).background(ground).padding(horizontal = 10.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (icon != null) Icon(icon, contentDescription = null, tint = ink, modifier = Modifier.size(14.dp))
-        Text(text, style = MaterialTheme.typography.labelMedium, color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(text, style = MaterialTheme.typography.labelMedium, color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 

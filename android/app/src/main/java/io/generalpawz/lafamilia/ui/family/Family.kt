@@ -245,6 +245,7 @@ fun Members(scope: Scope) {
                     supporting = stringResource(R.string.shell_invitation_until, android.text.format.DateUtils.formatDateTime(androidx.compose.ui.platform.LocalContext.current, invitation.expiresMs, 0)),
                     shape = shape,
                     leading = { Badge(Icons.Filled.MailOutline) },
+                    whole = true,
                     trailing = {
                         QuietButton(stringResource(R.string.shell_withdraw), {
                             scope.model.administer { core, here -> core.withdrawInvitation(here.id, invitation.id) }

@@ -4,12 +4,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -19,8 +21,8 @@ import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ProductionQuantityLimits
-import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,11 +53,6 @@ import io.generalpawz.lafamilia.ui.calendar.EntryCard
 import io.generalpawz.lafamilia.ui.calendar.Opened
 import io.generalpawz.lafamilia.ui.calendar.OpenedSheet
 import io.generalpawz.lafamilia.ui.calendar.agenda
-import io.generalpawz.lafamilia.ui.kitchen.MealRow
-import io.generalpawz.lafamilia.ui.kitchen.MealSheet
-import io.generalpawz.lafamilia.ui.tasks.RoutineCards
-import io.generalpawz.lafamilia.ui.tasks.TaskSheet
-import io.generalpawz.lafamilia.ui.tasks.tasks
 import io.generalpawz.lafamilia.ui.family.NoteCard
 import io.generalpawz.lafamilia.ui.kit.Avatar
 import io.generalpawz.lafamilia.ui.kit.Badge
@@ -68,11 +65,16 @@ import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.QuietButton
-import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.RoundButton
+import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.group
 import io.generalpawz.lafamilia.ui.kit.section
+import io.generalpawz.lafamilia.ui.kitchen.MealRow
+import io.generalpawz.lafamilia.ui.kitchen.MealSheet
+import io.generalpawz.lafamilia.ui.tasks.RoutineCards
+import io.generalpawz.lafamilia.ui.tasks.TaskSheet
+import io.generalpawz.lafamilia.ui.tasks.tasks
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -164,10 +166,11 @@ fun Today(scope: Scope) {
             item(key = "reminders") {
                 ListRow(
                     stringResource(R.string.shell_reminders_off),
+                    whole = true,
                     supporting = stringResource(R.string.shell_reminders_off_text),
                     leading = { Badge(Icons.Filled.NotificationsActive) },
                     below = {
-                        Row(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                        FlowRow(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                             SideButton(stringResource(R.string.shell_reminders_on), {
                                 if (android.os.Build.VERSION.SDK_INT >= 33) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS) else declined = true
                             })

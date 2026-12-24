@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -223,6 +225,7 @@ private fun AwaySheet(scope: Scope, onDismiss: () -> Unit) {
 }
 
 /** Completions that wait for a parent's word. */
+@OptIn(ExperimentalLayoutApi::class)
 fun LazyListScope.checks(scope: Scope, checks: List<CheckInfo>) = group(checks, key = { it.done }) { check, shape ->
     val confirmed = stringResource(R.string.tasks_confirmed, check.name)
     val refused = stringResource(R.string.tasks_refused, check.name)
@@ -244,7 +247,7 @@ fun LazyListScope.checks(scope: Scope, checks: List<CheckInfo>) = group(checks, 
         },
         below = if (scope.isParent) {
             {
-                Row(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                FlowRow(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                     SideButton(stringResource(R.string.tasks_confirm), {
                         scope.model.change(confirmed) { core, space -> core.checkTask(space, check.done, scope.account.personId, true) }
                     }, icon = Icons.Filled.Check)
