@@ -1,11 +1,13 @@
 //! The phone's own database. For now it remembers which server the app is
 //! connected to and who is signed in; the family's data follows.
 
-use std::sync::Mutex;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Mutex, MutexGuard};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use lafamilia_sync::{Change, Clock, Op, Record, Stamp};
 
@@ -44,7 +46,31 @@ const MIGRATIONS: &[&str] = &[
     ",
 ];
 
-pub struct Local(Mutex<Connection>);
+pub struct Local {
+    conn: Mutex<Connection>,
+    journal: Mutex<Journal>,
+}
+
+/// How many edits can be taken back.
+const JOURNAL: usize = 5_000;
+
+/// What the latest edits made here replaced, so that they can be taken
+/// back. It lives as long as the app does.
+#[derive(Default)]
+struct Journal {
+    /// The number of the first entry still held.
+    first: u64,
+    entries: VecDeque<Entry>,
+}
+
+struct Entry {
+    space: String,
+    record: String,
+    /// The field that was set; `None`: the record was deleted.
+    field: Option<String>,
+    /// What the record held before.
+    before: BTreeMap<String, Value>,
+}
 
 fn storage(error: impl std::fmt::Display) -> CoreError {
     CoreError::Storage {
@@ -76,15 +102,24 @@ impl Local {
                 .map_err(storage)?;
             tx.commit().map_err(storage)?;
         }
-        Ok(Self(Mutex::new(conn)))
+        Ok(Self {
+            conn: Mutex::new(conn),
+            journal: Mutex::default(),
+        })
     }
 
     fn with<T>(&self, f: impl FnOnce(&Connection) -> rusqlite::Result<T>) -> Result<T, CoreError> {
         let conn = self
-            .0
+            .conn
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         f(&conn).map_err(storage)
+    }
+
+    fn journal(&self) -> MutexGuard<'_, Journal> {
+        self.journal
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, CoreError> {
@@ -186,6 +221,49 @@ fn merge_into(
     Ok(true)
 }
 
+fn edit_in(
+    conn: &Connection,
+    space: &str,
+    record: &str,
+    change: Change,
+    now_millis: u64,
+) -> rusqlite::Result<()> {
+    let mut clock = clock(conn)?;
+    let stamp = clock.tick(now_millis);
+    kv_set(conn, KEY_CLOCK, &stamp.to_string())?;
+    merge_into(conn, space, record, stamp, &change)?;
+    let op = Op {
+        record: record.to_owned(),
+        stamp,
+        change,
+    };
+    let body = serde_json::to_string(&op)
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+    conn.execute(
+        "INSERT INTO outbox (space, body) VALUES (?1, ?2)",
+        [space, &body],
+    )?;
+    Ok(())
+}
+
+/// What a record holds right now.
+fn held(conn: &Connection, space: &str, record: &str) -> rusqlite::Result<BTreeMap<String, Value>> {
+    let body: Option<String> = conn
+        .query_row(
+            "SELECT body FROM records WHERE space = ?1 AND id = ?2",
+            [space, record],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let record: Record = body
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    Ok(record
+        .live()
+        .map(|(field, value)| (field.to_owned(), value.clone()))
+        .collect())
+}
+
 /// The records, the outbox and the cursors.
 impl Local {
     /// Makes an edit: the record changes at once, and the operation waits
@@ -197,23 +275,88 @@ impl Local {
         change: Change,
         now_millis: u64,
     ) -> Result<(), CoreError> {
+        let field = match &change {
+            Change::Set { field, .. } => Some(field.clone()),
+            Change::Delete => None,
+        };
+        let before = self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let before = held(&tx, space, record)?;
+            edit_in(&tx, space, record, change, now_millis)?;
+            tx.commit()?;
+            Ok(before)
+        })?;
+        let mut journal = self.journal();
+        journal.entries.push_back(Entry {
+            space: space.to_owned(),
+            record: record.to_owned(),
+            field,
+            before,
+        });
+        if journal.entries.len() > JOURNAL {
+            journal.entries.pop_front();
+            journal.first += 1;
+        }
+        Ok(())
+    }
+
+    /// A moment to go back to with [`Local::undo_to`].
+    pub fn mark(&self) -> u64 {
+        let journal = self.journal();
+        journal.first + journal.entries.len() as u64
+    }
+
+    /// Takes back every edit made here since `mark`: with new edits, since
+    /// the old ones may have reached others already. What others wrote
+    /// meanwhile into fields that were not edited here stays.
+    pub fn undo_to(&self, mark: u64, now_millis: u64) -> Result<(), CoreError> {
+        let mut journal = self.journal();
+        let Some(keep) = mark.checked_sub(journal.first) else {
+            return Err(CoreError::Invalid {
+                reason: "that was too long ago to take back".to_owned(),
+            });
+        };
+        let keep = (keep as usize).min(journal.entries.len());
+        let undone = journal.entries.split_off(keep);
+        // Per record: what it held before the first edit, and the fields
+        // that were touched since; `None` when it was deleted.
+        type Before = (BTreeMap<String, Value>, Option<BTreeSet<String>>);
+        let mut records: BTreeMap<(String, String), Before> = BTreeMap::new();
+        for entry in undone {
+            let (_, touched) = records
+                .entry((entry.space, entry.record))
+                .or_insert_with(|| (entry.before, Some(BTreeSet::new())));
+            match (entry.field, touched.as_mut()) {
+                (Some(field), Some(touched)) => {
+                    touched.insert(field);
+                }
+                (None, _) => *touched = None,
+                (Some(_), None) => {}
+            }
+        }
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let mut clock = clock(&tx)?;
-            let stamp = clock.tick(now_millis);
-            kv_set(&tx, KEY_CLOCK, &stamp.to_string())?;
-            merge_into(&tx, space, record, stamp, &change)?;
-            let op = Op {
-                record: record.to_owned(),
-                stamp,
-                change,
-            };
-            let body = serde_json::to_string(&op)
-                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
-            tx.execute(
-                "INSERT INTO outbox (space, body) VALUES (?1, ?2)",
-                [space, &body],
-            )?;
+            for ((space, record), (before, touched)) in &records {
+                if before.is_empty() {
+                    edit_in(&tx, space, record, Change::Delete, now_millis)?;
+                    continue;
+                }
+                let now = held(&tx, space, record)?;
+                let fields: BTreeSet<&String> = match touched {
+                    Some(touched) => touched.iter().collect(),
+                    None => before.keys().chain(now.keys()).collect(),
+                };
+                for field in fields {
+                    if before.get(field) == now.get(field) {
+                        continue;
+                    }
+                    let change = Change::Set {
+                        field: field.clone(),
+                        value: before.get(field).cloned().unwrap_or(Value::Null),
+                    };
+                    edit_in(&tx, space, record, change, now_millis)?;
+                }
+            }
             tx.commit()
         })
     }
@@ -311,6 +454,10 @@ impl Local {
 
     /// Forgets the family's data: for signing out and changing servers.
     pub fn clear_family(&self) -> Result<(), CoreError> {
+        let mut journal = self.journal();
+        journal.first += journal.entries.len() as u64;
+        journal.entries.clear();
+        drop(journal);
         self.with(|conn| {
             conn.execute_batch("DELETE FROM records; DELETE FROM outbox; DELETE FROM cursors;")
         })
@@ -346,5 +493,81 @@ mod tests {
         let path = path.to_str().unwrap();
         Local::open(path).unwrap().set("k", &7).unwrap();
         assert_eq!(Local::open(path).unwrap().get::<i32>("k").unwrap(), Some(7));
+    }
+
+    fn set(local: &Local, record: &str, field: &str, value: &str) {
+        let change = Change::Set {
+            field: field.to_owned(),
+            value: value.into(),
+        };
+        local.edit("home", record, change, 1_000).unwrap();
+    }
+
+    fn shown(local: &Local) -> Vec<(String, String)> {
+        local
+            .records("home")
+            .unwrap()
+            .iter()
+            .flat_map(|(id, record)| {
+                record
+                    .live()
+                    .map(|(field, value)| (format!("{id}.{field}"), value.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn edits_can_be_taken_back() {
+        let local = Local::open(":memory:").unwrap();
+        set(&local, "milk", "name", "Milk");
+        set(&local, "milk", "place", "fridge");
+        let before = shown(&local);
+
+        // Changed, given a new field, deleted, and a record that is new.
+        let mark = local.mark();
+        set(&local, "milk", "name", "Oat milk");
+        set(&local, "milk", "note", "half full");
+        local.edit("home", "milk", Change::Delete, 1_000).unwrap();
+        set(&local, "eggs", "name", "Eggs");
+        assert_eq!(shown(&local).len(), 1);
+        local.undo_to(mark, 1_000).unwrap();
+        assert_eq!(shown(&local), before);
+
+        // Taking it back travels to the others like any edit.
+        let (ops, _) = local.outbox("home", 100).unwrap();
+        assert!(ops.len() > 6);
+        // A second time there is nothing left to take back.
+        local.undo_to(mark, 1_000).unwrap();
+        assert_eq!(shown(&local), before);
+    }
+
+    #[test]
+    fn taking_back_leaves_what_others_wrote_meanwhile() {
+        let local = Local::open(":memory:").unwrap();
+        set(&local, "milk", "name", "Milk");
+        let mark = local.mark();
+        set(&local, "milk", "name", "Oat milk");
+        let theirs = Op {
+            record: "milk".to_owned(),
+            stamp: Stamp {
+                millis: 2_000,
+                counter: 0,
+                device: 7,
+            },
+            change: Change::Set {
+                field: "note".to_owned(),
+                value: "from Grace".into(),
+            },
+        };
+        local.receive("home", &[theirs], 1, 0, 2_000).unwrap();
+        local.undo_to(mark, 3_000).unwrap();
+        assert_eq!(
+            shown(&local),
+            [
+                ("milk.name".to_owned(), "\"Milk\"".to_owned()),
+                ("milk.note".to_owned(), "\"from Grace\"".to_owned()),
+            ]
+        );
     }
 }

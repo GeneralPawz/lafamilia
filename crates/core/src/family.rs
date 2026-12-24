@@ -274,6 +274,18 @@ impl Core {
             .edit(&space, &record, Change::Delete, now_millis())
     }
 
+    /// A moment that [`Core::undo_to`] can go back to. Ask for it before
+    /// an action that the person may want to take back.
+    pub fn undo_mark(&self) -> u64 {
+        self.local.mark()
+    }
+
+    /// Takes back every edit made on this phone since `mark`. The others
+    /// see it with the next sync. Works while the app runs.
+    pub fn undo_to(&self, mark: u64) -> Result<(), CoreError> {
+        self.local.undo_to(mark, now_millis())
+    }
+
     /// The records of a space as this phone knows them.
     pub fn records(&self, space: String) -> Result<Vec<RecordView>, CoreError> {
         let records = self.local.records(&space)?;
