@@ -1241,6 +1241,7 @@ impl Core {
                     problem: found,
                     unreadable,
                     rings,
+                    stranded: found != Some(HealthProblem::Missing) && stranded(self, listed),
                 });
             }
             Ok(out)

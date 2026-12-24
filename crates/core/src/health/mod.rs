@@ -282,6 +282,10 @@ pub struct HealthVault {
     /// server's word, at first contact, does not ring: say so where the
     /// people to remind are chosen.
     pub rings: bool,
+    /// Nobody who keeps the vault shares a household with its person any
+    /// more. It can still be read by who has its key; an admin may erase it
+    /// (`health_erase_stranded`), and the person can be set up anew beside it.
+    pub stranded: bool,
 }
 
 /// What this phone remembers: whose it is, its own public key, the keys of

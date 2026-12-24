@@ -125,6 +125,7 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
     var beginning by remember { mutableStateOf<MemberInfo?>(null) }
     var joining by remember { mutableStateOf<String?>(null) }
     var forgetting by remember { mutableStateOf<HealthVault?>(null) }
+    var tidying by remember { mutableStateOf<HealthVault?>(null) }
     var newKey by remember { mutableStateOf(false) }
     var scanned by remember { mutableStateOf<String?>(null) }
     val scanPhone = rememberScanner(stringResource(R.string.health_link_scan), onlyQr = true) { scanned = it }
@@ -173,6 +174,15 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
                 },
             )
         }
+        // Whoever looked after them has left the household: the admin may tidy up.
+        val alone = if (scope.household.role == MemberRole.ADMIN) vaults.filter { it.stranded }.distinctBy { it.personId } else emptyList()
+        if (alone.isNotEmpty() && strange.isEmpty()) section(odd)
+        group(alone, key = { "alone${it.personId}" }) { vault, shape ->
+            ListRow(
+                vault.name, supporting = stringResource(R.string.health_stranded), whole = true, shape = shape, leading = { Avatar(vault.name, vault.personId) },
+                below = { QuietButton(stringResource(R.string.health_stranded_erase), { tidying = vault }, mood = Mood.Alarm) },
+            )
+        }
         // Oneself first, then the children one looks after.
         val owners = vaults.filter { it.canWrite && it.area != null }.map { it.personId }.distinct().sortedByDescending { it == me }
         for (owner in owners) {
@@ -203,7 +213,7 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
             }
         }
         // Children whose health the grown-ups keep: begun here, once.
-        val without = scope.household.members.filter { it.role == MemberRole.CHILD && it.personId != me && vaults.none { vault -> vault.personId == it.personId } }
+        val without = scope.household.members.filter { it.role == MemberRole.CHILD && it.personId != me && vaults.none { vault -> vault.personId == it.personId && !vault.stranded } }
         if (grownUp && without.isNotEmpty()) {
             section(children)
             group(without, key = { "child${it.personId}" }) { child, shape ->
@@ -245,6 +255,12 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
     joining?.let { child -> GuardiansSheet(scope, scope.member(child)?.name.orEmpty(), members, me, first = false, onDismiss = { joining = null }) { who ->
         scope.model.follow { core, _ -> for (each in who) core.healthAddGuardian(child, each) }
     } }
+    tidying?.let { vault ->
+        Sheet(stringResource(R.string.health_stranded_erase), onDismiss = { tidying = null }, save = stringResource(R.string.health_stranded_erase), onSave = {
+            tidying = null
+            scope.model.follow { core, _ -> core.healthEraseStranded(vault.personId) }
+        }) { Text(stringResource(R.string.health_stranded_text, vault.name.substringBefore(' ')), style = MaterialTheme.typography.bodyLarge) }
+    }
     forgetting?.let { vault ->
         var person by remember(vault) { mutableStateOf(false) }
         Sheet(stringResource(R.string.health_forget), onDismiss = { forgetting = null }, save = stringResource(R.string.health_forget), onSave = {

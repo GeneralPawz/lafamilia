@@ -5973,6 +5973,16 @@ async fn an_admin_who_reads_stranded_vaults_sets_the_child_up_and_erases_them() 
         .unwrap();
     rosa.core.health_refresh().await.unwrap();
     assert_eq!(
+        rosa.core
+            .health_vaults()
+            .unwrap()
+            .iter()
+            .filter(|vault| vault.stranded)
+            .map(|vault| (vault.person_id.clone(), vault.area))
+            .collect::<Vec<_>>(),
+        [(max.clone(), Some(ILL))]
+    );
+    assert_eq!(
         problem_of(rosa.core.health_erase_stranded(ben.id()).await),
         HealthProblem::NotAllowed,
         "only for the people of a household of hers"
@@ -5996,6 +6006,13 @@ async fn an_admin_who_reads_stranded_vaults_sets_the_child_up_and_erases_them() 
     assert_eq!(listed(&family, &rosa).await.len(), 8, "hers and Max's");
     assert!(rosa.core.vault_of(&max, ILL).unwrap().can_write);
     // Nothing is left to erase.
+    assert!(
+        rosa.core
+            .health_vaults()
+            .unwrap()
+            .iter()
+            .all(|v| !v.stranded)
+    );
     rosa.core.health_erase_stranded(max).await.unwrap();
 }
 
