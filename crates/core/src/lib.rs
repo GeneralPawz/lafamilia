@@ -16,6 +16,7 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+mod calendar;
 mod family;
 mod home;
 mod local;
@@ -41,6 +42,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use url::Url;
 
+pub use crate::calendar::{
+    AgendaDay, AgendaEntry, AgendaKind, BirthdayInfo, EventDraft, EventInfo, FeedInfo, Reminder,
+};
 pub use crate::family::{
     HouseholdInfo, InvitationInfo, MemberInfo, MemberRole, RecordView, SyncSummary,
 };

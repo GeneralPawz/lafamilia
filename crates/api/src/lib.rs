@@ -26,6 +26,9 @@ pub mod paths {
     pub const ME: &str = "/v1/me";
 }
 
+mod feeds;
+pub use feeds::{Feed, Feeds, MAX_FEEDS_PER_PERSON, NewFeed, feed_paths};
+
 /// Prefixes that tell the kinds of token apart at a glance and in logs. The
 /// part after the prefix is 32 random bytes, base64url without padding.
 pub mod tokens {
@@ -33,6 +36,8 @@ pub mod tokens {
     pub const INVITATION: &str = "lfi_";
     pub const ACCESS: &str = "lfa_";
     pub const REFRESH: &str = "lfr_";
+    /// A secret link to a calendar file.
+    pub const FEED: &str = "lff_";
     pub const CODE: &str = "lfc_";
 }
 

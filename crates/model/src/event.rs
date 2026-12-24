@@ -95,7 +95,7 @@ pub enum EventError {
 }
 
 /// A zone by IANA name; one that is not known is UTC.
-fn zone(name: &str) -> TimeZone {
+pub(crate) fn zone(name: &str) -> TimeZone {
     TimeZone::get(name).unwrap_or(TimeZone::UTC)
 }
 
@@ -103,7 +103,7 @@ fn minutes(day: Day, time: Option<Time>) -> i64 {
     day.epoch_days() * 1440 + time.map_or(0, |t| i64::from(t.minutes()))
 }
 
-fn civil(day: Day, time: Time) -> Option<DateTime> {
+pub(crate) fn civil(day: Day, time: Time) -> Option<DateTime> {
     DateTime::new(
         i16::try_from(day.year()).ok()?,
         i8::try_from(day.month()).ok()?,

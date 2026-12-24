@@ -1556,6 +1556,7 @@ name = "lafamilia-model"
 version = "0.1.0"
 dependencies = [
  "jiff 1.1.1",
+ "lafamilia-sync",
  "proptest",
  "serde",
  "serde_json",
@@ -1583,6 +1584,7 @@ dependencies = [
  "getrandom 0.4.4",
  "lafamilia-api",
  "lafamilia-i18n",
+ "lafamilia-model",
  "lafamilia-server",
  "lafamilia-sync",
  "maud",

@@ -15,7 +15,7 @@ pub struct HttpHeader {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HttpRequest {
-    /// `GET` or `POST`.
+    /// `GET`, `POST` or `DELETE`.
     pub method: String,
     pub url: String,
     pub headers: Vec<HttpHeader>,
