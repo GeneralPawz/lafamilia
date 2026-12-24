@@ -20,7 +20,10 @@ use lafamilia_api::{
     Feed, Feeds, MAX_FEEDS_PER_PERSON, NewFeed, Role, SpaceKind, feed_paths, tokens,
 };
 use lafamilia_model::Feed as Calendar;
-use lafamilia_model::{BirthdayRecord, Day, Entry, EventRecord, feed_entries, utc_day};
+use lafamilia_model::{
+    BirthdayRecord, Day, DoneRecord, Entry, EventRecord, TaskRecord, When, feed_entries, task_days,
+    utc_day,
+};
 use lafamilia_sync::{Op, Record};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -297,16 +300,22 @@ fn load(conn: &Connection, digest: &[u8], now: i64) -> rusqlite::Result<Option<L
         "UPDATE feeds SET last_read = ?2 WHERE id = ?1",
         params![row.id, now],
     )?;
-    // Every operation on the records that are events or birthdays, merged.
+    // Every operation on the records that are events or birthdays (and,
+    // for a feed with tasks, tasks and their completions), merged.
+    let kinds = if row.tasks {
+        "'event', 'birthday', 'task', 'done'"
+    } else {
+        "'event', 'birthday'"
+    };
     let mut records: BTreeMap<String, Record> = BTreeMap::new();
-    let mut statement = conn.prepare(
+    let mut statement = conn.prepare(&format!(
         "SELECT body FROM changes
          WHERE space_id = ?1 AND record IN (
              SELECT record FROM changes
              WHERE space_id = ?1 AND json_extract(body, '$.field') = 'kind'
-               AND json_extract(body, '$.value') IN ('event', 'birthday'))
-         ORDER BY seq",
-    )?;
+               AND json_extract(body, '$.value') IN ({kinds}))
+         ORDER BY seq"
+    ))?;
     let bodies = statement.query_map([&row.space], |r| r.get::<_, String>(0))?;
     for body in bodies {
         if let Ok(op) = serde_json::from_str::<Op>(&body?) {
@@ -324,16 +333,57 @@ fn load(conn: &Connection, digest: &[u8], now: i64) -> rusqlite::Result<Option<L
     }))
 }
 
-/// The tasks of a feed that asks for them.
-///
-/// The tasks module is wired in here; until then there are none.
+/// The tasks of a feed that asks for them: every occurrence in the window
+/// that concerns `person` (everybody's when `None`), an open one that is
+/// overdue on `today`, and what was done on the day it was done. The server
+/// knows no viewer's zone, so a task with a time is an all-day entry with
+/// the time in its summary. The UID is the task's id, the due day and
+/// `@lafamilia`: the same for an occurrence whether it is open or done.
 fn task_entries(
-    _records: &BTreeMap<String, Record>,
-    _person: Option<&str>,
-    _from: Day,
-    _to: Day,
+    records: &BTreeMap<String, Record>,
+    person: Option<&str>,
+    today: Day,
+    from: Day,
+    to: Day,
 ) -> Vec<Entry> {
-    Vec::new()
+    let mut dones: BTreeMap<String, Vec<DoneRecord>> = BTreeMap::new();
+    for done in records
+        .iter()
+        .filter_map(|(id, record)| DoneRecord::read(id, record))
+    {
+        dones.entry(done.task.clone()).or_default().push(done);
+    }
+    let mut entries = Vec::new();
+    for (id, record) in records {
+        let Some(task) = TaskRecord::read(id, record) else {
+            continue;
+        };
+        let dones = dones.remove(id).unwrap_or_default();
+        for found in task_days(&task, &dones, today, from, to, |_, _| false) {
+            if person.is_some_and(|person| !found.concerns(person)) {
+                continue;
+            }
+            let mark = if found.done { "\u{2611}" } else { "\u{2610}" };
+            let summary = match found.time {
+                Some(time) => format!("{mark} {time} {}", found.name),
+                None => format!("{mark} {}", found.name),
+            };
+            entries.push(Entry {
+                uid: format!("{}-{}@lafamilia", found.task, found.due),
+                stamp_millis: found.changed_ms,
+                summary,
+                description: String::new(),
+                location: String::new(),
+                when: When::AllDay {
+                    first: found.day,
+                    last_inclusive: found.day,
+                },
+                url: None,
+            });
+        }
+    }
+    entries.sort_by(|a, b| a.uid.cmp(&b.uid));
+    entries
 }
 
 /// What every link that does not work answers, so that asking tells nothing.
@@ -397,7 +447,7 @@ pub async fn file(State(state): State<AppState>, Path(file): Path<String>) -> Re
     let person = loaded.person.as_deref();
     let mut entries = feed_entries(&events, &birthdays, person, from, to);
     if loaded.tasks {
-        entries.extend(task_entries(&loaded.records, person, from, to));
+        entries.extend(task_entries(&loaded.records, person, today, from, to));
     }
     let body = Calendar {
         name: loaded.name,

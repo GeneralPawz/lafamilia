@@ -65,12 +65,22 @@ impl Device {
         name: &str,
         person: Option<&str>,
     ) -> Result<Feed, (u16, String)> {
+        self.make_feed_with(space, name, person, false).await
+    }
+
+    async fn make_feed_with(
+        &self,
+        space: &str,
+        name: &str,
+        person: Option<&str>,
+        tasks: bool,
+    ) -> Result<Feed, (u16, String)> {
         self.post(
             &format!("/v1/spaces/{space}/feeds"),
             &NewFeed {
                 name: name.to_owned(),
                 person: person.map(str::to_owned),
-                tasks: false,
+                tasks,
             },
         )
         .await
@@ -722,4 +732,85 @@ async fn a_part_of_a_link_is_no_key() {
             .await;
         assert_eq!(response.status(), 404);
     }
+}
+
+fn chore(name: &str, day: &str, who: &[&str]) -> Vec<(&'static str, Value)> {
+    vec![
+        ("kind", json!("task")),
+        ("name", json!(name)),
+        ("day", json!(day)),
+        ("repeat", json!({"unit": "week", "every": 1})),
+        ("who", json!(who)),
+    ]
+}
+
+#[tokio::test]
+async fn a_feed_with_tasks_lists_their_occurrences_for_the_person() {
+    let (mut family, rosa) = Family::start().await;
+    let household = family.household(&rosa).await;
+    let space = space_of(&household, SpaceKind::Household);
+    let grace = family.join(&rosa, &household, "grace", Role::Adult).await;
+    let mut rosa = rosa;
+    let (today, soon, week) = (day_in(&family, 0), day_in(&family, 2), day_in(&family, 7));
+    // Open since three days: it shows today.
+    let overdue = day_in(&family, -3);
+    rosa.write(&space, family.now(), "t1", &chore("Müll", &overdue, &[]))
+        .await;
+    let mut timed = chore("Bad", &soon, &[&grace.person]);
+    timed.push(("time", json!("17:00")));
+    rosa.write(&space, family.now(), "t2", &timed).await;
+    rosa.write(&space, family.now(), "t3", &chore("Erledigt", &today, &[]))
+        .await;
+    rosa.write(
+        &space,
+        family.now(),
+        "d3",
+        &[
+            ("kind", json!("done")),
+            ("task", json!("t3")),
+            ("by", json!("rosa")),
+            ("at", json!(family.now())),
+            ("day", json!(today)),
+            ("on", json!(today)),
+        ],
+    )
+    .await;
+    rosa.write(&space, family.now(), "t4", &chore("Weg", &today, &[]))
+        .await;
+    rosa.delete_record(&space, family.now(), "t4").await;
+
+    let without = rosa.make_feed(&space, "Ohne", None).await.unwrap();
+    let all = rosa
+        .make_feed_with(&space, "Alles", None, true)
+        .await
+        .unwrap();
+    let mine = rosa
+        .make_feed_with(&space, "Meine", Some(&rosa.person), true)
+        .await
+        .unwrap();
+    let read = |feed: &Feed| {
+        let url = feed.url.clone().unwrap();
+        let family = &family;
+        async move { family.read_text(&url).await.replace("\r\n ", "") }
+    };
+    let none = read(&without).await;
+    assert!(!none.contains("Müll") && !none.contains("Bad"));
+
+    let everything = read(&all).await;
+    assert!(everything.contains("SUMMARY:\u{2610} Müll"));
+    assert!(everything.contains("SUMMARY:\u{2610} 17:00 Bad"));
+    assert!(everything.contains("SUMMARY:\u{2611} Erledigt"));
+    assert!(!everything.contains("Weg"));
+    // The overdue one is on today, named by the day it was due.
+    let compact = |day: &str| day.replace('-', "");
+    assert!(everything.contains(&format!("UID:t1-{overdue}@lafamilia")));
+    assert!(everything.contains(&format!("DTSTART;VALUE=DATE:{}", compact(&today))));
+    assert!(everything.contains(&format!("UID:t3-{today}@lafamilia")));
+    assert!(everything.contains(&format!("UID:t3-{week}@lafamilia")));
+    assert_eq!(read(&all).await, everything, "the same file twice");
+
+    // Bad is grace's: rosa's own feed has only what is anybody's.
+    let own = read(&mine).await;
+    assert!(own.contains("Müll") && own.contains("Erledigt"));
+    assert!(!own.contains("Bad"));
 }

@@ -6,7 +6,9 @@ mod common;
 use std::sync::Arc;
 
 use common::Phone;
-use lafamilia_core::{AgendaDay, AgendaEntry, AgendaKind, Core, CoreError, EventDraft, RepeatRule};
+use lafamilia_core::{
+    AgendaDay, AgendaEntry, AgendaKind, Core, CoreError, EventDraft, RepeatRule, TaskDraft,
+};
 
 const SPACE: &str = "home";
 const TODAY: &str = "2026-12-24";
@@ -773,4 +775,201 @@ fn a_repeat_rule_goes_to_the_model_and_back() {
         };
         assert_eq!(id, rule);
     }
+}
+
+fn chore(name: &str, day: Option<&str>, time: Option<&str>) -> TaskDraft {
+    TaskDraft {
+        id: String::new(),
+        name: name.to_owned(),
+        note: String::new(),
+        room: None,
+        day: day.map(str::to_owned),
+        time: time.map(str::to_owned),
+        repeat: RepeatRule::Weeks {
+            every: 1,
+            on: Vec::new(),
+        },
+        who: Vec::new(),
+        rotates: false,
+        points: 0,
+        check: false,
+        steps: Vec::new(),
+    }
+}
+
+impl Calendar {
+    fn chore(&self, draft: TaskDraft) -> String {
+        self.core
+            .save_task(SPACE.to_owned(), draft, TODAY.to_owned())
+            .unwrap()
+    }
+
+    fn done(&self, task: &str) {
+        self.core
+            .complete_task(
+                SPACE.to_owned(),
+                task.to_owned(),
+                "ann".to_owned(),
+                TODAY.to_owned(),
+            )
+            .unwrap();
+    }
+
+    fn entries_of(&self, from: &str, to: &str, kind: AgendaKind) -> Vec<(String, AgendaEntry)> {
+        self.agenda(from, to, BERLIN)
+            .into_iter()
+            .flat_map(|d| {
+                let day = d.day;
+                d.entries
+                    .into_iter()
+                    .filter(|e| e.kind == kind)
+                    .map(move |e| (day.clone(), e))
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn tasks_are_in_the_agenda_on_their_due_days_overdue_ones_on_today() {
+    let calendar = Calendar::new();
+    // Due on Monday the 21st: overdue, so it shows today.
+    let bin = calendar.chore(chore("Müll", Some("2026-12-14"), None));
+    let bath = calendar.chore(chore("Bad", Some("2026-12-28"), Some("17:00")));
+    calendar.chore(TaskDraft {
+        repeat: RepeatRule::Never,
+        ..chore("Irgendwann", None, None)
+    });
+    let found = calendar.entries_of("2026-12-20", "2026-12-31", AgendaKind::Task);
+    let seen: Vec<_> = found
+        .iter()
+        .map(|(day, e)| (day.as_str(), e.title.as_str()))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("2026-12-24", "Müll"),
+            ("2026-12-28", "Müll"),
+            ("2026-12-28", "Bad")
+        ]
+    );
+    let (_, overdue) = &found[0];
+    assert_eq!(overdue.id, bin);
+    assert!(overdue.all_day && overdue.starts.is_none() && !overdue.done);
+    assert_eq!(overdue.series_day, "2026-12-21");
+    assert!(overdue.repeats);
+    let (_, timed) = &found[2];
+    assert_eq!(timed.id, bath);
+    assert!(!timed.all_day && timed.ends.is_none());
+    assert_eq!(timed.starts.as_deref(), Some("17:00"));
+    // 17:00 in Berlin in winter is 16:00 UTC.
+    let at = (20_788 + 27) * 86_400_000 + 16 * 3_600_000;
+    assert_eq!((timed.start_ms, timed.end_ms), (at, at));
+    // Outside the range there is nothing.
+    assert!(
+        calendar
+            .entries_of("2026-12-29", "2026-12-30", AgendaKind::Task)
+            .is_empty()
+    );
+}
+
+#[test]
+fn what_is_done_shows_where_it_was_done_and_a_paused_task_not_at_all() {
+    let calendar = Calendar::new();
+    let bin = calendar.chore(chore("Müll", Some("2026-12-24"), None));
+    let paused = calendar.chore(chore("Pausiert", Some("2026-12-24"), None));
+    calendar
+        .core
+        .pause_task(SPACE.to_owned(), paused, Some("2027-02-01".to_owned()))
+        .unwrap();
+    calendar.done(&bin);
+    let found = calendar.entries_of("2026-12-24", "2026-12-31", AgendaKind::Task);
+    let seen: Vec<_> = found
+        .iter()
+        .map(|(day, e)| (day.as_str(), e.series_day.as_str(), e.done))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("2026-12-24", "2026-12-24", true),
+            ("2026-12-31", "2026-12-31", false)
+        ]
+    );
+}
+
+#[test]
+fn a_rotating_task_shows_whose_turn_it_is_in_the_forecast() {
+    let calendar = Calendar::new();
+    calendar.chore(TaskDraft {
+        who: vec!["ann".to_owned(), "ben".to_owned()],
+        rotates: true,
+        ..chore("Spülen", Some("2026-12-24"), None)
+    });
+    calendar.chore(TaskDraft {
+        who: vec!["ann".to_owned(), "ben".to_owned()],
+        ..chore("Beide", Some("2026-12-24"), None)
+    });
+    let who: Vec<(String, Vec<String>)> = calendar
+        .entries_of("2026-12-24", "2027-01-07", AgendaKind::Task)
+        .into_iter()
+        .filter(|(_, e)| e.title == "Spülen")
+        .map(|(day, e)| (day, e.who))
+        .collect();
+    let one = |name: &str| vec![name.to_owned()];
+    assert_eq!(
+        who,
+        [
+            ("2026-12-24".to_owned(), one("ann")),
+            ("2026-12-31".to_owned(), one("ben")),
+            ("2027-01-07".to_owned(), one("ann")),
+        ]
+    );
+    let both = calendar
+        .entries_of("2026-12-24", "2026-12-24", AgendaKind::Task)
+        .into_iter()
+        .find(|(_, e)| e.title == "Beide")
+        .unwrap();
+    assert_eq!(both.1.who, ["ann", "ben"]);
+}
+
+#[test]
+fn tasks_remind_at_their_time_or_at_eight_for_whom_they_concern() {
+    let calendar = Calendar::new();
+    let bath = calendar.chore(TaskDraft {
+        who: vec!["ann".to_owned()],
+        ..chore("Bad", Some("2026-12-25"), Some("17:00"))
+    });
+    let bin = calendar.chore(chore("Müll", Some("2026-12-25"), None));
+    let today = calendar.chore(chore("Heute", Some("2026-12-24"), None));
+    calendar.done(&today);
+    let reminders =
+        |person: &str| reminders_between(&calendar, person, "2026-12-24", "2026-12-27", BERLIN);
+    assert_eq!(
+        reminders("ann"),
+        [
+            (format!("task:{bin}:2026-12-25"), 86_400_000 + 7 * 3_600_000),
+            (
+                format!("task:{bath}:2026-12-25"),
+                86_400_000 + 16 * 3_600_000
+            ),
+        ]
+    );
+    // The bath is ann's: ben is only told of what is anybody's.
+    assert_eq!(
+        reminders("ben"),
+        [(format!("task:{bin}:2026-12-25"), 86_400_000 + 7 * 3_600_000)]
+    );
+    let all_day: Vec<bool> = calendar
+        .core
+        .reminders(
+            SPACE.to_owned(),
+            "ben".to_owned(),
+            20_811 * 86_400_000,
+            20_813 * 86_400_000,
+            BERLIN.to_owned(),
+        )
+        .unwrap()
+        .into_iter()
+        .map(|r| r.all_day && r.kind == AgendaKind::Task)
+        .collect();
+    assert_eq!(all_day, [true]);
 }

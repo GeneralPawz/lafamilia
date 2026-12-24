@@ -13,7 +13,8 @@ use std::collections::BTreeMap;
 use lafamilia_api::{Feed, Feeds, NewFeed, feed_paths};
 use lafamilia_model::{
     BIRTHDAY, BirthdayRecord, Day, EVENT, Event, EventRecord, MAX_REMIND_MINUTES, MAX_REMINDERS,
-    Repeat, Time, birthday_alarms, event_alarms, known_zone, last_day, skip_field, utc_day,
+    Repeat, Time, birthday_alarms, event_alarms, known_zone, last_day, local_ms, skip_field,
+    utc_day,
 };
 use serde_json::{Value, json};
 
@@ -28,6 +29,8 @@ const MAX_RANGE_DAYS: i64 = 400;
 /// The most reminders one answer holds.
 const MAX_REMINDERS_LISTED: usize = 200;
 const MAX_WHO: usize = 64;
+/// The hour at which a task without a time reminds, on its due day.
+const TASK_REMIND_HOUR: u8 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -344,32 +347,83 @@ fn rank(entry: &AgendaEntry, day: &str) -> u8 {
 }
 
 impl Core {
-    /// The tasks on the days `from..=to`.
-    ///
-    /// The tasks module is wired in here; until then there are none.
+    /// The tasks on the days `from..=to`: the open one on its due day (an
+    /// overdue one on `today`), the coming ones on theirs, and what was done
+    /// on the day it was done. A task with a time is at that time in the
+    /// viewer's `zone` and ends where it starts.
     fn task_entries(
         &self,
-        _space: &str,
-        _from: Day,
-        _to: Day,
-        _today: Day,
-        _zone: &str,
+        space: &str,
+        from: Day,
+        to: Day,
+        today: Day,
+        zone: &str,
     ) -> Result<Vec<AgendaEntry>, CoreError> {
-        Ok(Vec::new())
+        let mut entries = Vec::new();
+        for task in self.task_occurrences(space, today, from, to)? {
+            let mut entry = agenda_entry(AgendaKind::Task, &task.task, &task.name, task.day);
+            entry.who = task.who;
+            entry.series_day = task.due.to_string();
+            entry.repeats = task.repeats;
+            entry.done = task.done;
+            if let Some(time) = task.time {
+                let Some(at) = local_ms(task.day, time, zone) else {
+                    continue;
+                };
+                entry.all_day = false;
+                entry.starts = Some(time.to_string());
+                entry.start_ms = at;
+                entry.end_ms = at;
+            }
+            entries.push(entry);
+        }
+        Ok(entries)
     }
 
-    /// The reminders of tasks due in `from_ms..to_ms` for `person`.
-    ///
-    /// Wired in with [`Core::task_entries`]; until then there are none.
+    /// The reminders of tasks due in `from_ms..to_ms` for `person`: at the
+    /// task's time on its due day, or at 08:00 for one without a time. A
+    /// task that is done is not reminded of.
     fn task_reminders(
         &self,
-        _space: &str,
-        _person: &str,
-        _from_ms: i64,
-        _to_ms: i64,
-        _zone: &str,
+        space: &str,
+        person: &str,
+        from_ms: i64,
+        to_ms: i64,
+        zone: &str,
     ) -> Result<Vec<Reminder>, CoreError> {
-        Ok(Vec::new())
+        // A day of zone offset either way.
+        let (Some(today), Some(first), Some(last)) = (
+            utc_day(from_ms),
+            utc_day(from_ms).and_then(|day| day.plus_days(-2)),
+            utc_day(to_ms).and_then(|day| day.plus_days(2)),
+        ) else {
+            return Ok(Vec::new());
+        };
+        let morning = Time::new(TASK_REMIND_HOUR, 0).expect("08:00 is a time");
+        let mut reminders = Vec::new();
+        for task in self
+            .task_occurrences(space, today, first, last)?
+            .into_iter()
+            .filter(|task| !task.done && task.concerns(person))
+        {
+            let Some(at_ms) = local_ms(task.due, task.time.unwrap_or(morning), zone) else {
+                continue;
+            };
+            if at_ms < from_ms || at_ms >= to_ms {
+                continue;
+            }
+            reminders.push(Reminder {
+                key: format!("task:{}:{}", task.task, task.due),
+                at_ms,
+                kind: AgendaKind::Task,
+                id: task.task,
+                title: task.name,
+                place: String::new(),
+                start_ms: at_ms,
+                all_day: task.time.is_none(),
+            });
+        }
+        Ok(reminders)
     }
 
     fn events_of(&self, space: &str) -> Result<Vec<EventRecord>, CoreError> {

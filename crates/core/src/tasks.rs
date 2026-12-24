@@ -16,8 +16,8 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use lafamilia_model::{
-    Completion, Day, DoneRecord, MAX_POINTS, Repeat, Standing, Status, TaskRecord, Time, counted,
-    last_doer, status, turn, upcoming, within,
+    Completion, Day, DoneRecord, MAX_POINTS, Repeat, Standing, Status, TaskDay, TaskRecord, Time,
+    counted, last_doer, status, task_days, turn, upcoming, within,
 };
 use lafamilia_sync::Record;
 use serde_json::{Value, json};
@@ -842,6 +842,32 @@ impl Core {
             bucket.push((id, record));
         }
         Ok(data)
+    }
+
+    /// The occurrences of the tasks that show in a calendar on the days
+    /// `from..=to`, see [`task_days`]; the turns pass over those who are
+    /// away.
+    pub(crate) fn task_occurrences(
+        &self,
+        space: &str,
+        today: Day,
+        from: Day,
+        to: Day,
+    ) -> Result<Vec<TaskDay>, CoreError> {
+        let data = self.load(space)?;
+        let aways = Board::read_aways(&data);
+        let mut dones = Board::read_dones(&data);
+        let mut found = Vec::new();
+        for (id, record) in &data.tasks {
+            let Some(task) = TaskRecord::read(id, record) else {
+                continue;
+            };
+            let dones = dones.remove(id).unwrap_or_default();
+            found.extend(task_days(&task, &dones, today, from, to, |person, day| {
+                Board::away_in(&aways, person, day)
+            }));
+        }
+        Ok(found)
     }
 
     fn board(&self, space: &str, today: &str) -> Result<Board, CoreError> {
