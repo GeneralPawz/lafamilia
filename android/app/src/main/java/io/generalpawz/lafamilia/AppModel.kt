@@ -202,7 +202,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Asks the core something about the household's records; `null` when it failed, and the screen says why. */
-    suspend fun <T> read(block: (Core, String) -> T): T? {
+    suspend fun <T> read(block: suspend (Core, String) -> T): T? {
         val space = _state.value.household?.sharedSpace ?: return null
         return try {
             onCore { block(it, space) }

@@ -20,6 +20,11 @@ import androidx.compose.material.icons.outlined.WbSunny
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,7 +36,17 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
+import io.generalpawz.lafamilia.core.AgendaKind
 import io.generalpawz.lafamilia.core.MaintenanceState
+import io.generalpawz.lafamilia.core.TaskState
+import io.generalpawz.lafamilia.today
+import io.generalpawz.lafamilia.ui.calendar.EntryCard
+import io.generalpawz.lafamilia.ui.calendar.Opened
+import io.generalpawz.lafamilia.ui.calendar.OpenedSheet
+import io.generalpawz.lafamilia.ui.calendar.agenda
+import io.generalpawz.lafamilia.ui.tasks.RoutineCards
+import io.generalpawz.lafamilia.ui.tasks.TaskSheet
+import io.generalpawz.lafamilia.ui.tasks.tasks
 import io.generalpawz.lafamilia.ui.family.NoteCard
 import io.generalpawz.lafamilia.ui.kit.Avatar
 import io.generalpawz.lafamilia.ui.kit.Badge
@@ -41,6 +56,7 @@ import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.Pill
+import io.generalpawz.lafamilia.ui.kit.QuietButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.group
 import io.generalpawz.lafamilia.ui.kit.section
@@ -77,6 +93,23 @@ fun Today(scope: Scope) {
             pluralStringResource(R.plurals.shell_jobs_due, due, due.toString()),
         ).takeIf { due > 0 },
     )
+    val day = scope.loaded { core, space -> core.myDay(space, scope.account.personId, today()) }
+    val now = LocalDate.now()
+    val events = scope.agenda(now, now.plusDays(1))
+    val todays = events?.firstOrNull { it.day == today() }?.entries.orEmpty().filter { it.kind == AgendaKind.EVENT || it.kind == AgendaKind.BIRTHDAY }
+    val tomorrows = events?.firstOrNull { it.day == now.plusDays(1).toString() }?.entries.orEmpty().filter { it.kind == AgendaKind.EVENT || it.kind == AgendaKind.BIRTHDAY }
+    // What is due; what can wait for whenever stays with the tasks.
+    // What is over makes room for what is still to come.
+    val clock = System.currentTimeMillis()
+    val over = todays.count { !it.allDay && it.endMs < clock }
+    var showOver by rememberSaveable { mutableStateOf(false) }
+    val tasks = day?.tasks.orEmpty().filter { it.state != TaskState.WHENEVER } + day?.done.orEmpty()
+    var opened by remember { mutableStateOf<Opened?>(null) }
+    var openTask by remember { mutableStateOf<String?>(null) }
+    val eventsTitle = stringResource(R.string.shell_events)
+    val tomorrowTitle = stringResource(R.string.calendar_tomorrow)
+    val tasksTitle = stringResource(R.string.nav_tasks)
+    val doneCount = day?.done?.size ?: 0
     val glance = stringResource(R.string.shell_glance)
     val board = stringResource(R.string.shell_board)
 
@@ -97,6 +130,40 @@ fun Today(scope: Scope) {
                 Row(Modifier.fillMaxWidth().padding(bottom = Space.s)) {
                     Pill(stringResource(R.string.shell_offline_short), Mood.Warn, icon = Icons.Filled.CloudOff)
                 }
+            }
+        }
+        if (!day?.routines.isNullOrEmpty()) {
+            item(key = "routines") { RoutineCards(scope, day!!.routines, Modifier.padding(top = Space.s)) }
+        }
+        if (todays.isNotEmpty()) {
+            section(eventsTitle) {
+                if (over > 0) {
+                    QuietButton(
+                        if (showOver) stringResource(R.string.shell_hide_over) else pluralStringResource(R.plurals.shell_over, over, over.toString()),
+                        { showOver = !showOver },
+                        mood = Mood.Quiet,
+                    )
+                }
+            }
+            if (over == todays.size && !showOver) {
+                item(key = "over") {
+                    Text(stringResource(R.string.shell_all_over), style = MaterialTheme.typography.bodyLarge, color = Look.tones.inkSoft, modifier = Modifier.fillMaxWidth())
+                }
+            }
+            for (entry in todays.filter { showOver || it.allDay || it.endMs >= clock }) {
+                item(key = "${entry.id}${entry.seriesDay}") { EntryCard(scope, entry, Modifier.padding(bottom = 6.dp)) { opened = Opened(entry) } }
+            }
+        }
+        if (tasks.isNotEmpty()) {
+            section(tasksTitle) {
+                Text("$doneCount/${tasks.size}", style = MaterialTheme.typography.labelMedium, color = Look.tones.inkSoft)
+            }
+            tasks(scope, tasks) { openTask = it.id }
+        }
+        if (tomorrows.isNotEmpty()) {
+            section(tomorrowTitle)
+            for (entry in tomorrows) {
+                item(key = "tomorrow${entry.id}${entry.seriesDay}") { EntryCard(scope, entry, Modifier.padding(bottom = 6.dp)) { opened = Opened(entry) } }
             }
         }
         if (hints.isNotEmpty()) {
@@ -125,12 +192,14 @@ fun Today(scope: Scope) {
                 }
             }
         }
-        if (hints.isEmpty() && state.notes.isEmpty()) {
+        if (day != null && events != null && hints.isEmpty() && state.notes.isEmpty() && tasks.isEmpty() && todays.isEmpty() && tomorrows.isEmpty() && day.routines.isEmpty()) {
             item(key = "quiet") {
                 Empty(Icons.Outlined.WbSunny, stringResource(R.string.shell_all_quiet), stringResource(R.string.shell_all_quiet_text))
             }
         }
     }
+    OpenedSheet(scope, opened) { opened = null }
+    openTask?.let { TaskSheet(scope, it, onDismiss = { openTask = null }) }
 }
 
 /** Reaches over the page's margin on both sides. */

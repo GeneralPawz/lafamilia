@@ -43,6 +43,7 @@ android {
             all {
                 it.systemProperty("jna.library.path", rootDir.resolve("../target/debug").canonicalPath)
                 it.systemProperty("lafamilia.demo", rootDir.resolve("../demo/family.json").canonicalPath)
+                it.systemProperty("user.timezone", "Europe/Berlin")
                 it.systemProperty("lafamilia.shots", layout.buildDirectory.dir("shots").get().asFile.path)
                 it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
                 it.systemProperty("roborazzi.test.record", "true")

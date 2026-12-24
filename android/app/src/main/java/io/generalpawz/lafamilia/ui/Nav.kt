@@ -26,6 +26,10 @@ class Nav(routes: List<String> = listOf(TODAY), level: Int = 0) {
     /** The kind of thing being made in the sheet from below; `null`: none. */
     var adding by mutableStateOf<String?>(null)
 
+    /** The day and time that something new starts with, while a calendar is on screen. */
+    var day by mutableStateOf<String?>(null)
+    var time by mutableStateOf<String?>(null)
+
     /** What was made last, for the screen that wants to go on with it. */
     var made by mutableStateOf<String?>(null)
 

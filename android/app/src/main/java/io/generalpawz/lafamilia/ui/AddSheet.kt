@@ -9,6 +9,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Cake
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.MeetingRoom
@@ -18,6 +22,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import io.generalpawz.lafamilia.R
+import io.generalpawz.lafamilia.ui.calendar.BirthdaySheet
+import io.generalpawz.lafamilia.ui.calendar.EventEditor
 import io.generalpawz.lafamilia.ui.family.NoteSheet
 import io.generalpawz.lafamilia.ui.home.AddRoomSheet
 import io.generalpawz.lafamilia.ui.home.JobSheet
@@ -29,12 +35,18 @@ import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.stock.BoxSheet
 import io.generalpawz.lafamilia.ui.stock.Editing
 import io.generalpawz.lafamilia.ui.stock.ItemSheet
+import io.generalpawz.lafamilia.ui.tasks.RoutineSheet
+import io.generalpawz.lafamilia.ui.tasks.TaskEditor
 
 /** Something the button in the middle of the bar can make. */
 private class Kind(val id: String, val module: String, val name: Int, val icon: ImageVector)
 
 private val Kinds = listOf(
+    Kind("task", "tasks", R.string.tasks_kind, Icons.Filled.TaskAlt),
+    Kind("event", "calendar", R.string.calendar_kind, Icons.Filled.Event),
     Kind("note", "family", R.string.shell_note, Icons.AutoMirrored.Filled.StickyNote2),
+    Kind("routine", "tasks", R.string.tasks_routine_kind, Icons.Filled.WbSunny),
+    Kind("birthday", "calendar", R.string.calendar_birthday, Icons.Filled.Cake),
     Kind("item", "inventory", R.string.stock_item, Icons.Filled.Category),
     Kind("box", "inventory", R.string.stock_box, Icons.Filled.Inventory2),
     Kind("room", "home", R.string.home_room, Icons.Filled.MeetingRoom),
@@ -45,10 +57,15 @@ private val Kinds = listOf(
 
 /** What is most likely meant on a screen when somebody taps New. */
 fun kindFor(scope: Scope, section: String): String = when (section) {
+    "today" -> "task"
+    "tasks_routines" -> "routine"
+    "calendar_birthdays" -> "birthday"
     "home_maintenance" -> "job"
     "home_meters" -> "meter"
     "home_manual" -> "manual"
     else -> when (scope.state.moduleOf(section)) {
+        "tasks" -> "task"
+        "calendar" -> "event"
         "home" -> "room"
         "inventory" -> "item"
         else -> "note"
@@ -79,6 +96,10 @@ fun AddSheet(scope: Scope, kind: String) {
     val place = nav.argument.takeIf { nav.section == "inventory_places" }
     LaFamiliaTheme(module) {
         when (kind) {
+            "task" -> TaskEditor(scope, null, chooser, close)
+            "routine" -> RoutineSheet(scope, null, chooser, close)
+            "event" -> EventEditor(scope, null, 2, null, chooser, close)
+            "birthday" -> BirthdaySheet(scope, null, chooser, close)
             "note" -> NoteSheet(scope, chooser, close)
             "item" -> ItemSheet(scope, Editing.New(place), chooser, close)
             "box" -> BoxSheet(scope, box = null, parent = place, chooser, close)

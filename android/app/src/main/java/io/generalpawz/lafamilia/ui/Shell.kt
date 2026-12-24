@@ -67,6 +67,11 @@ import io.generalpawz.lafamilia.core.CoreException
 import io.generalpawz.lafamilia.core.HouseholdInfo
 import io.generalpawz.lafamilia.core.MemberRole
 import io.generalpawz.lafamilia.core.ServerInfo
+import io.generalpawz.lafamilia.ui.calendar.Agenda
+import io.generalpawz.lafamilia.ui.calendar.Birthdays
+import io.generalpawz.lafamilia.ui.calendar.Feeds
+import io.generalpawz.lafamilia.ui.calendar.Month
+import io.generalpawz.lafamilia.ui.calendar.Week
 import io.generalpawz.lafamilia.ui.family.Board
 import io.generalpawz.lafamilia.ui.family.InvitationSheet
 import io.generalpawz.lafamilia.ui.family.Members
@@ -89,6 +94,11 @@ import io.generalpawz.lafamilia.ui.stock.LowStock
 import io.generalpawz.lafamilia.ui.stock.Places
 import io.generalpawz.lafamilia.ui.stock.Scan
 import io.generalpawz.lafamilia.ui.stock.Search
+import io.generalpawz.lafamilia.ui.tasks.AllTasks
+import io.generalpawz.lafamilia.ui.tasks.MyDayPage
+import io.generalpawz.lafamilia.ui.tasks.Rewards
+import io.generalpawz.lafamilia.ui.tasks.Rotation
+import io.generalpawz.lafamilia.ui.tasks.Routines
 import kotlinx.coroutines.delay
 
 /** What every screen of the household works with. */
@@ -166,6 +176,16 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
     when {
         section == TODAY -> Today(scope)
         section == INBOX -> InboxPage(scope, server)
+        section == "tasks_my_day" -> MyDayPage(scope)
+        section == "tasks_all" -> AllTasks(scope)
+        section == "tasks_rotation" -> Rotation(scope)
+        section == "tasks_routines" -> Routines(scope)
+        section == "tasks_rewards" -> Rewards(scope)
+        section == "calendar_agenda" -> Agenda(scope)
+        section == "calendar_week" -> Week(scope)
+        section == "calendar_month" -> Month(scope)
+        section == "calendar_birthdays" -> Birthdays(scope)
+        section == "calendar_feeds" -> Feeds(scope)
         section == "family_board" -> Board(scope)
         section == "family_members" -> Members(scope)
         section == "home_plan" && plan != null -> PlanEditor(scope, plan)

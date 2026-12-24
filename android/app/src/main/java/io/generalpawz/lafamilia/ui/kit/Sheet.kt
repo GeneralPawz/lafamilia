@@ -71,6 +71,7 @@ fun Sheet(
     canSave: Boolean = true,
     onSave: () -> Unit = {},
     onDelete: (() -> Unit)? = null,
+    tool: (@Composable () -> Unit)? = null,
     above: (@Composable () -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -94,6 +95,7 @@ fun Sheet(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f).semantics { heading() },
                 )
+                tool?.invoke()
                 if (onDelete != null) {
                     RoundButton(Icons.Filled.DeleteOutline, stringResource(R.string.shell_delete), onDelete)
                 }

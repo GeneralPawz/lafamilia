@@ -74,8 +74,8 @@ class ScreensTest {
     @Test fun signIn() = shot("sign-in", Stage.SignedOut) { see("Familien-Login") }
     @Test fun noHousehold() = shot("no-household", Stage.NoHousehold) { see("Haushalt") }
 
-    @Test fun today() = shot("today") { see("Ada") }
-    @Test fun todayNight() = shot("today-night", night = true) { see("Ada") }
+    @Test fun today() = shot("today") { see("Bad putzen") }
+    @Test fun todayNight() = shot("today-night", night = true) { see("Bad putzen") }
     @Test fun todayEmpty() = shot("today-empty", Stage.EmptyHome) { see("Ada") }
     @Test fun inbox() = shot("inbox", route = "inbox") { see("Konto") }
     @Test fun add() = shot("add") { see("Ada"); described("Neu").performClick(); see("Anpinnen") }
@@ -88,6 +88,35 @@ class ScreensTest {
         compose.onRoot().performTouchInput { click(Offset(width - 46.dp.toPx() - 76.dp.toPx(), height - 46.dp.toPx() - 72.dp.toPx() - 76.dp.toPx())) }
     }
     @Test fun radialNames() = shot("radial-names", night = true) { see("Ada"); described("Menü").performTouchInput { longClick() } }
+
+    @Test fun myDay() = shot("tasks-my-day", route = "tasks_my_day") { see("Bad putzen") }
+    @Test fun allTasks() = shot("tasks-all", route = "tasks_all") { see("Zimmer") }
+    @Test fun task() = shot("tasks-sheet", route = "tasks_all") { tap("Bad putzen"); see("Waschbecken") }
+    @Test fun taskNew() = shot("tasks-new", route = "tasks_all") {
+        see("Zimmer")
+        described("Neu").performClick()
+        see("Was ist zu tun")
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Müll rausbringen jeden Dienstag 18 Uhr")
+        compose.waitForIdle()
+    }
+    @Test fun rotation() = shot("tasks-rotation", route = "tasks_rotation") { see("Wer ist dran") }
+    @Test fun routines() = shot("tasks-routines", route = "tasks_routines") { see("Abendrunde") }
+    @Test fun routine() = shot("tasks-routine-steps", route = "tasks_my_day") { tap("Abendrunde"); see("Haustür") }
+    @Test fun rewards() = shot("tasks-rewards", route = "tasks_rewards") { see("Katherine") }
+    @Test fun agenda() = shot("calendar-agenda", route = "calendar_agenda") { see("Zahnarzt") }
+    @Test fun week() = shot("calendar-week", route = "calendar_week") { see("KW") ; compose.waitForIdle() }
+    @Test fun month() = shot("calendar-month", route = "calendar_month") { see("Zahnarzt") }
+    @Test fun monthNight() = shot("calendar-month-night", route = "calendar_month", night = true) { see("Zahnarzt") }
+    @Test fun event() = shot("calendar-event", route = "calendar_agenda") { tap("Zahnarzt"); see("Bonusheft") }
+    @Test fun eventNew() = shot("calendar-new", route = "calendar_agenda") {
+        see("Zahnarzt")
+        described("Neu").performClick()
+        see("Was steht an")
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("Elternabend 12.1. 19-21 Uhr")
+        compose.waitForIdle()
+    }
+    @Test fun birthdays() = shot("calendar-birthdays", route = "calendar_birthdays") { see("Charles") }
+    @Test fun birthday() = shot("calendar-birthday-sheet", route = "calendar_birthdays") { tap("Tante Mary"); see("Jahr") }
 
     @Test fun board() = shot("family-board", route = "family_board") { see("Schornsteinfeger") }
     @Test fun members() = shot("family-members", route = "family_members") { see("Grace") }

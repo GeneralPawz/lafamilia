@@ -35,10 +35,13 @@ fn root() -> PathBuf {
 }
 
 /// The sections of the text files that the Android app shows.
-const ANDROID_SECTIONS: &[&str] = &["app", "nav", "shell", "home", "stock"];
+const ANDROID_SECTIONS: &[&str] = &["app", "nav", "shell", "tasks", "calendar", "home", "stock"];
 
 fn i18n() -> Result<(), String> {
     let root = root();
+    // The English text sets the order of a text's arguments, so that German
+    // may say them the other way round.
+    let mut orders: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (language, folder) in [("en", "values"), ("de", "values-de")] {
         let source = root.join("i18n").join(format!("{language}.toml"));
         let text =
@@ -53,9 +56,18 @@ fn i18n() -> Result<(), String> {
                 .and_then(toml::Value::as_table)
                 .ok_or_else(|| format!("{}: no [{section}] section", source.display()))?;
             for (key, value) in entries {
+                let order = orders
+                    .entry(format!("{section}_{key}"))
+                    .or_insert_with(|| placeholders(value));
+                if placeholders(value).iter().any(|name| !order.contains(name)) {
+                    return Err(format!(
+                        "{}: {section}.{key} has a placeholder that en.toml does not have",
+                        source.display()
+                    ));
+                }
                 strings.insert(
                     format!("{section}_{key}"),
-                    android_resource(value).ok_or_else(|| {
+                    android_resource(value, order).ok_or_else(|| {
                         format!("{section}.{key} is neither a text nor the forms one and other")
                     })?,
                 );
@@ -100,11 +112,29 @@ enum Resource {
     },
 }
 
-fn android_resource(value: &toml::Value) -> Option<Resource> {
-    if let Some(text) = value.as_str() {
-        return Some(Resource::Text(android_string(text)));
+/// The placeholders of a text in the order they appear. Of a text with two
+/// forms, those of the plural, which has them all.
+fn placeholders(value: &toml::Value) -> Vec<String> {
+    let text = value
+        .as_str()
+        .or_else(|| value.get("other")?.as_str())
+        .unwrap_or_default();
+    let mut names = Vec::new();
+    for part in text.split('{').skip(1) {
+        if let Some((name, _)) = part.split_once('}')
+            && !names.iter().any(|known| known == name)
+        {
+            names.push(name.to_owned());
+        }
     }
-    let form = |name: &str| Some(android_string(value.get(name)?.as_str()?));
+    names
+}
+
+fn android_resource(value: &toml::Value, order: &[String]) -> Option<Resource> {
+    if let Some(text) = value.as_str() {
+        return Some(Resource::Text(android_string(text, order)));
+    }
+    let form = |name: &str| Some(android_string(value.get(name)?.as_str()?, order));
     Some(Resource::Forms {
         one: form("one")?,
         other: form("other")?,
@@ -112,11 +142,10 @@ fn android_resource(value: &toml::Value) -> Option<Resource> {
 }
 
 /// A text as Android wants it in `strings.xml`: placeholders in braces
-/// become numbered arguments in their order of appearance, and the
+/// become arguments numbered by their place in `order`, and the
 /// characters that mean something to XML or to Android are escaped.
-fn android_string(text: &str) -> String {
+fn android_string(text: &str, order: &[String]) -> String {
     let mut out = String::new();
-    let mut names: Vec<&str> = Vec::new();
     let mut rest = text;
     while let Some(open) = rest.find('{') {
         let Some(close) = rest[open..].find('}') else {
@@ -124,13 +153,11 @@ fn android_string(text: &str) -> String {
         };
         out.push_str(&escape(&rest[..open]));
         let name = &rest[open + 1..open + close];
-        let number = match names.iter().position(|known| *known == name) {
-            Some(index) => index + 1,
-            None => {
-                names.push(name);
-                names.len()
-            }
-        };
+        let number = order
+            .iter()
+            .position(|known| known == name)
+            .unwrap_or(order.len())
+            + 1;
         write!(out, "%{number}$s").expect("writing to a string");
         rest = &rest[open + close + 1..];
     }
@@ -165,23 +192,27 @@ mod tests {
 
     #[test]
     fn placeholders_become_numbered_arguments() {
-        assert_eq!(android_string("Signed in as {name}"), "Signed in as %1$s");
+        let said = |text: &str, reference: &str| {
+            android_string(text, &placeholders(&toml::Value::from(reference)))
+        };
         assert_eq!(
-            android_string("{a} and {b}, again {a}"),
+            said("{a} and {b}, again {a}", "{a} and {b}"),
             "%1$s and %2$s, again %1$s"
         );
+        // Another language says it the other way round.
+        assert_eq!(said("{b} von {a}", "{a} by {b}"), "%2$s von %1$s");
     }
 
     #[test]
     fn special_characters_are_escaped() {
         assert_eq!(
-            android_string("your family's server"),
+            android_string("your family's server", &[]),
             "your family\\'s server"
         );
         assert_eq!(
-            android_string("A & B <c> 100%"),
+            android_string("A & B <c> 100%", &[]),
             "A &amp; B &lt;c&gt; 100%%"
         );
-        assert_eq!(android_string("?what"), "\\?what");
+        assert_eq!(android_string("?what", &[]), "\\?what");
     }
 }

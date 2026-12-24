@@ -40,6 +40,8 @@ import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.groupShape
 import io.generalpawz.lafamilia.ui.kit.section
+import io.generalpawz.lafamilia.ui.tasks.checks
+import io.generalpawz.lafamilia.ui.tasks.isParent
 
 /** What waits for the person, and below it who they are here. */
 @Composable
@@ -47,8 +49,13 @@ fun InboxPage(scope: Scope, server: ServerInfo) {
     val state = scope.state
     var leaving by rememberSaveable { mutableStateOf(false) }
     val account = stringResource(R.string.shell_account)
+    val toCheck = stringResource(R.string.tasks_to_check)
+    val checks = scope.loaded { core, space -> core.toCheck(space) }
     Page(stringResource(R.string.shell_inbox)) {
-        item(key = "nothing") {
+        if (!checks.isNullOrEmpty() && scope.isParent) {
+            section(toCheck)
+            checks(scope, checks)
+        } else item(key = "nothing") {
             Empty(Icons.Outlined.Inbox, stringResource(R.string.shell_nothing_new), stringResource(R.string.shell_nothing_new_text))
         }
         section(account)
