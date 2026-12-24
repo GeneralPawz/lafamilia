@@ -22,6 +22,7 @@ order.
 | `crates/server` | The server: one binary, one SQLite database. Signs people in with OpenID Connect (Keycloak, Authentik, Dex and the like). |
 | `crates/sync` | How edits from different devices become one state: clock, operations, merge. |
 | `crates/plan` | A home's floor plan: the rules of its geometry, what a touch on it means, and its 3D model. |
+| `crates/model` | Days, recurrence and calendar files: when a repeating thing falls, what an event looks like in another time zone, and the `.ics` text. Pure, shared by core and server. |
 | `crates/api` | The types that server and core exchange. |
 | `crates/i18n`, `i18n/` | Every text, in English and German, from one source. |
 | `android/` | The Android app (Kotlin, Jetpack Compose). |

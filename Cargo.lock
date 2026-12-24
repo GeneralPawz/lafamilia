@@ -1410,6 +1410,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core 1.1.1",
  "jiff-static 1.1.1",
+ "jiff-tzdb 1.0.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -1547,6 +1548,17 @@ name = "lafamilia-i18n"
 version = "0.1.0"
 dependencies = [
  "toml",
+]
+
+[[package]]
+name = "lafamilia-model"
+version = "0.1.0"
+dependencies = [
+ "jiff 1.1.1",
+ "proptest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
