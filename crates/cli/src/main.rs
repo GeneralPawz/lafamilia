@@ -77,8 +77,14 @@ enum Command {
         #[arg(long)]
         open: bool,
     },
-    /// Signs out and forgets the sign-in.
-    Logout,
+    /// Signs out and forgets the sign-in. Where the health key of the person
+    /// is on this machine, it refuses unless asked to delete it too.
+    Logout {
+        /// Delete the health key and the health records on this machine.
+        /// Without a recovery key or another phone they are gone for good.
+        #[arg(long)]
+        delete_health_key: bool,
+    },
     /// Says who is signed in where. Exit 3 when nobody is.
     Status,
     /// Sends the edits that wait and takes in what others did.
@@ -258,7 +264,7 @@ async fn run(cli: Cli) -> Result<Out, Fail> {
             provider,
             open,
         } => commands::login(&ctx, &server, provider, open).await,
-        Command::Logout => commands::logout(&ctx).await,
+        Command::Logout { delete_health_key } => commands::logout(&ctx, delete_health_key).await,
         Command::Status => commands::status(&ctx),
         Command::Sync => commands::sync(&ctx).await,
         Command::Households => commands::households(&ctx).await,

@@ -220,9 +220,21 @@ fn open_browser(address: &str) -> bool {
         .is_ok()
 }
 
-pub async fn logout(ctx: &Ctx) -> Result<Out, Fail> {
+pub async fn logout(ctx: &Ctx, delete_health_key: bool) -> Result<Out, Fail> {
     let core = ctx.core(NO_REDIRECT)?;
-    core.sign_out().await?;
+    if delete_health_key {
+        core.allow_health_wipe();
+    }
+    match core.sign_out().await {
+        Err(CoreError::HealthOfOther { .. }) => {
+            return Err(Fail::usage(
+                "this machine holds a health key, perhaps the only one: signing out deletes it \
+                 and the health records with it. Run `lafamilia logout --delete-health-key` if \
+                 that is meant",
+            ));
+        }
+        other => other?,
+    }
     Ok(Out::new(json!({"signed_in": false}), "Signed out"))
 }
 

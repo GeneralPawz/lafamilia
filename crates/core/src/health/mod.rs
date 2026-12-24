@@ -910,10 +910,18 @@ impl Core {
         Ok(())
     }
 
+    /// The person's consent to wipe health records is used up or void: it
+    /// lasts for one sign-in, sign-out or forgetting of the server.
+    pub(crate) fn end_consent(&self) {
+        self.live().allow_wipe = false;
+    }
+
     /// Refuses what would wipe the health identity on this phone, whoever
     /// it belongs to, unless the person has just agreed.
     pub(crate) fn health_may_go(&self) -> Result<(), CoreError> {
-        let held = keys::stored_person(self).ok().flatten().is_some();
+        // An identity that cannot be read is still there: unknown counts as
+        // held.
+        let held = keys::stored_person(self).map_or(true, |person| person.is_some());
         if !held || std::mem::take(&mut self.live().allow_wipe) {
             return Ok(());
         }

@@ -1084,6 +1084,12 @@ async fn an_involuntary_end_keeps_identity_and_pins_and_a_voluntary_one_removes_
 
     // Signing out on purpose removes it all.
     assert!(identity_kept(&ben));
+    assert!(matches!(
+        ben.core.sign_out().await,
+        Err(CoreError::HealthOfOther { .. })
+    ));
+    assert!(identity_kept(&ben), "not unasked: it may be the only key");
+    ben.core.allow_health_wipe();
     ben.core.sign_out().await.unwrap();
     assert!(!identity_kept(&ben));
     let again = family.sign_in_again(&ben).await;
@@ -4951,4 +4957,65 @@ async fn a_reader_can_be_taken_out_of_a_vault_the_server_lost() {
     assert_eq!(listed(&family, &ben).await.len(), 0, "Ben holds nothing");
     assert_eq!(listed(&family, &rosa).await.len(), 4);
     assert!(shown(&rosa, HealthArea::Fitness, &me).readers.is_empty());
+}
+
+/// Signing out asks first, whatever the state of health is shown as: after a
+/// restore from before the set-up it is `NotSetUp`, with the key still here.
+#[tokio::test]
+async fn signing_out_after_a_restore_from_before_set_up_asks_first() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let vault = rosa.vault(&rosa.id(), ILL);
+    rosa.write(&vault, "episode", "years of notes");
+    rosa.sync().await;
+    family
+        .server
+        .state
+        .db
+        .call(|conn| {
+            conn.execute_batch("DELETE FROM vaults; DELETE FROM identity_keys;")?;
+            lafamilia_server::store::renew_generation(conn).map(drop)
+        })
+        .await
+        .unwrap();
+    let _ = rosa.core.sync().await;
+    rosa.core.health_refresh().await.unwrap();
+    assert_eq!(rosa.core.health_state().unwrap(), HealthState::NotSetUp);
+    assert!(matches!(
+        rosa.core.sign_out().await,
+        Err(CoreError::HealthOfOther { .. })
+    ));
+    assert!(identity_kept(&rosa));
+    // The consent is for one sign-out.
+    rosa.core.allow_health_wipe();
+    rosa.core.sign_out().await.unwrap();
+    assert!(!identity_kept(&rosa));
+}
+
+/// The consent to wipe ends with the sign-in it was given for: the same
+/// person signing in after all does not leave it behind for the next one.
+#[tokio::test]
+async fn the_consent_to_wipe_ends_with_the_sign_in_it_was_given_for() {
+    let (family, rosa, _ben) = rosa_and_ben().await;
+    family
+        .try_sign_in(&rosa.core, "ben", "Ben")
+        .await
+        .unwrap_err();
+    rosa.core.allow_health_wipe();
+    family.sign_in(&rosa.core, "rosa", "Rosa").await;
+    assert!(identity_kept(&rosa));
+    assert!(
+        family.try_sign_in(&rosa.core, "ben", "Ben").await.is_err(),
+        "asked again"
+    );
+    assert!(identity_kept(&rosa));
+    // And a sign-out does not keep it either.
+    rosa.core.allow_health_wipe();
+    rosa.core.forget_server().await.unwrap();
+    rosa.core.connect(family.server.url.clone()).await.unwrap();
+    family.sign_in(&rosa.core, "rosa", "Rosa").await;
+    assert!(
+        !identity_kept(&rosa),
+        "forgetting the server wiped it, on consent"
+    );
 }

@@ -548,10 +548,15 @@ impl Core {
     /// first (`HealthOfOther`): ask, call `allow_health_wipe`, try again.
     pub async fn forget_server(&self) -> Result<(), CoreError> {
         self.health_may_go()?;
-        let mut tokens = self.tokens.lock().await;
-        self.clear_session(&mut tokens, Ending::Voluntary)?;
-        self.local.forget_generation()?;
-        self.local.remove(KEY_SERVER)
+        let out = async {
+            let mut tokens = self.tokens.lock().await;
+            self.clear_session(&mut tokens, Ending::Voluntary)?;
+            self.local.forget_generation()?;
+            self.local.remove(KEY_SERVER)
+        }
+        .await;
+        self.end_consent();
+        out
     }
 
     /// Starts a sign-in and returns the address to open in the system
@@ -586,8 +591,15 @@ impl Core {
     }
 
     /// Finishes a sign-in with the address the browser handed back to the
-    /// app, and returns who signed in.
+    /// app, and returns who signed in. The person's consent to wipe health
+    /// records (`allow_health_wipe`) ends with it, whatever came of it.
     pub async fn finish_sign_in(&self, callback: String) -> Result<Account, CoreError> {
+        let out = self.finish_sign_in_now(callback).await;
+        self.end_consent();
+        out
+    }
+
+    async fn finish_sign_in_now(&self, callback: String) -> Result<Account, CoreError> {
         let failed = |reason: &str| CoreError::SignInFailed {
             reason: reason.to_owned(),
         };
@@ -686,7 +698,20 @@ impl Core {
 
     /// Signs out: the server ends the sign-in if it can be reached, and the
     /// phone forgets it either way.
+    ///
+    /// Where a health identity is on the phone, perhaps the only key to those
+    /// records, it refuses first (`HealthOfOther`), whatever the state of
+    /// health is shown as: ask, call `allow_health_wipe`, try again.
     pub async fn sign_out(&self) -> Result<(), CoreError> {
+        self.health_may_go()?;
+        let out = self.sign_out_now().await;
+        self.end_consent();
+        out
+    }
+}
+
+impl Core {
+    async fn sign_out_now(&self) -> Result<(), CoreError> {
         let mut tokens = self.tokens.lock().await;
         let refresh = match tokens.unsaved_refresh.clone() {
             Some(token) => Some(token),
