@@ -11,8 +11,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +50,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
+/** From this width on a page has room for two columns: a tablet lying down, on the wall perhaps. */
+private val TWO_COLUMNS = 900.dp
+
 /** The widest a page's content gets. */
 private val WIDEST = 660.dp
 
@@ -59,7 +64,8 @@ val BelowLists: Dp = 112.dp
 
 /**
  * A screen that is a list under a large title. The title scrolls away with
- * the list; [actions] stand to its right.
+ * the list; [actions] stand to its right. What is [beside] the content
+ * follows below it, or stands to its right where there is room for both.
  */
 @Composable
 fun Page(
@@ -68,26 +74,41 @@ fun Page(
     subtitle: String? = null,
     list: LazyListState = rememberLazyListState(),
     actions: @Composable RowScope.() -> Unit = {},
+    beside: (LazyListScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
-        // On a tablet the page is a column in the middle, not rows from edge to edge.
+        val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + Space.xl
+        if (beside != null && maxWidth >= TWO_COLUMNS) {
+            val side = maxOf(Space.page, (maxWidth - WIDEST * 2) / 2)
+            Row(Modifier.fillMaxSize().padding(horizontal = side), horizontalArrangement = Arrangement.spacedBy(Space.xl * 2)) {
+                CompositionLocalProvider(LocalPageMargin provides 0.dp) {
+                    LazyColumn(state = list, modifier = Modifier.weight(1f).fillMaxHeight(), contentPadding = PaddingValues(top = top, bottom = Space.xl)) {
+                        item(key = "title") { PageTitle(title, subtitle, actions = actions) }
+                        content()
+                    }
+                    LazyColumn(modifier = Modifier.weight(1f).fillMaxHeight(), contentPadding = PaddingValues(top = top, bottom = BelowLists)) {
+                        // The list holds on to its first row: what loads later must not end up above the edge.
+                        item(key = "top") { Box(Modifier.height(1.dp)) }
+                        beside()
+                    }
+                }
+            }
+            return@BoxWithConstraints
+        }
+        // On a tablet a single page is a column in the middle, not rows from edge to edge.
         val side = maxOf(Space.page, (maxWidth - WIDEST) / 2)
         CompositionLocalProvider(LocalPageMargin provides side) {
-    LazyColumn(
-        state = list,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(
-            start = side,
-            end = side,
-            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + Space.xl,
-            bottom = BelowLists,
-        ),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        item(key = "title") { PageTitle(title, subtitle, actions = actions) }
-        content()
-    }
+            LazyColumn(
+                state = list,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = side, end = side, top = top, bottom = BelowLists),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                item(key = "title") { PageTitle(title, subtitle, actions = actions) }
+                content()
+                beside?.invoke(this)
+            }
         }
     }
 }

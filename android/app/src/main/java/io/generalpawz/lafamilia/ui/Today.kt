@@ -154,6 +154,44 @@ fun Today(scope: Scope) {
                 modifier = Modifier.clip(CircleShape).clickable { scope.nav.start(INBOX) },
             )
         },
+        beside = {
+            if (meals.isNotEmpty()) {
+                section(mealsTitle)
+                group(meals, key = { it.id }) { meal, shape -> MealRow(scope, meal, shape) { openMeal = meal } }
+            }
+            if (tomorrows.isNotEmpty()) {
+                section(tomorrowTitle)
+                for (entry in tomorrows) {
+                    item(key = "tomorrow${entry.id}${entry.seriesDay}") { EntryCard(scope, entry, Modifier.padding(bottom = 6.dp)) { opened = Opened(entry) } }
+                }
+            }
+            if (hints.isNotEmpty()) {
+                section(glance)
+                group(hints, key = { it.section }) { hint, shape ->
+                    ListRow(
+                        hint.text,
+                        shape = shape,
+                        leading = { Badge(hint.icon, module = hint.module) },
+                        onClick = { scope.nav.open(hint.section) },
+                    )
+                }
+            }
+            if (state.notes.isNotEmpty()) {
+                section(board)
+                item(key = "notes") {
+                    // The notes run from edge to edge of the screen.
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = LocalPageMargin.current),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.bleed(LocalPageMargin.current),
+                    ) {
+                        items(state.notes.take(6), key = { it.id }) { note ->
+                            NoteCard(note, lines = 5, onClick = { scope.nav.open("family_board") }, modifier = Modifier.width(232.dp))
+                        }
+                    }
+                }
+            }
+        },
     ) {
         if (state.online == false) {
             item(key = "offline") {
@@ -208,42 +246,6 @@ fun Today(scope: Scope) {
                 Text("$doneCount/${tasks.size}", style = MaterialTheme.typography.labelMedium, color = Look.tones.inkSoft)
             }
             tasks(scope, tasks) { openTask = it.id }
-        }
-        if (meals.isNotEmpty()) {
-            section(mealsTitle)
-            group(meals, key = { it.id }) { meal, shape -> MealRow(scope, meal, shape) { openMeal = meal } }
-        }
-        if (tomorrows.isNotEmpty()) {
-            section(tomorrowTitle)
-            for (entry in tomorrows) {
-                item(key = "tomorrow${entry.id}${entry.seriesDay}") { EntryCard(scope, entry, Modifier.padding(bottom = 6.dp)) { opened = Opened(entry) } }
-            }
-        }
-        if (hints.isNotEmpty()) {
-            section(glance)
-            group(hints, key = { it.section }) { hint, shape ->
-                ListRow(
-                    hint.text,
-                    shape = shape,
-                    leading = { Badge(hint.icon, module = hint.module) },
-                    onClick = { scope.nav.open(hint.section) },
-                )
-            }
-        }
-        if (state.notes.isNotEmpty()) {
-            section(board)
-            item(key = "notes") {
-                // The notes run from edge to edge of the screen.
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = LocalPageMargin.current),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.bleed(LocalPageMargin.current),
-                ) {
-                    items(state.notes.take(6), key = { it.id }) { note ->
-                        NoteCard(note, lines = 5, onClick = { scope.nav.open("family_board") }, modifier = Modifier.width(232.dp))
-                    }
-                }
-            }
         }
         if (day != null && events != null && hints.isEmpty() && state.notes.isEmpty() && tasks.isEmpty() && todays.isEmpty() && tomorrows.isEmpty() && day.routines.isEmpty()) {
             item(key = "quiet") {
