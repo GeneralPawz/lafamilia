@@ -9,10 +9,7 @@ android {
     defaultConfig {
         applicationId = "io.generalpawz.lafamilia"
         minSdk = 28
-        // From 37 on, Android asks the person before an app may reach the local
-        // network, where the family's server often is; without asking,
-        // connections there time out. That question comes first (#25).
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
         // Phones are arm64; the emulator of the CI is x86_64.

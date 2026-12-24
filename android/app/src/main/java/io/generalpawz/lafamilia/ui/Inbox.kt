@@ -26,6 +26,7 @@ import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.UiState
 import io.generalpawz.lafamilia.core.ServerInfo
+import io.generalpawz.lafamilia.platform.rememberLocalNetworkQuestion
 import io.generalpawz.lafamilia.ui.kit.Avatar
 import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.Card
@@ -37,6 +38,7 @@ import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.QuietButton
 import io.generalpawz.lafamilia.ui.kit.Sheet
+import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.groupShape
 import io.generalpawz.lafamilia.ui.kit.section
@@ -124,11 +126,13 @@ private fun SyncRow(state: UiState, onSync: () -> Unit) {
         )
         else -> Triple(Icons.Filled.CloudDone, stringResource(R.string.shell_synced_text), null)
     }
+    val askNetwork = rememberLocalNetworkQuestion(onSync).takeIf { state.online == false }
     ListRow(
         title,
-        supporting = text,
+        supporting = if (askNetwork != null) stringResource(R.string.app_local_network) else text,
         shape = groupShape(0, 3),
         leading = { Badge(icon) },
-        trailing = { QuietButton(stringResource(R.string.shell_sync_now), onSync) },
+        trailing = if (askNetwork == null) ({ QuietButton(stringResource(R.string.shell_sync_now), onSync) }) else null,
+        below = askNetwork?.let { ask -> { SideButton(stringResource(R.string.app_local_network_allow), ask, modifier = Modifier.padding(top = Space.s)) } },
     )
 }

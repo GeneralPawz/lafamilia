@@ -1,6 +1,8 @@
 # Alle Texte von La Familia auf Deutsch. Dieselben Schlüssel wie in `en.toml`.
 
 [app]
+local_network = "Steht der Server bei euch zu Hause? Dann muss Android dieser App den Zugriff auf Geräte im Heimnetz erlauben."
+local_network_allow = "Zugriff erlauben"
 name = "La Familia"
 connect_title = "Mit dem Server der Familie verbinden"
 connect_text = "Gib die Adresse eures La-Familia-Servers ein oder scanne den Code, den die Administratorin oder der Administrator zeigt."

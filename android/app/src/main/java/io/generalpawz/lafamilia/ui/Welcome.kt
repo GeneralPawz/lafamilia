@@ -44,6 +44,7 @@ import io.generalpawz.lafamilia.UiState
 import io.generalpawz.lafamilia.core.Account
 import io.generalpawz.lafamilia.core.CoreException
 import io.generalpawz.lafamilia.core.ServerInfo
+import io.generalpawz.lafamilia.platform.rememberLocalNetworkQuestion
 import io.generalpawz.lafamilia.ui.kit.Field
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.MainButton
@@ -106,6 +107,11 @@ fun Connect(state: UiState, onConnect: (String) -> Unit) {
             error = problem(state),
             onEnter = { if (address.isNotBlank()) onConnect(address) },
         )
+        val askNetwork = rememberLocalNetworkQuestion { if (address.isNotBlank()) onConnect(address) }
+        if (askNetwork != null && state.error is CoreException.Offline) {
+            Text(stringResource(R.string.app_local_network), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
+            MainButton(stringResource(R.string.app_local_network_allow), askNetwork, enabled = !busy)
+        }
         SideButton(
             stringResource(if (state.busy == Busy.Connecting) R.string.app_connecting else R.string.app_connect_button),
             { onConnect(address) },

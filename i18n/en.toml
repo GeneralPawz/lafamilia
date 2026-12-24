@@ -2,6 +2,8 @@
 # A value may hold placeholders in braces, such as {name}.
 
 [app]
+local_network = "Is the server at your home? Then Android has to let this app reach devices on the home network."
+local_network_allow = "Allow access"
 name = "La Familia"
 connect_title = "Connect to your family's server"
 connect_text = "Enter the address of your La Familia server, or scan the code its administrator shows you."
