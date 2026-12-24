@@ -79,8 +79,9 @@ lafamilia task add "Müll jeden Dienstag um 8" && lafamilia sync
 lafamilia --json event list --days 14
 ```
 
-`lafamilia --help` lists the rest: `task`, `event`, `find`, `invite`,
-`join`, `records` and `watch`. Run it against a development server with
+`lafamilia --help` lists the rest: `task`, `event`, `shop` (`list`, `add`,
+`tick`, `done`: the shared shopping list), `recipe` (`list`, `import <url>`),
+`household create`, `find`, `invite`, `join`, `records` and `watch`. Run it against a development server with
 `--allow-http`.
 
 ## Develop

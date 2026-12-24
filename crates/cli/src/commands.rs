@@ -6,9 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use lafamilia_core::{
-    Account, AgendaKind, Core, CoreConfig, CoreError, EventDraft, HouseholdInfo, MemberRole,
-    PlainHttp, QuickEntry, QuickPerson, RepeatRule, Status, TaskDraft, TaskInfo, TaskState,
-    read_quick,
+    Account, AgendaKind, Core, CoreConfig, CoreError, EntryInfo, EventDraft, HouseholdInfo,
+    MemberRole, PlainHttp, QuickEntry, QuickPerson, RepeatRule, Status, TaskDraft, TaskInfo,
+    TaskState, read_quick,
 };
 use serde_json::{Value, json};
 
@@ -320,6 +320,15 @@ pub async fn join(ctx: &Ctx, code: &str) -> Result<Out, Fail> {
     ))
 }
 
+pub async fn household_create(ctx: &Ctx, name: &str) -> Result<Out, Fail> {
+    let (core, _) = ctx.signed_in()?;
+    let made = core.create_household(name.to_owned()).await?;
+    Ok(Out::new(
+        household_json(&made),
+        format!("Created {}  {}", short(&made.id), made.name),
+    ))
+}
+
 // ---- tasks ----
 
 fn state_name(state: TaskState) -> &'static str {
@@ -450,6 +459,195 @@ pub async fn task_done(ctx: &Ctx, query: &str) -> Result<Out, Fail> {
     Ok(Out::new(
         json!({"task": task.id, "name": task.name, "done": done}),
         format!("Done: {}", task.name),
+    ))
+}
+
+// ---- shopping ----
+
+/// What the shared shopping list is called where it is made.
+const SHOPPING: &str = "Shopping";
+
+fn entry_json(e: &EntryInfo) -> Value {
+    json!({
+        "id": e.id,
+        "name": e.name,
+        "quantity": e.quantity,
+        "unit": e.unit,
+        "section": e.section,
+        "by": e.by,
+        "done_at": e.done_at,
+        "done_by": e.done_by,
+    })
+}
+
+fn entry_line(e: &EntryInfo) -> String {
+    let amount = match (e.quantity, e.unit.is_empty()) {
+        (Some(q), true) => format!("{q} "),
+        (Some(q), false) => format!("{q} {} ", e.unit),
+        (None, _) => String::new(),
+    };
+    format!("{}  {amount}{}", short(&e.id), e.name)
+}
+
+/// The household's shopping list, made if there is none: its id.
+fn shopping_id(family: &Family) -> Result<String, Fail> {
+    Ok(family
+        .core
+        .shopping_list(family.space.clone(), SHOPPING.to_owned())?)
+}
+
+pub async fn shop_list(ctx: &Ctx) -> Result<Out, Fail> {
+    let family = ctx.family().await?;
+    let list = shopping_id(&family)?;
+    let view = family.core.list(family.space.clone(), list)?;
+    let mut lines = Vec::new();
+    for group in &view.open {
+        if !group.section.is_empty() {
+            lines.push(format!("{}:", group.section));
+        }
+        lines.extend(group.entries.iter().map(|e| format!("  {}", entry_line(e))));
+    }
+    lines.extend(view.done.iter().map(|e| format!("  [x] {}", entry_line(e))));
+    Ok(Out::new(
+        json!({
+            "id": view.info.id,
+            "name": view.info.name,
+            "open": view.open.iter().map(|group| json!({
+                "section": group.section,
+                "entries": group.entries.iter().map(entry_json).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "done": view.done.iter().map(entry_json).collect::<Vec<_>>(),
+        }),
+        lines.join("\n"),
+    ))
+}
+
+pub async fn shop_add(ctx: &Ctx, line: &str) -> Result<Out, Fail> {
+    let family = ctx.family().await?;
+    let list = shopping_id(&family)?;
+    let id = family.core.add_quick(
+        family.space.clone(),
+        list.clone(),
+        line.to_owned(),
+        family.account.person_id.clone(),
+    )?;
+    let view = family.core.list(family.space.clone(), list)?;
+    let entry = view
+        .open
+        .iter()
+        .flat_map(|group| &group.entries)
+        .find(|e| e.id == id)
+        .ok_or_else(|| Fail::failed("the new entry is not on the list"))?;
+    Ok(Out::new(
+        entry_json(entry),
+        format!("Added {}", entry_line(entry)),
+    ))
+}
+
+pub async fn shop_tick(ctx: &Ctx, query: &str) -> Result<Out, Fail> {
+    let family = ctx.family().await?;
+    let list = shopping_id(&family)?;
+    let view = family.core.list(family.space.clone(), list)?;
+    let open: Vec<&EntryInfo> = view.open.iter().flat_map(|g| &g.entries).collect();
+    let entry = pick("open item", &open, query, |e| &e.id, |e| &e.name)?;
+    family.core.tick_entry(
+        family.space.clone(),
+        entry.id.clone(),
+        family.account.person_id.clone(),
+        true,
+    )?;
+    Ok(Out::new(
+        json!({"entry": entry.id, "name": entry.name, "ticked": true}),
+        format!("Ticked: {}", entry.name),
+    ))
+}
+
+pub async fn shop_done(ctx: &Ctx) -> Result<Out, Fail> {
+    let family = ctx.family().await?;
+    let list = shopping_id(&family)?;
+    let stocked = family.core.finish_shopping(
+        family.space.clone(),
+        list,
+        family.account.person_id.clone(),
+    )?;
+    Ok(Out::new(
+        json!({"stocked": stocked}),
+        format!("Shopping done; {stocked} went into the inventory"),
+    ))
+}
+
+// ---- recipes ----
+
+pub async fn recipe_list(ctx: &Ctx) -> Result<Out, Fail> {
+    let family = ctx.family().await?;
+    let cards = family
+        .core
+        .recipes(family.space.clone(), String::new(), None)?;
+    let text = cards
+        .iter()
+        .map(|c| {
+            format!(
+                "{}  {}{}  {} min  {}/{} in stock",
+                short(&c.id),
+                if c.favourite { "* " } else { "" },
+                c.title,
+                c.minutes,
+                c.in_stock,
+                c.ingredients
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok(Out::new(
+        Value::Array(
+            cards
+                .iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "title": c.title,
+                        "tags": c.tags,
+                        "minutes": c.minutes,
+                        "servings": c.servings,
+                        "favourite": c.favourite,
+                        "cooked": c.cooked,
+                        "in_stock": c.in_stock,
+                        "ingredients": c.ingredients,
+                    })
+                })
+                .collect(),
+        ),
+        text,
+    ))
+}
+
+/// Reads the recipe of a web page, saves it, and shows it.
+pub async fn recipe_import(ctx: &Ctx, url: &str) -> Result<Out, Fail> {
+    let family = ctx.family().await?;
+    let draft = family.core.import_recipe(url.to_owned()).await?;
+    let id = family.core.save_recipe(
+        family.space.clone(),
+        draft.clone(),
+        family.account.person_id.clone(),
+    )?;
+    let ingredients: Vec<&str> = draft.ingredients.iter().map(|i| i.line.as_str()).collect();
+    let mut text = format!("Saved {}  {}", short(&id), draft.title);
+    for line in &ingredients {
+        text.push_str(&format!("\n  {line}"));
+    }
+    for (n, step) in draft.steps.iter().enumerate() {
+        text.push_str(&format!("\n{}. {step}", n + 1));
+    }
+    Ok(Out::new(
+        json!({
+            "id": id,
+            "title": draft.title,
+            "servings": draft.servings,
+            "source": draft.source,
+            "ingredients": ingredients,
+            "steps": draft.steps,
+        }),
+        text,
     ))
 }
 

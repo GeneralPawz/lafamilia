@@ -85,6 +85,9 @@ enum Command {
     Sync,
     /// Lists the households.
     Households,
+    /// Households.
+    #[command(subcommand)]
+    Household(Household),
     /// Makes an invitation into the household.
     Invite {
         #[arg(value_enum)]
@@ -98,6 +101,12 @@ enum Command {
     /// The calendar.
     #[command(subcommand)]
     Event(Event),
+    /// The shared shopping list.
+    #[command(subcommand)]
+    Shop(Shop),
+    /// Recipes.
+    #[command(subcommand)]
+    Recipe(Recipe),
     /// Looks for things in the home's inventory.
     Find {
         #[arg(required = true)]
@@ -111,6 +120,44 @@ enum Command {
     },
     /// Prints changes as others make them, until interrupted.
     Watch,
+}
+
+#[derive(Subcommand)]
+enum Household {
+    /// Founds a household (the server's administrator may).
+    Create {
+        #[arg(required = true)]
+        name: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Shop {
+    /// Lists what is to buy, by section, and what is ticked.
+    List,
+    /// Adds what a line says, such as "2 l Milch".
+    Add {
+        #[arg(required = true)]
+        line: Vec<String>,
+    },
+    /// Ticks an entry off, by id or name.
+    Tick {
+        #[arg(required = true)]
+        entry: Vec<String>,
+    },
+    /// Finishes the shopping: ticked entries go, and are booked into the inventory.
+    Done,
+}
+
+#[derive(Subcommand)]
+enum Recipe {
+    /// Lists the recipes.
+    List,
+    /// Reads the recipe of a web page, saves it and prints its id.
+    Import {
+        /// The page's address (https).
+        url: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -215,6 +262,9 @@ async fn run(cli: Cli) -> Result<Out, Fail> {
         Command::Status => commands::status(&ctx),
         Command::Sync => commands::sync(&ctx).await,
         Command::Households => commands::households(&ctx).await,
+        Command::Household(Household::Create { name }) => {
+            commands::household_create(&ctx, &words(name)).await
+        }
         Command::Invite { role } => commands::invite(&ctx, role.into()).await,
         Command::Join { code } => commands::join(&ctx, &code).await,
         Command::Task(Task::List { all }) => commands::task_list(&ctx, all).await,
@@ -222,6 +272,12 @@ async fn run(cli: Cli) -> Result<Out, Fail> {
         Command::Task(Task::Done { task }) => commands::task_done(&ctx, &words(task)).await,
         Command::Event(Event::List { days }) => commands::event_list(&ctx, days).await,
         Command::Event(Event::Add { line }) => commands::event_add(&ctx, &words(line)).await,
+        Command::Shop(Shop::List) => commands::shop_list(&ctx).await,
+        Command::Shop(Shop::Add { line }) => commands::shop_add(&ctx, &words(line)).await,
+        Command::Shop(Shop::Tick { entry }) => commands::shop_tick(&ctx, &words(entry)).await,
+        Command::Shop(Shop::Done) => commands::shop_done(&ctx).await,
+        Command::Recipe(Recipe::List) => commands::recipe_list(&ctx).await,
+        Command::Recipe(Recipe::Import { url }) => commands::recipe_import(&ctx, &url).await,
         Command::Find { words: w } => commands::find(&ctx, &words(w)).await,
         Command::Records { kind } => commands::records(&ctx, kind.as_deref()).await,
         Command::Watch => {

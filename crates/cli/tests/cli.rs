@@ -430,6 +430,125 @@ async fn events_are_added_from_a_line_and_listed_by_day() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_shopping_list_is_added_to_ticked_and_finished() {
+    let family = Family::start().await;
+    family.rosa_and_grace().await;
+
+    let added = family
+        .run("rosa", &["--json", "shop", "add", "2", "l", "Milch"])
+        .await
+        .ok()
+        .json();
+    assert_eq!(added["name"], "Milch");
+    assert_eq!(added["quantity"], 2.0);
+    assert_eq!(added["unit"], "l");
+    family.run("rosa", &["shop", "add", "Brot"]).await.ok();
+    // The same name grows the entry instead of making a second.
+    family.run("rosa", &["shop", "add", "brot"]).await.ok();
+
+    let text = family.run("rosa", &["shop", "list"]).await.ok().out;
+    assert!(
+        text.contains("2 l Milch") && text.contains("Brot"),
+        "{text}"
+    );
+    let listed = family
+        .run("rosa", &["--json", "shop", "list"])
+        .await
+        .ok()
+        .json();
+    let open: usize = listed["open"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["entries"].as_array().unwrap().len())
+        .sum();
+    assert_eq!(open, 2);
+    assert_eq!(listed["done"].as_array().unwrap().len(), 0);
+
+    // A name that fits nothing is a usage error and ticks nothing.
+    assert_eq!(family.run("rosa", &["shop", "tick", "Käse"]).await.code, 2);
+
+    let ticked = family
+        .run("rosa", &["--json", "shop", "tick", "milch"])
+        .await
+        .ok()
+        .json();
+    assert_eq!(ticked["name"], "Milch");
+    let listed = family
+        .run("rosa", &["--json", "shop", "list"])
+        .await
+        .ok()
+        .json();
+    assert_eq!(listed["done"].as_array().unwrap().len(), 1);
+
+    // The list is shared: Grace sees it after a sync, and the ticked go.
+    family.run("rosa", &["sync"]).await.ok();
+    family.run("grace", &["sync"]).await.ok();
+    let theirs = family
+        .run("grace", &["--json", "shop", "list"])
+        .await
+        .ok()
+        .json();
+    assert_eq!(theirs["done"][0]["name"], "Milch");
+    let finished = family
+        .run("grace", &["--json", "shop", "done"])
+        .await
+        .ok()
+        .json();
+    assert_eq!(finished["stocked"], 0);
+    let after = family
+        .run("grace", &["--json", "shop", "list"])
+        .await
+        .ok()
+        .json();
+    assert_eq!(after["done"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn recipes_are_listed_and_an_import_that_is_refused_fails_closed() {
+    let family = Family::start().await;
+    family.rosa_and_grace().await;
+    let none = family
+        .run("rosa", &["--json", "recipe", "list"])
+        .await
+        .ok()
+        .json();
+    assert_eq!(none.as_array().unwrap().len(), 0);
+    // An address at home is never fetched: nothing is saved.
+    let refused = family
+        .run("rosa", &["recipe", "import", "https://127.0.0.1/rezept"])
+        .await;
+    assert_ne!(refused.code, 0, "{}", refused.out);
+    assert!(refused.out.is_empty());
+    assert!(!refused.err.is_empty());
+    let still = family.run("rosa", &["--json", "recipe", "list"]).await.ok();
+    assert_eq!(still.json().as_array().unwrap().len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_administrator_founds_a_household() {
+    let family = Family::start().await;
+    family.rosa_and_grace().await;
+    let made = family
+        .run("rosa", &["--json", "household", "create", "Second", "home"])
+        .await
+        .ok()
+        .json();
+    assert_eq!(made["name"], "Second home");
+    assert_eq!(made["role"], "admin");
+    let all = family
+        .run("rosa", &["--json", "households"])
+        .await
+        .ok()
+        .json();
+    assert_eq!(all.as_array().unwrap().len(), 2);
+
+    let refused = family.run("grace", &["household", "create", "Mine"]).await;
+    assert_ne!(refused.code, 0);
+    assert!(!refused.err.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn find_looks_in_the_inventory() {
     let family = Family::start().await;
     family.rosa_and_grace().await;
