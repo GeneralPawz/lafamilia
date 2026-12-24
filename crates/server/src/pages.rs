@@ -2,7 +2,7 @@
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use lafamilia_i18n::{Lang, Texts, texts};
+use lafamilia_i18n::{Lang, Texts, fill, texts};
 use maud::{DOCTYPE, Html as Markup, html};
 
 const STYLE: &str = "
@@ -15,6 +15,9 @@ label { display: block; margin-top: 0.9rem; font-weight: 600; }
 input { font: inherit; width: 100%; box-sizing: border-box; padding: 0.5rem; margin-top: 0.25rem; }
 button, a.button { font: inherit; display: inline-block; margin-top: 1.2rem; padding: 0.6rem 1.1rem;
   border: 0; border-radius: 0.5rem; background: #1f5fbf; color: #fff; text-decoration: none; cursor: pointer; }
+.actions button { width: 100%; margin-top: 0.8rem; padding: 0.8rem 1.1rem; }
+button.quiet { background: transparent; color: inherit; border: 1px solid currentColor; opacity: 0.85; }
+.who { font-size: 1.1rem; }
 code { word-break: break-all; }
 .note { padding: 0.8rem 1rem; border-radius: 0.5rem; background: #f3d9d9; color: #5a1010; }
 .qr { background: #fff; padding: 1rem; display: inline-block; border-radius: 0.5rem; }
@@ -113,4 +116,54 @@ pub fn problem(lang: Lang, problem: Problem) -> Response {
         problem.status(),
         page(lang, t.problem_title, html! { p { (problem.text(t)) } }),
     )
+}
+
+/// The page that asks whether the person at this phone started the sign-in
+/// that is about to hand a code to an app (RFC 8252, section 8.6). Nothing is
+/// remembered about the answer: it is asked every time.
+///
+/// Chrome applies `form-action` to the redirect that follows the post too, so
+/// the scheme of the app's redirect address is allowed there, and only that.
+pub fn consent(
+    lang: Lang,
+    name: &str,
+    email: Option<&str>,
+    server: &str,
+    token: &str,
+    redirect_uri: &str,
+) -> Response {
+    let t = texts(lang);
+    let who = match email {
+        Some(email) => fill(
+            t.consent_who_email,
+            &[("name", name), ("email", email), ("server", server)],
+        ),
+        None => fill(t.consent_who, &[("name", name), ("server", server)]),
+    };
+    let body = html! {
+        p.who { (who) }
+        p { (t.consent_warning) }
+        form.actions method="post" action=(lafamilia_api::paths::CONSENT) {
+            input type="hidden" name="token" value=(token);
+            button type="submit" name="decision" value="approve" { (t.consent_approve) }
+            button.quiet type="submit" name="decision" value="cancel" { (t.consent_cancel) }
+        }
+    };
+    let mut response = respond(StatusCode::OK, page(lang, t.consent_title, body));
+    let scheme = url::Url::parse(redirect_uri)
+        .ok()
+        .map(|url| url.scheme().to_owned())
+        .filter(|scheme| !matches!(scheme.as_str(), "http" | "https"));
+    let form_action =
+        scheme.map_or_else(|| "'self'".to_owned(), |scheme| format!("'self' {scheme}:"));
+    let policy = format!(
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action {form_action}; \
+         frame-ancestors 'none'; base-uri 'none'"
+    );
+    let headers = response.headers_mut();
+    if let Ok(value) = HeaderValue::from_str(&policy) {
+        headers.insert(header::CONTENT_SECURITY_POLICY, value);
+    }
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    response
 }

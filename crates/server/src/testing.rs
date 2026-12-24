@@ -381,6 +381,9 @@ impl TestServer {
 pub struct Browser {
     http: reqwest::Client,
     cookies: HashMap<String, HashMap<String, String>>,
+    /// Whether to stop at the page that asks "sign in on this phone?"
+    /// instead of saying yes to it.
+    reviewing: bool,
 }
 
 /// Where a browser's journey ended.
@@ -426,6 +429,16 @@ impl Browser {
         Self {
             http,
             cookies: HashMap::new(),
+            reviewing: false,
+        }
+    }
+
+    /// A browser whose person reads the consent page: it stops there. The
+    /// one from [`Browser::new`] presses "Sign in" at once.
+    pub fn reviewing() -> Self {
+        Self {
+            reviewing: true,
+            ..Self::new()
         }
     }
 
@@ -436,7 +449,27 @@ impl Browser {
 
     /// Opens an address and follows it to where it ends.
     pub async fn open(&mut self, url: &str) -> Landed {
+        self.travel(url, None, &[]).await
+    }
+
+    /// Posts a form, with these extra headers, and follows what comes back.
+    pub async fn post(
+        &mut self,
+        url: &str,
+        form: &[(&str, &str)],
+        headers: &[(&str, &str)],
+    ) -> Landed {
+        self.travel(url, Some(form), headers).await
+    }
+
+    async fn travel(
+        &mut self,
+        url: &str,
+        mut form: Option<&[(&str, &str)]>,
+        extra: &[(&str, &str)],
+    ) -> Landed {
         let mut url = url.to_owned();
+        let mut extra = extra;
         for _ in 0..10 {
             if !url.starts_with("http://") && !url.starts_with("https://") {
                 return Landed::App(url);
@@ -447,7 +480,14 @@ impl Browser {
                 parsed.host_str().unwrap_or_default(),
                 parsed.port().unwrap_or(0)
             );
-            let mut request = self.http.get(&url).header("accept-language", "en");
+            let mut request = match form.take() {
+                Some(form) => self.http.post(&url).form(form),
+                None => self.http.get(&url),
+            }
+            .header("accept-language", "en");
+            for (name, value) in std::mem::take(&mut extra) {
+                request = request.header(*name, *value);
+            }
             if let Some(jar) = self.cookies.get(&host).filter(|jar| !jar.is_empty()) {
                 let header: Vec<String> = jar
                     .iter()
@@ -480,10 +520,34 @@ impl Browser {
                     .map_or_else(|_| location.to_owned(), |joined| joined.to_string());
                 continue;
             }
-            return Landed::Page(status.as_u16(), response.text().await.unwrap_or_default());
+            let text = response.text().await.unwrap_or_default();
+            if !self.reviewing
+                && status.is_success()
+                && let Some(token) = consent_token(&text)
+            {
+                let origin = parsed.origin().ascii_serialization();
+                let answer = [("token", token.as_str()), ("decision", "approve")];
+                let send = [
+                    ("origin", origin.as_str()),
+                    ("sec-fetch-site", "same-origin"),
+                ];
+                let post = format!("{origin}{}", lafamilia_api::paths::CONSENT);
+                return Box::pin(self.travel(&post, Some(&answer), &send)).await;
+            }
+            return Landed::Page(status.as_u16(), text);
         }
         panic!("the browser was sent in circles");
     }
+}
+
+/// The one-time token in the hidden field of the consent page, if this is
+/// that page.
+pub fn consent_token(page: &str) -> Option<String> {
+    if !page.contains(lafamilia_api::paths::CONSENT) {
+        return None;
+    }
+    let rest = page.split("name=\"token\" value=\"").nth(1)?;
+    Some(rest.split('"').next()?.to_owned())
 }
 
 impl TestServer {

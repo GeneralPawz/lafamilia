@@ -208,6 +208,7 @@ pub fn router(state: AppState) -> Router {
             &format!("{}{{provider}}", paths::CALLBACK_PREFIX),
             get(auth::callback),
         )
+        .route(paths::CONSENT, post(auth::consent))
         .route(paths::TOKEN, post(auth::token))
         .route(paths::REVOKE, post(auth::revoke))
         .route(paths::ME, get(auth::me))

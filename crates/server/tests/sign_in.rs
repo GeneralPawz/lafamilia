@@ -865,3 +865,229 @@ async fn an_ipv6_network_is_one_source() {
     fill(&server, |_| "::ffff:192.0.2.1".to_owned()).await;
     assert_eq!(start_from(&server, Some("192.0.2.1")).await.0, 429);
 }
+
+// --- consent before a code is issued ----------------------------------------
+
+const CONSENT_URL: &str = paths::CONSENT;
+
+/// Walks a browser up to the page that asks "sign in on this phone?" and
+/// returns the page's one-time token and text.
+async fn reach_consent(app: &App, browser: &mut Browser) -> (String, String) {
+    let (status, text) = browser.open(&app.authorize_url(&[])).await.page();
+    assert_eq!(status, 200, "{text}");
+    (
+        lafamilia_server::testing::consent_token(&text).expect("the consent page"),
+        text,
+    )
+}
+
+async fn people(server: &TestServer) -> i64 {
+    server
+        .state
+        .db
+        .call(|conn| conn.query_row("SELECT count(*) FROM people", [], |row| row.get(0)))
+        .await
+        .unwrap()
+}
+
+fn consent_post(server: &TestServer) -> String {
+    format!("{}{CONSENT_URL}", server.url)
+}
+
+#[tokio::test]
+async fn no_code_is_issued_before_the_person_says_yes() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let mut browser = Browser::reviewing();
+    let (_token, text) = reach_consent(&app, &mut browser).await;
+    assert!(text.contains("Sign in on this phone?"), "{text}");
+    assert!(text.contains("Ada Lovelace"), "{text}");
+    assert!(text.contains("ada@example.org"), "{text}");
+    assert!(text.contains("Test family"), "{text}");
+    assert!(text.contains("That wasn't me"), "{text}");
+    assert!(!text.contains("lfc_"), "{text}");
+    assert_eq!(people(&server).await, 0, "nobody is made before consent");
+}
+
+#[tokio::test]
+async fn the_consent_page_cannot_be_framed_and_allows_only_the_apps_scheme() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    // Walk by hand to the callback to see the headers.
+    let to_provider = http.get(app.authorize_url(&[])).send().await.unwrap();
+    let cookie = to_provider.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let provider_url = to_provider.headers()["location"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let to_callback = http.get(&provider_url).send().await.unwrap();
+    let callback_url = to_callback.headers()["location"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let page = http
+        .get(&callback_url)
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), 200);
+    let header = |name: &str| page.headers()[name].to_str().unwrap().to_owned();
+    assert_eq!(header("x-frame-options"), "DENY");
+    assert_eq!(header("cache-control"), "no-store");
+    assert_eq!(header("referrer-policy"), "no-referrer");
+    let policy = header("content-security-policy");
+    assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+    assert!(
+        policy.contains("form-action 'self' io.generalpawz.lafamilia.dev:;"),
+        "{policy}"
+    );
+}
+
+#[tokio::test]
+async fn approving_issues_a_working_code() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let mut browser = Browser::reviewing();
+    let (token, _) = reach_consent(&app, &mut browser).await;
+    let landed = browser
+        .post(
+            &consent_post(&server),
+            &[("token", &token), ("decision", "approve")],
+            &[],
+        )
+        .await
+        .app();
+    let answer = query_of(&landed);
+    assert_eq!(answer["state"], app.state);
+    assert_eq!(answer["iss"], server.url);
+    let tokens = app.redeem(&answer["code"]).await.unwrap();
+    assert_eq!(
+        app.me(&tokens.access_token).await.unwrap().name,
+        "Ada Lovelace"
+    );
+    assert_eq!(people(&server).await, 1);
+}
+
+#[tokio::test]
+async fn cancelling_gives_access_denied_and_nothing_else() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let mut browser = Browser::reviewing();
+    let (token, _) = reach_consent(&app, &mut browser).await;
+    let landed = browser
+        .post(
+            &consent_post(&server),
+            &[("token", &token), ("decision", "cancel")],
+            &[],
+        )
+        .await
+        .app();
+    let answer = query_of(&landed);
+    assert_eq!(answer["error"], "access_denied");
+    assert_eq!(answer["state"], app.state);
+    assert_eq!(answer["iss"], server.url);
+    assert!(!answer.contains_key("code"));
+    assert_eq!(people(&server).await, 0);
+    // The waiting consent is gone: the same token approves nothing now.
+    let (status, _) = browser
+        .post(
+            &consent_post(&server),
+            &[("token", &token), ("decision", "approve")],
+            &[],
+        )
+        .await
+        .page();
+    assert_eq!(status, 400);
+}
+
+#[tokio::test]
+async fn a_consent_token_works_once() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let mut browser = Browser::reviewing();
+    let (token, _) = reach_consent(&app, &mut browser).await;
+    let form = [("token", token.as_str()), ("decision", "approve")];
+    browser.post(&consent_post(&server), &form, &[]).await.app();
+    let (status, text) = browser
+        .post(&consent_post(&server), &form, &[])
+        .await
+        .page();
+    assert_eq!(status, 400);
+    assert!(text.contains("expired or was already used"), "{text}");
+}
+
+#[tokio::test]
+async fn a_consent_that_waited_too_long_is_refused() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let mut browser = Browser::reviewing();
+    let (token, _) = reach_consent(&app, &mut browser).await;
+    server.state.clock.advance(301);
+    let (status, _) = browser
+        .post(
+            &consent_post(&server),
+            &[("token", &token), ("decision", "approve")],
+            &[],
+        )
+        .await
+        .page();
+    assert_eq!(status, 400);
+    assert_eq!(people(&server).await, 0);
+}
+
+#[tokio::test]
+async fn another_browser_cannot_answer_for_the_person() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let mut browser = Browser::reviewing();
+    let (token, _) = reach_consent(&app, &mut browser).await;
+    let form = [("token", token.as_str()), ("decision", "approve")];
+    let (status, text) = Browser::new()
+        .post(&consent_post(&server), &form, &[])
+        .await
+        .page();
+    assert_eq!(status, 400);
+    assert!(text.contains("another browser"), "{text}");
+    // The attempt used the token up.
+    let (status, _) = browser
+        .post(&consent_post(&server), &form, &[])
+        .await
+        .page();
+    assert_eq!(status, 400);
+    assert_eq!(people(&server).await, 0);
+}
+
+#[tokio::test]
+async fn a_post_from_another_site_is_refused_and_spends_nothing() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let mut browser = Browser::reviewing();
+    let (token, _) = reach_consent(&app, &mut browser).await;
+    let form = [("token", token.as_str()), ("decision", "approve")];
+    for headers in [
+        vec![("origin", "https://evil.example")],
+        vec![("origin", "null")],
+        vec![("sec-fetch-site", "cross-site")],
+        vec![("sec-fetch-site", "same-site")],
+    ] {
+        let (status, _) = browser
+            .post(&consent_post(&server), &form, &headers)
+            .await
+            .page();
+        assert_eq!(status, 400, "{headers:?}");
+    }
+    assert_eq!(people(&server).await, 0);
+    // Refused before the token was looked at: the real page still works.
+    browser.post(&consent_post(&server), &form, &[]).await.app();
+}

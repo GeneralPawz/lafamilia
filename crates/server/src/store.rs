@@ -20,6 +20,8 @@ pub const MAX_PENDING_PER_SOURCE: i64 = 20;
 pub const PENDING_SECONDS: i64 = 600;
 /// An app must redeem its code within this time.
 pub const CODE_SECONDS: i64 = 60;
+/// The person at the phone must answer the consent page within this time.
+pub const CONSENT_SECONDS: i64 = 300;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Person {
@@ -327,6 +329,88 @@ pub fn take_pending(
     )?;
     tx.commit()?;
     Ok(found.filter(|login| login.expires_at >= now))
+}
+
+// --- consent ---------------------------------------------------------------
+
+/// A sign-in for an app that the provider confirmed and that waits for the
+/// person at the phone. No person is made, and no code issued, before then.
+#[derive(Debug, Clone)]
+pub struct ConsentRow {
+    pub browser_digest: Vec<u8>,
+    pub client_id: String,
+    pub redirect_uri: String,
+    pub code_challenge: String,
+    pub app_state: String,
+    pub identity: Identity,
+    pub expires_at: i64,
+}
+
+pub fn insert_consent(
+    conn: &Connection,
+    token_digest: &[u8],
+    consent: &ConsentRow,
+    now: i64,
+) -> Result<()> {
+    conn.execute("DELETE FROM pending_consents WHERE expires_at < ?1", [now])?;
+    conn.execute(
+        "INSERT INTO pending_consents (token_digest, browser_digest, client_id, redirect_uri,
+             code_challenge, app_state, issuer, subject, name, email, expires_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+        params![
+            token_digest,
+            consent.browser_digest,
+            consent.client_id,
+            consent.redirect_uri,
+            consent.code_challenge,
+            consent.app_state,
+            consent.identity.issuer,
+            consent.identity.subject,
+            consent.identity.name,
+            consent.identity.email,
+            consent.expires_at
+        ],
+    )?;
+    Ok(())
+}
+
+/// Takes a waiting consent out, so its token works once. An expired one is gone.
+pub fn take_consent(
+    conn: &mut Connection,
+    token_digest: &[u8],
+    now: i64,
+) -> Result<Option<ConsentRow>> {
+    let tx = conn.transaction()?;
+    let found = tx
+        .query_row(
+            "SELECT browser_digest, client_id, redirect_uri, code_challenge, app_state, issuer,
+                    subject, name, email, expires_at
+             FROM pending_consents WHERE token_digest = ?1",
+            [token_digest],
+            |row| {
+                Ok(ConsentRow {
+                    browser_digest: row.get(0)?,
+                    client_id: row.get(1)?,
+                    redirect_uri: row.get(2)?,
+                    code_challenge: row.get(3)?,
+                    app_state: row.get(4)?,
+                    identity: Identity {
+                        issuer: row.get(5)?,
+                        subject: row.get(6)?,
+                        name: row.get(7)?,
+                        email: row.get(8)?,
+                    },
+                    expires_at: row.get(9)?,
+                })
+            },
+        )
+        .optional()?;
+    tx.execute(
+        "DELETE FROM pending_consents WHERE token_digest = ?1",
+        [token_digest],
+    )?;
+    tx.commit()?;
+    Ok(found.filter(|consent| consent.expires_at >= now))
 }
 
 // --- codes ------------------------------------------------------------------
@@ -749,6 +833,30 @@ mod tests {
             first.id, other.id,
             "the same subject at another issuer is another person"
         );
+    }
+
+    #[test]
+    fn a_waiting_consent_works_once_and_makes_nobody() {
+        let mut conn = conn();
+        let consent = ConsentRow {
+            browser_digest: b"b".to_vec(),
+            client_id: "app".into(),
+            redirect_uri: "io.example.app:/oauth".into(),
+            code_challenge: "c".into(),
+            app_state: "st".into(),
+            identity: ada(),
+            expires_at: 1_300,
+        };
+        insert_consent(&conn, b"t1", &consent, 1_000).unwrap();
+        insert_consent(&conn, b"t2", &consent, 1_000).unwrap();
+        let people: i64 = conn
+            .query_row("SELECT count(*) FROM people", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(people, 0);
+        let taken = take_consent(&mut conn, b"t1", 1_100).unwrap().unwrap();
+        assert_eq!(taken.identity, ada());
+        assert!(take_consent(&mut conn, b"t1", 1_100).unwrap().is_none());
+        assert!(take_consent(&mut conn, b"t2", 1_301).unwrap().is_none());
     }
 
     #[test]

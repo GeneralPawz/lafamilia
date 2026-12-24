@@ -10,7 +10,8 @@ server="${LAFAMILIA_PUBLIC_URL:?set LAFAMILIA_PUBLIC_URL}"
 client="lafamilia-android"
 redirect="io.generalpawz.lafamilia.dev:/oauth"
 jar="$(mktemp)"
-trap 'rm -f "$jar"' EXIT
+page="$(mktemp)"
+trap 'rm -f "$jar" "$page"' EXIT
 
 b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
 field() { sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
@@ -24,14 +25,14 @@ challenge="$(printf '%s' "$verifier" | openssl dgst -sha256 -binary | b64url)"
 state="$(openssl rand 16 | b64url)"
 
 # Follows redirects by hand, as a browser would, until one leaves http(s):
-# that one is the answer for the app.
+# that one is the answer for the app. The last page is kept in $page.
 url="$server/v1/auth/app/authorize?response_type=code&client_id=$client&redirect_uri=$redirect&state=$state&code_challenge=$challenge&code_challenge_method=S256"
 follow() {
   local next origin
   for _ in $(seq 1 12); do
     # The header as it was sent: curl's own idea of the next address would
     # rewrite the app's scheme.
-    next="$(curl -sS -o /dev/null -D - -b "$jar" -c "$jar" "$@" "$url" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p' | tail -n 1)"
+    next="$(curl -sS -o "$page" -D - -b "$jar" -c "$jar" "$@" "$url" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p' | tail -n 1)"
     set --
     [ -n "$next" ] || return 0
     origin="$(printf '%s' "$url" | sed -E 's|^(https?://[^/]+).*|\1|')"
@@ -41,12 +42,26 @@ follow() {
   fail "too many redirects"
 }
 
+# The page that asks "Sign in on this phone?": presses its "Sign in" as the
+# person would, from the same browser (the cookie jar), and goes on to the
+# address the server sends the browser to.
+consent() {
+  local token origin
+  token="$(sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p' "$page")"
+  [ -n "$token" ] || fail "no consent page at $url"
+  origin="$(printf '%s' "$server" | sed -E 's|^(https?://[^/]+).*|\1|')"
+  url="$(curl -sS -o /dev/null -D - -b "$jar" -c "$jar" -H "Origin: $origin" \
+    --data-urlencode "token=$token" --data-urlencode "decision=approve" "$server/v1/auth/app/consent" |
+    tr -d '\r' | sed -n 's/^[Ll]ocation: //p' | tail -n 1)"
+}
+
 step "the app's request leads to Dex's sign-in"
 follow
 case "$url" in */dex/auth/local/login*) ok ;; *) fail "ended at $url" ;; esac
 
 step "Dex signs the test person in"
 follow --data-urlencode "login=ada@example.org" --data-urlencode "password=password"
+case "$url" in http://* | https://*) consent ;; esac
 case "$url" in "$redirect"\?*) ok ;; *) fail "ended at $url" ;; esac
 
 step "the answer carries our state and a code"
@@ -73,6 +88,7 @@ step "signing in again and refreshing"
 url="$server/v1/auth/app/authorize?response_type=code&client_id=$client&redirect_uri=$redirect&state=$state&code_challenge=$challenge&code_challenge_method=S256"
 follow
 case "$url" in */dex/auth/local/login*) follow --data-urlencode "login=ada@example.org" --data-urlencode "password=password" ;; esac
+case "$url" in http://* | https://*) consent ;; esac
 code="$(printf '%s' "$url" | param code)"
 tokens="$(curl -sS "$server/v1/auth/app/token" -d grant_type=authorization_code -d "client_id=$client" \
   -d "code=$code" --data-urlencode "redirect_uri=$redirect" -d "code_verifier=$verifier")"

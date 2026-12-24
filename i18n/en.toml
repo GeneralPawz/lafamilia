@@ -62,6 +62,14 @@ request = "The request is not complete."
 busy = "Too many sign-ins are waiting. Try again in a few minutes."
 source_busy = "Too many sign-ins were started from your connection and none has finished. Wait a few minutes, then try again."
 
+[consent]
+title = "Sign in on this phone?"
+who = "{name} is signing in to {server}."
+who_email = "{name} ({email}) is signing in to {server}."
+warning = "Continue only if you have just started signing in from the La Familia app yourself. If you did not, another app may be trying to sign in as you."
+approve = "Sign in"
+cancel = "That wasn't me"
+
 [connect]
 title = "Connect a phone"
 text = "Open the La Familia app and scan the code, or type this address:"

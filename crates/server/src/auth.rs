@@ -23,7 +23,7 @@ use url::Url;
 use crate::AppState;
 use crate::config::ProviderConfig;
 use crate::error::{ApiError, oauth_error, with_no_store};
-use crate::oidc::OidcError;
+use crate::oidc::{Identity, OidcError};
 use crate::pages::{Problem, lang_of, problem};
 use crate::secrets;
 use crate::source::{client_ip, source_of};
@@ -54,22 +54,28 @@ fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
 }
 
-fn found(location: &str) -> Response {
+fn redirect(status: StatusCode, location: &str) -> Response {
     match HeaderValue::from_str(location) {
-        Ok(value) => {
-            with_no_store((StatusCode::FOUND, [(header::LOCATION, value)]).into_response())
-        }
+        Ok(value) => with_no_store((status, [(header::LOCATION, value)]).into_response()),
         Err(_) => ApiError::internal().into_response(),
     }
 }
 
+fn found(location: &str) -> Response {
+    redirect(StatusCode::FOUND, location)
+}
+
 /// Sends the browser back to the app with an answer in the query.
 fn back_to_app(redirect_uri: &str, pairs: &[(&str, &str)]) -> Response {
+    back_to_app_with(StatusCode::FOUND, redirect_uri, pairs)
+}
+
+fn back_to_app_with(status: StatusCode, redirect_uri: &str, pairs: &[(&str, &str)]) -> Response {
     let Ok(mut url) = Url::parse(redirect_uri) else {
         return ApiError::internal().into_response();
     };
     url.query_pairs_mut().extend_pairs(pairs);
-    found(url.as_str())
+    redirect(status, url.as_str())
 }
 
 /// `GET /.well-known/oauth-authorization-server`
@@ -351,36 +357,190 @@ pub async fn callback(
                 code_challenge,
                 app_state,
             },
-            Ok(person),
+            Ok(identity),
         ) => {
-            let code = secrets::new_token(tokens::CODE);
-            let digest = secrets::digest(&code);
-            let row = CodeRow {
+            // Any app on the phone can start a sign-in, and the provider may
+            // answer it without the person seeing anything. So no code is
+            // issued, and nobody is made, until the person has said that
+            // this sign-in is theirs. The cookie stays for that answer.
+            let token = secrets::new_token("");
+            let consent = store::ConsentRow {
+                browser_digest: pending.browser_digest.clone(),
                 client_id: client_id.clone(),
                 redirect_uri: redirect_uri.clone(),
                 code_challenge: code_challenge.clone(),
-                person_id: person.id,
-                expires_at: now + store::CODE_SECONDS,
+                app_state: app_state.clone(),
+                identity: identity.clone(),
+                expires_at: now + store::CONSENT_SECONDS,
             };
-            match state
+            let digest = secrets::digest(&token);
+            return match state
                 .db
-                .call(move |conn| store::insert_code(conn, &digest, &row, now))
+                .call(move |conn| store::insert_consent(conn, &digest, &consent, now))
                 .await
             {
-                Ok(()) => back_to_app(
-                    redirect_uri,
-                    &[
-                        ("code", &code),
-                        ("state", app_state),
-                        ("iss", &state.config.public_url),
-                    ],
-                ),
-                Err(error) => ApiError::from(error).into_response(),
-            }
+                Ok(()) => {
+                    let mut page = consent_page(&state, lang, &identity, &token, redirect_uri);
+                    if let Some(cookie) = read_cookie(&headers, cookie_name(https)) {
+                        page.headers_mut().append(
+                            header::SET_COOKIE,
+                            set_cookie(https, cookie, store::CONSENT_SECONDS),
+                        );
+                    }
+                    page
+                }
+                Err(error) => finish(ApiError::from(error).into_response()),
+            };
         }
         (Purpose::Claim { .. }, Err(found)) => problem(lang, found),
-        (Purpose::Claim { setup_digest }, Ok(person)) => {
-            crate::setup::finish_claim(&state, lang, setup_digest.clone(), person).await
+        (Purpose::Claim { setup_digest }, Ok(identity)) => {
+            match state
+                .db
+                .call(move |conn| store::person_for_identity(conn, &identity, now))
+                .await
+            {
+                Ok(person) => {
+                    crate::setup::finish_claim(&state, lang, setup_digest.clone(), person).await
+                }
+                Err(error) => {
+                    tracing::error!(%error, "a person could not be stored");
+                    problem(lang, Problem::Request)
+                }
+            }
+        }
+    };
+    finish(response)
+}
+
+fn consent_page(
+    state: &AppState,
+    lang: Lang,
+    identity: &Identity,
+    token: &str,
+    redirect_uri: &str,
+) -> Response {
+    crate::pages::consent(
+        lang,
+        &identity.name,
+        identity.email.as_deref(),
+        &state.config.name,
+        token,
+        redirect_uri,
+    )
+}
+
+#[derive(serde::Deserialize)]
+pub struct ConsentForm {
+    token: Option<String>,
+    decision: Option<String>,
+}
+
+/// `POST /v1/auth/app/consent`: the answer of the person at the phone to
+/// "sign in on this phone?". Only the page this server showed to the browser
+/// that began the sign-in can send it.
+pub async fn consent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<ConsentForm>,
+) -> Response {
+    let lang = lang_of(&headers);
+    let https = state.config.is_https();
+    let finish = |mut response: Response| {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, set_cookie(https, "", 0));
+        response
+    };
+
+    // A form on another site must not be able to answer for the person.
+    // Browsers send these headers; a client that sends neither is no browser
+    // with a page of ours open, and the token and cookie still decide.
+    let same_origin = match (headers.get("sec-fetch-site"), headers.get(header::ORIGIN)) {
+        (Some(site), _) if site != "same-origin" => false,
+        (_, Some(origin)) => Url::parse(&state.config.public_url).is_ok_and(|own| {
+            origin.to_str().ok() == Some(own.origin().ascii_serialization().as_str())
+        }),
+        _ => true,
+    };
+    if !same_origin {
+        return problem(lang, Problem::Request);
+    }
+    let (Some(token), Some(decision)) = (form.token.as_deref(), form.decision.as_deref()) else {
+        return problem(lang, Problem::Request);
+    };
+    if !matches!(decision, "approve" | "cancel") {
+        return problem(lang, Problem::Request);
+    }
+
+    let digest = secrets::digest(token);
+    let now = state.clock.now();
+    let consent = match state
+        .db
+        .call(move |conn| store::take_consent(conn, &digest, now))
+        .await
+    {
+        Ok(Some(consent)) => consent,
+        Ok(None) => return finish(problem(lang, Problem::Expired)),
+        Err(error) => return ApiError::from(error).into_response(),
+    };
+    let same_browser = read_cookie(&headers, cookie_name(https))
+        .is_some_and(|cookie| bool::from(secrets::digest(cookie).ct_eq(&consent.browser_digest)));
+    if !same_browser {
+        return finish(problem(lang, Problem::Browser));
+    }
+
+    let issuer = state.config.public_url.as_str();
+    let response = if decision == "cancel" {
+        back_to_app_with(
+            StatusCode::SEE_OTHER,
+            &consent.redirect_uri,
+            &[
+                ("error", "access_denied"),
+                (
+                    "error_description",
+                    "the person did not approve the sign-in",
+                ),
+                ("state", &consent.app_state),
+                ("iss", issuer),
+            ],
+        )
+    } else {
+        let identity = consent.identity.clone();
+        let person = match state
+            .db
+            .call(move |conn| store::person_for_identity(conn, &identity, now))
+            .await
+        {
+            Ok(person) => person,
+            Err(error) => {
+                tracing::error!(%error, "a person could not be stored");
+                return finish(problem(lang, Problem::Request));
+            }
+        };
+        let code = secrets::new_token(tokens::CODE);
+        let digest = secrets::digest(&code);
+        let row = CodeRow {
+            client_id: consent.client_id.clone(),
+            redirect_uri: consent.redirect_uri.clone(),
+            code_challenge: consent.code_challenge.clone(),
+            person_id: person.id,
+            expires_at: now + store::CODE_SECONDS,
+        };
+        match state
+            .db
+            .call(move |conn| store::insert_code(conn, &digest, &row, now))
+            .await
+        {
+            Ok(()) => back_to_app_with(
+                StatusCode::SEE_OTHER,
+                &consent.redirect_uri,
+                &[
+                    ("code", &code),
+                    ("state", &consent.app_state),
+                    ("iss", issuer),
+                ],
+            ),
+            Err(error) => ApiError::from(error).into_response(),
         }
     };
     finish(response)
@@ -391,7 +551,7 @@ async fn identify(
     state: &AppState,
     pending: &PendingLogin,
     query: &HashMap<String, String>,
-) -> Result<Person, Problem> {
+) -> Result<Identity, Problem> {
     if let Some(error) = query.get("error") {
         tracing::info!(provider = %pending.provider, error = %error.chars().take(64).collect::<String>(),
             "the provider refused a sign-in");
@@ -429,15 +589,7 @@ async fn identify(
         tracing::warn!(provider = %provider.id, "the ID token names another issuer");
         return Err(Problem::Refused);
     }
-    let now = state.clock.now();
-    state
-        .db
-        .call(move |conn| store::person_for_identity(conn, &identity, now))
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "a person could not be stored");
-            Problem::Request
-        })
+    Ok(identity)
 }
 
 fn invalid_grant() -> Response {

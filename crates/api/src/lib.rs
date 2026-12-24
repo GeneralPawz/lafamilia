@@ -18,6 +18,8 @@ pub mod paths {
     pub const META: &str = "/v1/meta";
     pub const PROVIDERS: &str = "/v1/auth/providers";
     pub const AUTHORIZE: &str = "/v1/auth/app/authorize";
+    /// Where the page that asks "sign in on this phone?" posts its answer.
+    pub const CONSENT: &str = "/v1/auth/app/consent";
     pub const TOKEN: &str = "/v1/auth/app/token";
     pub const REVOKE: &str = "/v1/auth/app/revoke";
     pub const CALLBACK_PREFIX: &str = "/v1/auth/callback/";

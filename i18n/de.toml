@@ -61,6 +61,14 @@ request = "Die Anfrage ist unvollständig."
 busy = "Es warten zu viele Anmeldungen. Versuche es in ein paar Minuten erneut."
 source_busy = "Von deinem Anschluss wurden zu viele Anmeldungen gestartet und keine abgeschlossen. Warte ein paar Minuten und versuche es dann erneut."
 
+[consent]
+title = "Auf diesem Telefon anmelden?"
+who = "{name} meldet sich bei {server} an."
+who_email = "{name} ({email}) meldet sich bei {server} an."
+warning = "Fahre nur fort, wenn du die Anmeldung gerade selbst in der La-Familia-App gestartet hast. Sonst versucht vielleicht eine andere App, sich als du anzumelden."
+approve = "Anmelden"
+cancel = "Das war ich nicht"
+
 [connect]
 title = "Telefon verbinden"
 text = "Öffne die La-Familia-App und scanne den Code oder gib diese Adresse ein:"

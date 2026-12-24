@@ -20,28 +20,37 @@ fail() { echo "$1" >&2; exit 1; }
 
 # Signs a test person in as the app does and prints their access token.
 sign_in() {
-  local jar verifier challenge state url next origin code post=0
+  local jar page verifier challenge state url next origin code token post=0
   jar="$(mktemp)"
+  page="$(mktemp)"
   verifier="$(openssl rand 32 | b64url)"
   challenge="$(printf '%s' "$verifier" | openssl dgst -sha256 -binary | b64url)"
   state="$(openssl rand 16 | b64url)"
   url="$server/v1/auth/app/authorize?response_type=code&client_id=$client&redirect_uri=$redirect&state=$state&code_challenge=$challenge&code_challenge_method=S256"
   for _ in $(seq 1 14); do
     if [ "$post" = 1 ]; then
-      next="$(curl -sS -o /dev/null -D - -b "$jar" -c "$jar" --data-urlencode "login=$1" --data-urlencode "password=password" "$url")"
+      next="$(curl -sS -o "$page" -D - -b "$jar" -c "$jar" --data-urlencode "login=$1" --data-urlencode "password=password" "$url")"
       post=0
     else
-      next="$(curl -sS -o /dev/null -D - -b "$jar" -c "$jar" "$url")"
+      next="$(curl -sS -o "$page" -D - -b "$jar" -c "$jar" "$url")"
     fi
     next="$(printf '%s' "$next" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p' | tail -n 1)"
-    if [ -z "$next" ]; then
-      case "$url" in */dex/auth/local/login*) post=1; continue ;; *) break ;; esac
-    fi
     origin="$(printf '%s' "$url" | sed -E 's|^(https?://[^/]+).*|\1|')"
+    if [ -z "$next" ]; then
+      case "$url" in */dex/auth/local/login*) post=1; continue ;; esac
+      # The page that asks "Sign in on this phone?": say yes, as the person
+      # would, from the same browser.
+      token="$(sed -n 's/.*name="token" value="\([^"]*\)".*/\1/p' "$page")"
+      [ -n "$token" ] || break
+      next="$(curl -sS -o /dev/null -D - -b "$jar" -c "$jar" -H "Origin: $origin" \
+        --data-urlencode "token=$token" --data-urlencode "decision=approve" "$server/v1/auth/app/consent" |
+        tr -d '\r' | sed -n 's/^[Ll]ocation: //p' | tail -n 1)"
+      [ -n "$next" ] || break
+    fi
     case "$next" in /*) url="$origin$next" ;; *) url="$next" ;; esac
     case "$url" in http://* | https://*) ;; *) break ;; esac
   done
-  rm -f "$jar"
+  rm -f "$jar" "$page"
   code="$(printf '%s' "$url" | sed -n 's/.*[?&]code=\([^&]*\).*/\1/p')"
   [ -n "$code" ] || fail "$1 could not sign in (ended at ${url%%\?*})"
   curl -sS "$server/v1/auth/app/token" -d grant_type=authorization_code -d "client_id=$client" \

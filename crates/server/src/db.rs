@@ -158,6 +158,25 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE pending_logins ADD COLUMN source_digest BLOB;
     CREATE INDEX pending_logins_source ON pending_logins(source_digest);
     ",
+    // N: consent before a code is issued (RFC 8252, section 8.6).
+    "
+    -- A sign-in the provider has confirmed, waiting for the person at the
+    -- phone to say that it was theirs. Only digests of the one-time token
+    -- and of the browser cookie.
+    CREATE TABLE pending_consents (
+        token_digest BLOB PRIMARY KEY,
+        browser_digest BLOB NOT NULL,
+        client_id TEXT NOT NULL,
+        redirect_uri TEXT NOT NULL,
+        code_challenge TEXT NOT NULL,
+        app_state TEXT NOT NULL,
+        issuer TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        name TEXT NOT NULL,
+        email TEXT,
+        expires_at INTEGER NOT NULL
+    ) STRICT;
+    ",
 ];
 
 /// A handle on the one connection. Queries are short, so they take turns.
