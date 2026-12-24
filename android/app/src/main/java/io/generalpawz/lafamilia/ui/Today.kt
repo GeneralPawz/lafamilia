@@ -20,6 +20,7 @@ import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.ProductionQuantityLimits
 import androidx.compose.material.icons.outlined.WbSunny
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -68,6 +69,7 @@ import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.QuietButton
 import io.generalpawz.lafamilia.ui.kit.SideButton
+import io.generalpawz.lafamilia.ui.kit.RoundButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.group
 import io.generalpawz.lafamilia.ui.kit.section
@@ -139,6 +141,10 @@ fun Today(scope: Scope) {
         title = stringResource(greeting, first),
         subtitle = LocalDate.now().format(DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL)),
         actions = {
+            RoundButton(Icons.Filled.Search, stringResource(R.string.shell_search), {
+                scope.nav.query = ""
+                scope.nav.open(SEARCH)
+            })
             Avatar(
                 scope.account.name,
                 scope.account.personId,

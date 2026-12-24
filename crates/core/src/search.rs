@@ -61,17 +61,66 @@ struct Candidate {
     past: bool,
 }
 
-/// How well a title fits, the best first: it starts with the search, one of
-/// its words does, it has all the words in it, or they are elsewhere.
-fn rank(title: &str, query: &str, words: &[&str]) -> Option<u8> {
+/// A text to compare, in two spellings. "ö" is found by "o" anywhere in a
+/// word, and by "oe" where a word starts: within one, "noe" would find the
+/// "Olivenöl".
+struct Spelt {
+    plain: String,
+    written_out: String,
+}
+
+impl Spelt {
+    fn new(text: &str) -> Self {
+        let plain: String = text
+            .chars()
+            .flat_map(char::to_lowercase)
+            .map(|c| match c {
+                'ä' => 'a',
+                'ö' => 'o',
+                'ü' => 'u',
+                other => other,
+            })
+            .collect();
+        Self {
+            plain: normalise(&plain),
+            written_out: normalise(text),
+        }
+    }
+
+    fn words(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.plain
+            .split(' ')
+            .zip(self.written_out.split(' '))
+            .filter(|(plain, _)| !plain.is_empty())
+    }
+
+    fn starts_with(&self, query: &Spelt) -> bool {
+        self.plain.starts_with(&query.plain) || self.written_out.starts_with(&query.written_out)
+    }
+
+    /// Whether a word starts with every word of the search.
+    fn has_starts(&self, query: &Spelt) -> bool {
+        query.words().all(|(plain, written_out)| {
+            self.words()
+                .any(|own| own.0.starts_with(plain) || own.1.starts_with(written_out))
+        })
+    }
+
+    fn has(&self, query: &Spelt) -> bool {
+        query.words().all(|(plain, written_out)| {
+            self.plain.contains(plain) || self.words().any(|own| own.1.starts_with(written_out))
+        })
+    }
+}
+
+/// How well a title fits, the best first: it starts with the search, its
+/// words do, it has all the words in it, or they are elsewhere.
+fn rank(title: &Spelt, query: &Spelt) -> Option<u8> {
     if title.starts_with(query) {
         Some(0)
-    } else if words
-        .iter()
-        .all(|word| title.split(' ').any(|own| own.starts_with(word)))
-    {
+    } else if title.has_starts(query) {
         Some(1)
-    } else if words.iter().all(|word| title.contains(word)) {
+    } else if title.has(query) {
         Some(2)
     } else {
         None
@@ -92,9 +141,8 @@ impl Core {
         query: String,
         today: String,
     ) -> Result<Vec<Hit>, CoreError> {
-        let query = normalise(&query);
-        let words: Vec<&str> = query.split(' ').filter(|word| !word.is_empty()).collect();
-        if words.is_empty() {
+        let query = Spelt::new(&query);
+        if query.plain.is_empty() {
             return Ok(Vec::new());
         }
         let records = self.local.records(&space)?;
@@ -102,12 +150,13 @@ impl Core {
         let mut hits: Vec<(u8, bool, String, Hit)> = found
             .into_iter()
             .filter_map(|each| {
-                let title = normalise(&each.title);
-                let rank = rank(&title, &query, &words).or_else(|| {
-                    let all = format!("{title} {}", normalise(&each.texts));
-                    words.iter().all(|word| all.contains(word)).then_some(3)
+                let title = Spelt::new(&each.title);
+                let rank = rank(&title, &query).or_else(|| {
+                    Spelt::new(&format!("{} {}", each.title, each.texts))
+                        .has(&query)
+                        .then_some(3)
                 })?;
-                Some((rank, each.past, title, each.hit))
+                Some((rank, each.past, title.plain, each.hit))
             })
             .collect();
         hits.sort_by(|a, b| {

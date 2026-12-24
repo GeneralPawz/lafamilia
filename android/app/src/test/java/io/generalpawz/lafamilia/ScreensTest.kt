@@ -8,7 +8,6 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onRoot
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.hasText
@@ -17,6 +16,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import androidx.test.core.app.ActivityScenario
@@ -84,6 +84,12 @@ class ScreensTest {
     @Test fun todayTablet() = shot("today-tablet") { see("Bad putzen") }
     @Config(qualifiers = "de-w1280dp-h800dp-land-notnight-240dpi")
     @Test fun shoppingTablet() = shot("lists-shopping-tablet", route = "lists_shopping") { see("Bananen") }
+    @Test fun searchAll() = shot("search-all", route = "search") {
+        see("Alles an")
+        compose.onAllNodes(hasSetTextAction())[0].performTextInput("noe")
+        see("Notruf und")
+    }
+    @Test fun searchStart() = shot("search-start", route = "search") { see("Alles an") }
     @Test fun inbox() = shot("inbox", route = "inbox") { see("Konto") }
     @Test fun add() = shot("add") { see("Ada"); described("Neu").performClick(); see("Was ist zu tun") }
 

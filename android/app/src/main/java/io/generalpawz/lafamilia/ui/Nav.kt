@@ -12,6 +12,7 @@ import androidx.compose.runtime.toMutableStateList
 
 const val TODAY = "today"
 const val INBOX = "inbox"
+const val SEARCH = "search"
 
 /**
  * Where the app is. A route is a section of the menu by its id, and after a
@@ -25,6 +26,9 @@ class Nav(routes: List<String> = listOf(TODAY), level: Int = 0) {
 
     /** Whether the calendars show tasks among the events. */
     var withTasks by mutableStateOf(false)
+
+    /** What is being searched for; it stays while a hit is looked at. */
+    var query by mutableStateOf("")
 
     /** The kind of thing being made in the sheet from below; `null`: none. */
     var adding by mutableStateOf<String?>(null)

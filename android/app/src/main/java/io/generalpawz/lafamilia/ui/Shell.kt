@@ -147,7 +147,7 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
             val section = route.substringBefore('/')
             if (section == TODAY) {
                 nav.start(TODAY)
-            } else if (section == INBOX || state.moduleOf(section) != null) {
+            } else if (section == INBOX || section == SEARCH || state.moduleOf(section) != null) {
                 nav.start(TODAY)
                 nav.open(section, route.substringAfter('/', "").ifEmpty { null })
             }
@@ -190,6 +190,7 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
     when {
         section == TODAY -> Today(scope)
         section == INBOX -> InboxPage(scope, server)
+        section == SEARCH -> Finder(scope)
         section == "tasks_my_day" -> MyDayPage(scope)
         section == "tasks_all" -> AllTasks(scope)
         section == "tasks_rotation" -> Rotation(scope)

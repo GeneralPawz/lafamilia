@@ -79,6 +79,19 @@ fn umlauts_accents_and_case_make_no_difference() {
     assert_eq!(home.ids("creme"), ["a"]);
     assert_eq!(home.ids("MUELL"), ["b"]);
     assert_eq!(home.ids("müll"), ["b"]);
+    assert_eq!(home.ids("mull"), ["b"]);
+}
+
+#[test]
+fn a_written_out_umlaut_matches_no_letters_across_a_word() {
+    let home = Home::new(vec![
+        ("a", json!({"kind": "item", "name": "Olivenöl"})),
+        ("b", json!({"kind": "contact", "name": "Frau Noether"})),
+    ]);
+    assert_eq!(home.ids("noe"), ["b"]);
+    assert_eq!(home.ids("olivenöl"), ["a"]);
+    assert_eq!(home.ids("olivenoel"), ["a"]);
+    assert_eq!(home.ids("öl"), ["a"]);
 }
 
 #[test]
