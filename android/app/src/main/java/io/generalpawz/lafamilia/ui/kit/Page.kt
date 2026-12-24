@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -28,6 +29,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +44,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+
+/** The widest a page's content gets. */
+private val WIDEST = 660.dp
+
+/** From the screen's edge to the page's content: more on a tablet. */
+val LocalPageMargin = compositionLocalOf { Space.page }
 
 /** Room at the end of every list, so that the menu's orb covers nothing. */
 val BelowLists: Dp = 112.dp
@@ -58,12 +67,16 @@ fun Page(
     actions: @Composable RowScope.() -> Unit = {},
     content: LazyListScope.() -> Unit,
 ) {
+    BoxWithConstraints(modifier.fillMaxSize()) {
+        // On a tablet the page is a column in the middle, not rows from edge to edge.
+        val side = maxOf(Space.page, (maxWidth - WIDEST) / 2)
+        CompositionLocalProvider(LocalPageMargin provides side) {
     LazyColumn(
         state = list,
-        modifier = modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(
-            start = Space.page,
-            end = Space.page,
+            start = side,
+            end = side,
             top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + Space.xl,
             bottom = BelowLists,
         ),
@@ -71,6 +84,8 @@ fun Page(
     ) {
         item(key = "title") { PageTitle(title, subtitle, actions = actions) }
         content()
+    }
+        }
     }
 }
 

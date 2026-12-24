@@ -76,6 +76,7 @@ import io.generalpawz.lafamilia.ui.kit.Choices
 import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.Field
 import io.generalpawz.lafamilia.ui.kit.ListRow
+import io.generalpawz.lafamilia.ui.kit.LocalPageMargin
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
@@ -249,9 +250,9 @@ fun AllTasks(scope: Scope) {
         }
         item(key = "people") {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = Space.page),
+                contentPadding = PaddingValues(horizontal = LocalPageMargin.current),
                 horizontalArrangement = Arrangement.spacedBy(Space.s),
-                modifier = Modifier.bleed(Space.page),
+                modifier = Modifier.bleed(LocalPageMargin.current),
             ) {
                 item { Choice(stringResource(R.string.tasks_everybody), person == null, { person = null }) }
                 for (member in scope.household.members) {

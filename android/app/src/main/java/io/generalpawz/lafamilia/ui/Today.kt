@@ -61,6 +61,7 @@ import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.LaFamiliaTheme
 import io.generalpawz.lafamilia.ui.kit.ListRow
+import io.generalpawz.lafamilia.ui.kit.LocalPageMargin
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
@@ -225,9 +226,9 @@ fun Today(scope: Scope) {
             item(key = "notes") {
                 // The notes run from edge to edge of the screen.
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = Space.page),
+                    contentPadding = PaddingValues(horizontal = LocalPageMargin.current),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.bleed(Space.page),
+                    modifier = Modifier.bleed(LocalPageMargin.current),
                 ) {
                     items(state.notes.take(6), key = { it.id }) { note ->
                         NoteCard(note, lines = 5, onClick = { scope.nav.open("family_board") }, modifier = Modifier.width(232.dp))

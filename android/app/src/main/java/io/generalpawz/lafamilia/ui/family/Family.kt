@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -84,10 +85,12 @@ import io.generalpawz.lafamilia.ui.kit.section
 fun Board(scope: Scope) {
     val notes = scope.state.notes
     var reading by remember { mutableStateOf<Note?>(null) }
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val side = maxOf(Space.page, (maxWidth - 1000.dp) / 2)
     LazyVerticalStaggeredGrid(
         columns = StaggeredGridCells.Adaptive(156.dp),
         contentPadding = PaddingValues(
-            start = Space.page, end = Space.page, bottom = BelowLists,
+            start = side, end = side, bottom = BelowLists,
             top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + Space.xl,
         ),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -107,6 +110,7 @@ fun Board(scope: Scope) {
             }
         }
         items(notes, key = { it.id }) { note -> NoteCard(note, onClick = { reading = note }, modifier = Modifier.animateItem()) }
+    }
     }
     reading?.let { note ->
         val deleted = stringResource(R.string.shell_note_taken_down)

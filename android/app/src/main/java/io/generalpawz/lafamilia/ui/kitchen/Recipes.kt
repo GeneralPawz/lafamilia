@@ -70,6 +70,7 @@ import io.generalpawz.lafamilia.ui.kit.Choice
 import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.Field
 import io.generalpawz.lafamilia.ui.kit.ListRow
+import io.generalpawz.lafamilia.ui.kit.LocalPageMargin
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.MainButton
 import io.generalpawz.lafamilia.ui.kit.Mood
@@ -157,9 +158,9 @@ fun Recipes(scope: Scope, at: String?) {
         if (tags.isNotEmpty()) {
             item(key = "tags") {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = Space.page),
+                    contentPadding = PaddingValues(horizontal = LocalPageMargin.current),
                     horizontalArrangement = Arrangement.spacedBy(Space.s),
-                    modifier = Modifier.bleed(Space.page).padding(top = Space.m),
+                    modifier = Modifier.bleed(LocalPageMargin.current).padding(top = Space.m),
                 ) { items(tags, key = { it }) { each -> Choice(each, tag == each, { tag = if (tag == each) null else each }) } }
             }
         }

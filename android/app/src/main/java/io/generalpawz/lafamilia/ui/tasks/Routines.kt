@@ -61,6 +61,7 @@ import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.Field
 import io.generalpawz.lafamilia.ui.kit.ListRow
+import io.generalpawz.lafamilia.ui.kit.LocalPageMargin
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.PickLine
@@ -91,9 +92,9 @@ fun RoutineCards(scope: Scope, routines: List<RoutineToday>, modifier: Modifier 
     var open by remember { mutableStateOf<String?>(null) }
     val tones = Look.of("tasks")
     LazyRow(
-        contentPadding = PaddingValues(horizontal = Space.page),
+        contentPadding = PaddingValues(horizontal = LocalPageMargin.current),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
-        modifier = modifier.bleed(Space.page),
+        modifier = modifier.bleed(LocalPageMargin.current),
     ) {
         items(routines, key = { it.id }) { routine ->
             val done = routine.steps.count { it.done }

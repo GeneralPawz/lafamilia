@@ -73,6 +73,7 @@ import io.generalpawz.lafamilia.ui.kit.Choices
 import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.Field
 import io.generalpawz.lafamilia.ui.kit.ListRow
+import io.generalpawz.lafamilia.ui.kit.LocalPageMargin
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.MainButton
 import io.generalpawz.lafamilia.ui.kit.Page
@@ -138,9 +139,9 @@ fun Shopping(scope: Scope, at: String?) {
         if (all.size > 1) {
             item(key = "lists") {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = Space.page),
+                    contentPadding = PaddingValues(horizontal = LocalPageMargin.current),
                     horizontalArrangement = Arrangement.spacedBy(Space.s),
-                    modifier = Modifier.bleed(Space.page).padding(bottom = Space.m),
+                    modifier = Modifier.bleed(LocalPageMargin.current).padding(bottom = Space.m),
                 ) {
                     items(all, key = { it.id }) { each -> Choice(each.name, each.id == list.id, { scope.nav.start("lists_shopping"); scope.nav.open("lists_shopping", each.id) }) }
                 }
@@ -204,9 +205,9 @@ private fun AddLine(scope: Scope, view: ListView, first: Boolean = false) {
         )
         if (!ideas.isNullOrEmpty()) {
             LazyRow(
-                contentPadding = PaddingValues(horizontal = Space.page),
+                contentPadding = PaddingValues(horizontal = LocalPageMargin.current),
                 horizontalArrangement = Arrangement.spacedBy(Space.s),
-                modifier = Modifier.bleed(Space.page),
+                modifier = Modifier.bleed(LocalPageMargin.current),
             ) { items(ideas, key = { it }) { idea -> Choice(idea, chosen = false, onClick = { add(idea) }, icon = Icons.Filled.Add) } }
         }
     }
