@@ -9,7 +9,7 @@ import androidx.activity.viewModels
 import io.generalpawz.lafamilia.ui.AppScreen
 
 class MainActivity : ComponentActivity() {
-    private val model: AppModel by viewModels()
+    internal val model: AppModel by viewModels()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

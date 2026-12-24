@@ -4,17 +4,31 @@ import androidx.work.Configuration
 import androidx.work.WorkManager
 import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreConfig
-import io.generalpawz.lafamilia.core.PlainHttp
+import io.generalpawz.lafamilia.core.CycleDayDraft
+import io.generalpawz.lafamilia.core.CycleSettings
+import io.generalpawz.lafamilia.core.EpisodeDraft
 import io.generalpawz.lafamilia.core.HttpHeader
 import io.generalpawz.lafamilia.core.HttpRequest
 import io.generalpawz.lafamilia.core.HttpResponse
+import io.generalpawz.lafamilia.core.MedicationDraft
+import io.generalpawz.lafamilia.core.PlainHttp
+import io.generalpawz.lafamilia.core.RepeatRule
 import io.generalpawz.lafamilia.core.SecureStore
+import io.generalpawz.lafamilia.core.SleepDraft
+import io.generalpawz.lafamilia.core.StepsDraft
+import io.generalpawz.lafamilia.core.SymptomDraft
+import io.generalpawz.lafamilia.core.TemperatureDraft
 import io.generalpawz.lafamilia.core.Transport
 import io.generalpawz.lafamilia.core.TransportException
+import io.generalpawz.lafamilia.core.VaccinationDraft
+import io.generalpawz.lafamilia.core.VisitDraft
+import io.generalpawz.lafamilia.core.WeightDraft
+import io.generalpawz.lafamilia.core.WorkoutDraft
 import java.io.File
 import java.net.URI
 import java.nio.file.Files
 import java.time.LocalDate
+import java.time.ZoneId
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
@@ -171,6 +185,34 @@ private fun json(value: Any, now: Long): String = when {
     value is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") { json(value.get(it), now) }
     value is String -> JSONObject.quote(value)
     else -> value.toString()
+}
+
+/** Some weeks of Ada's health, once her keys are made. */
+fun fillHealth(core: Core) = runBlocking {
+    val me = "ada"
+    val today = LocalDate.now()
+    fun at(day: Long, hour: Int, minute: Int = 0) = today.plusDays(day).atTime(hour, minute).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+    for ((day, sport, minutes, metres) in listOf(listOf(0, "run", 32, 5200), listOf(-1, "yoga", 25, 0), listOf(-3, "cycle", 55, 14300), listOf(-6, "run", 40, 6400), listOf(-9, "swim", 30, 1000), listOf(-15, "hike", 190, 11800), listOf(-20, "run", 28, 4600))) {
+        core.saveWorkout(me, WorkoutDraft("", sport as String, at((day as Int).toLong(), 7), (minutes as Int).toUInt(), (metres as Int).toUInt(), 0u, 3u, "", ""))
+    }
+    for ((week, grams) in listOf(66400, 66100, 66300, 65700, 65500, 65600, 65100, 64900).withIndex()) core.saveWeight(me, WeightDraft("", at(-7L * (7 - week), 7, 30), grams.toUInt(), "", ""))
+    for ((day, count) in listOf(8421, 10350, 6120, 9100, 12480, 4300, 7650).withIndex()) core.saveSteps(me, StepsDraft("", today.minusDays(6L - day).toString(), count.toUInt(), ""))
+    core.saveSleep(me, SleepDraft("", at(-1, 23, 10), at(0, 6, 40), 4u, ""))
+    val cold = core.saveEpisode(me, EpisodeDraft("", "Grippe", today.minusDays(2).toString(), "", ""))
+    for ((day, hour, centi) in listOf(Triple(-2L, 18, 3830), Triple(-2L, 22, 3910), Triple(-1L, 8, 3850), Triple(-1L, 20, 3870), Triple(0L, 7, 3790))) core.saveTemperature(me, TemperatureDraft("", cold, at(day, hour), centi.toUInt(), ""))
+    core.saveSymptom(me, SymptomDraft("", cold, at(-2, 17), "headache", 3u, ""))
+    core.saveSymptom(me, SymptomDraft("", cold, at(-1, 9), "cough", 2u, ""))
+    core.saveSymptom(me, SymptomDraft("", cold, at(0, 7, 5), "tired", 1u, ""))
+    core.saveMedication(me, MedicationDraft("", "Vitamin D", "1 Kapsel", listOf("08:00"), RepeatRule.Days(1u), today.minusDays(40).toString(), "", false, listOf(me), ""))
+    core.saveMedication(me, MedicationDraft("", "Hustensaft", "10 ml", listOf("08:00", "20:00"), RepeatRule.Days(1u), today.minusDays(2).toString(), today.plusDays(4).toString(), false, listOf(me), ""))
+    core.saveMedication(me, MedicationDraft("", "Ibuprofen", "400 mg", emptyList(), RepeatRule.Never, today.minusDays(100).toString(), "", false, listOf(me), ""))
+    core.answerDose(core.medicationDay(me, today.toString()).first { it.name == "Vitamin D" }.key, true)
+    core.saveVaccination(me, VaccinationDraft("", "Tetanus", today.minusYears(9).toString(), "", "Praxis Dr. Curie", today.plusDays(20).toString()))
+    core.saveVisit(me, VisitDraft("", "", at(6, 10, 30), "Praxis Dr. Curie", "Vorsorge", ""))
+    core.saveCycleSettings(me, CycleSettings(true))
+    for ((start, length) in listOf(-129L to 5, -101L to 5, -72L to 6, -45L to 5, -16L to 5)) {
+        for (day in 0 until length) core.saveCycleDay(me, CycleDayDraft(today.plusDays(start + day).toString(), listOf(3, 4, 4, 3, 2, 1)[day].toUByte(), null, null, null, null, null, null))
+    }
 }
 
 /** The app with a core that a test chose. */

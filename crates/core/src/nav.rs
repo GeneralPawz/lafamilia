@@ -59,7 +59,7 @@ const MODULES: &[(&str, u32, &[&str])] = &[
     (
         "health",
         0xC63B6F,
-        &["overview", "fitness", "illness", "cycle", "emergency"],
+        &["overview", "fitness", "illness", "cycle"],
     ),
     (
         "family",

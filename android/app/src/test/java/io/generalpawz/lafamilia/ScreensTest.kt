@@ -48,6 +48,9 @@ class ScreensTest {
     @get:Rule
     val compose = createEmptyComposeRule()
 
+    /** Has the app look at its records again, as after a sync. */
+    private var refresh: () -> Unit = {}
+
     private fun shot(name: String, stage: Stage = Stage.Full, route: String? = null, night: Boolean = false, large: Boolean = false, act: () -> Unit = {}) {
         assumeTrue(name.contains(System.getProperty("lafamilia.only").orEmpty()))
         if (night) RuntimeEnvironment.setQualifiers("+night")
@@ -58,7 +61,8 @@ class ScreensTest {
         DemoApp.demo = demoCore(stage)
         val start = Intent(ApplicationProvider.getApplicationContext(), MainActivity::class.java)
         if (route != null) start.putExtra(MainActivity.ROUTE, route)
-        ActivityScenario.launch<MainActivity>(start).use {
+        ActivityScenario.launch<MainActivity>(start).use { scenario ->
+            refresh = { scenario.onActivity { it.model.sync() } }
             compose.waitForIdle()
             act()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag(PHOTO_WAITS, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
@@ -79,6 +83,15 @@ class ScreensTest {
     private fun openHealth() {
         setUpHealth()
         tap("Ich habe ihn")
+    }
+
+    /** Health set up and filled; what is on screen is asked for again when something changes. */
+    private fun livedIn(until: String) {
+        openHealth()
+        compose.waitForIdle()
+        fillHealth(DemoApp.demo)
+        refresh()
+        see(until)
     }
 
     private fun described(text: String) = compose.onNodeWithContentDescription(text)
@@ -125,6 +138,13 @@ class ScreensTest {
         tap("Nur Tage")
         Thread.sleep(2000)
     }
+    @Test fun healthOverview() = shot("health-overview", route = "health_overview") { livedIn("Fitness"); see("Hustensaft") }
+    @Test fun fitness() = shot("health-fitness", route = "health_fitness") { livedIn("Bewegung diese") }
+    @Test fun illness() = shot("health-illness", route = "health_illness") { livedIn("Grippe") }
+    @Test fun episode() = shot("health-episode", route = "health_illness") { livedIn("Grippe"); tap("Grippe"); Thread.sleep(2500) }
+    @Test fun cycle() = shot("health-cycle", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); see("Mehr zu heute"); see("Fruchtbare") }
+    @Test fun cycleDay() = shot("health-cycle-day", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); tap("Mehr zu heute"); see("Beschwerden") }
+    @Test fun medication() = shot("health-medication", route = "health_illness") { openHealth(); tap("Medikament hinzu"); see("Wen erinnern") }
     @Test fun healthCheck() = shot("health-check", route = "health_overview/privacy") { openHealth(); tap("Codes vergleichen"); see("Setzt euch") }
     @Test fun inbox() = shot("inbox", route = "inbox") { see("Konto") }
     @Test fun add() = shot("add") { see("Ada"); described("Neu").performClick(); see("Was ist zu tun") }

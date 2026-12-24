@@ -30,6 +30,9 @@ class Nav(routes: List<String> = listOf(TODAY), level: Int = 0) {
     /** What is being searched for; it stays while a hit is looked at. */
     var query by mutableStateOf("")
 
+    /** Whose health records are shown; `null`: one's own. */
+    var whose by mutableStateOf<String?>(null)
+
     /** The kind of thing being made in the sheet from below; `null`: none. */
     var adding by mutableStateOf<String?>(null)
 
@@ -47,6 +50,7 @@ class Nav(routes: List<String> = listOf(TODAY), level: Int = 0) {
 
     /** Goes to a section from the menu or the bar: Back leads to Today from there. */
     fun start(section: String) {
+        whose = null
         routes.clear()
         routes += TODAY
         if (section != TODAY) routes += section

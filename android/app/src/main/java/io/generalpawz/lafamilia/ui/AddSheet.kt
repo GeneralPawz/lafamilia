@@ -8,30 +8,47 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.StickyNote2
+import androidx.compose.material.icons.filled.Bedtime
 import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Cake
+import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.Contacts
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DinnerDining
 import androidx.compose.material.icons.filled.Event
-import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.filled.TaskAlt
-import androidx.compose.material.icons.filled.WbSunny
-import androidx.compose.material.icons.filled.Category
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.MedicalServices
+import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MeetingRoom
+import androidx.compose.material.icons.filled.MonitorWeight
+import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Sick
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.TaskAlt
+import androidx.compose.material.icons.filled.Vaccines
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import io.generalpawz.lafamilia.R
+import io.generalpawz.lafamilia.core.ListKind
+import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.calendar.BirthdaySheet
 import io.generalpawz.lafamilia.ui.calendar.EventEditor
 import io.generalpawz.lafamilia.ui.family.ContactSheet
 import io.generalpawz.lafamilia.ui.family.DocumentSheet
 import io.generalpawz.lafamilia.ui.family.NoteSheet
+import io.generalpawz.lafamilia.ui.health.CycleDaySheet
+import io.generalpawz.lafamilia.ui.health.EpisodeSheet
+import io.generalpawz.lafamilia.ui.health.MedicationSheet
+import io.generalpawz.lafamilia.ui.health.SleepSheet
+import io.generalpawz.lafamilia.ui.health.VaccinationSheet
+import io.generalpawz.lafamilia.ui.health.VisitSheet
+import io.generalpawz.lafamilia.ui.health.WeightSheet
+import io.generalpawz.lafamilia.ui.health.WorkoutSheet
 import io.generalpawz.lafamilia.ui.home.AddRoomSheet
 import io.generalpawz.lafamilia.ui.home.JobSheet
 import io.generalpawz.lafamilia.ui.home.ManualSheet
@@ -39,8 +56,6 @@ import io.generalpawz.lafamilia.ui.home.MeterSheet
 import io.generalpawz.lafamilia.ui.kit.Choice
 import io.generalpawz.lafamilia.ui.kit.LaFamiliaTheme
 import io.generalpawz.lafamilia.ui.kit.Space
-import io.generalpawz.lafamilia.core.ListKind
-import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.kitchen.MealSheet
 import io.generalpawz.lafamilia.ui.kitchen.RecipeSheet
 import io.generalpawz.lafamilia.ui.lists.ListSheet
@@ -75,6 +90,17 @@ private val Kinds = listOf(
     Kind("manual", "home", R.string.home_manual_kind, Icons.AutoMirrored.Filled.MenuBook),
 )
 
+/** Offered among the health screens only: elsewhere they would be in the way, and on show. */
+private val HealthKinds = listOf(
+    Kind("workout", "health", R.string.health_workout, Icons.Filled.FitnessCenter),
+    Kind("weight", "health", R.string.health_weight, Icons.Filled.MonitorWeight),
+    Kind("sleep", "health", R.string.health_sleep, Icons.Filled.Bedtime),
+    Kind("episode", "health", R.string.health_episode, Icons.Filled.Sick),
+    Kind("medication", "health", R.string.health_medication, Icons.Filled.Medication),
+    Kind("visit", "health", R.string.health_visit, Icons.Filled.MedicalServices),
+    Kind("vaccination", "health", R.string.health_vaccination, Icons.Filled.Vaccines),
+)
+
 /** What is most likely meant on a screen when somebody taps New. */
 fun kindFor(scope: Scope, section: String): String = when (section) {
     "today" -> "task"
@@ -88,6 +114,8 @@ fun kindFor(scope: Scope, section: String): String = when (section) {
     "home_maintenance" -> "job"
     "home_meters" -> "meter"
     "home_manual" -> "manual"
+    "health_illness" -> "episode"
+    "health_cycle" -> "cycle"
     else -> when (scope.state.moduleOf(section)) {
         "tasks" -> "task"
         "calendar" -> "event"
@@ -95,6 +123,7 @@ fun kindFor(scope: Scope, section: String): String = when (section) {
         "kitchen" -> "recipe"
         "home" -> "room"
         "inventory" -> "item"
+        "health" -> "workout"
         else -> "note"
     }
 }
@@ -107,7 +136,7 @@ fun kindFor(scope: Scope, section: String): String = when (section) {
 fun AddSheet(scope: Scope, kind: String) {
     val nav = scope.nav
     val close = { nav.adding = null }
-    val module = Kinds.firstOrNull { it.id == kind }?.module ?: "lists"
+    val module = (Kinds + HealthKinds).firstOrNull { it.id == kind }?.module ?: if (kind == "cycle") "health" else "lists"
     val here = scope.state.moduleOf(nav.section)
     val chooser: @Composable () -> Unit = {
         Row(
@@ -115,11 +144,12 @@ fun AddSheet(scope: Scope, kind: String) {
             horizontalArrangement = Arrangement.spacedBy(Space.s),
         ) {
             // The kinds of the open module come first.
-            for (each in Kinds.sortedByDescending { it.module == here }) {
+            for (each in if (here == "health") HealthKinds else Kinds.sortedByDescending { it.module == here }) {
                 Choice(stringResource(each.name), chosen = each.id == kind, onClick = { nav.adding = each.id }, icon = each.icon)
             }
         }
     }
+    val person = nav.whose ?: scope.account.personId
     val place = nav.argument.takeIf { nav.section == "inventory_places" }
     LaFamiliaTheme(module) {
         when (kind) {
@@ -142,6 +172,14 @@ fun AddSheet(scope: Scope, kind: String) {
             "job" -> JobSheet(scope, null, chooser, close)
             "meter" -> MeterSheet(scope, null, chooser, close)
             "manual" -> ManualSheet(scope, null, chooser, close)
+            "workout" -> WorkoutSheet(scope, person, null, chooser, close)
+            "weight" -> WeightSheet(scope, person, null, chooser, close)
+            "sleep" -> SleepSheet(scope, person, null, chooser, close)
+            "episode" -> EpisodeSheet(scope, person, null, chooser, close)
+            "medication" -> MedicationSheet(scope, person, null, chooser, close)
+            "visit" -> VisitSheet(scope, person, "", null, chooser, close)
+            "vaccination" -> VaccinationSheet(scope, person, null, chooser, close)
+            "cycle" -> CycleDaySheet(scope, person, today(), close)
         }
     }
 }
