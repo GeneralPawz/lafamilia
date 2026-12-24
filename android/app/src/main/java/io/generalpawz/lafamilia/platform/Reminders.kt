@@ -110,7 +110,7 @@ object Reminders {
         val builder = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_notification)
             // A discreet medication reminder has no title: it says only that there is one.
-            .setContentTitle(if (reminder.kind == AgendaKind.MEDICATION) reminder.title.ifEmpty { context.getString(R.string.shell_reminders) } else reminder.title)
+            .setContentTitle(if (reminder.kind == AgendaKind.MEDICATION) reminder.title.ifEmpty { context.getString(R.string.health_reminder) } else reminder.title)
             .setContentText(listOfNotNull(kind, time, reminder.place.ifEmpty { null }).joinToString(" · "))
             .setWhen(reminder.startMs)
             .setCategory(if (reminder.kind == AgendaKind.TASK) NotificationCompat.CATEGORY_REMINDER else NotificationCompat.CATEGORY_EVENT)
@@ -127,6 +127,13 @@ object Reminders {
                 PendingIntent.getBroadcast(context, id, done, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE),
             )
         }
+        if (reminder.kind == AgendaKind.MEDICATION) {
+            for ((action, text) in listOf(ReminderReceiver.TAKEN to R.string.health_dose_taken, ReminderReceiver.SKIPPED to R.string.health_dose_skipped)) {
+                val answer = Intent(context, ReminderReceiver::class.java)
+                    .setAction(action).putExtra(ReminderReceiver.DOSE, reminder.key).putExtra(ReminderReceiver.NOTIFICATION, id)
+                builder.addAction(0, context.getString(text), PendingIntent.getBroadcast(context, id, answer, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            }
+        }
         try {
             manager.notify(id, builder.build())
         } catch (_: SecurityException) {
@@ -142,7 +149,11 @@ class ReminderReceiver : BroadcastReceiver() {
         val pending = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                if (intent.action == DONE) finish(app, intent)
+                when (intent.action) {
+                    DONE -> finish(app, intent)
+                    TAKEN -> answer(app, intent, taken = true)
+                    SKIPPED -> answer(app, intent, taken = false)
+                }
                 Reminders.plan(app, app.core)
             } finally {
                 pending.finish()
@@ -164,7 +175,23 @@ class ReminderReceiver : BroadcastReceiver() {
         NotificationManagerCompat.from(app).cancel(intent.getIntExtra(NOTIFICATION, 0))
     }
 
+    /** A dose taken or left out, right from its notification; the records stay locked for the screens. */
+    private fun answer(app: LaFamiliaApp, intent: Intent, taken: Boolean) {
+        val dose = intent.getStringExtra(DOSE) ?: return
+        try {
+            app.core.answerDose(dose, taken)
+            SyncWorker.soon(app)
+        } catch (_: CoreException) {
+            // Not noted: the notification stays, so that nobody believes it was.
+            return
+        }
+        NotificationManagerCompat.from(app).cancel(intent.getIntExtra(NOTIFICATION, 0))
+    }
+
     companion object {
+        const val TAKEN = "io.generalpawz.lafamilia.DOSE_TAKEN"
+        const val SKIPPED = "io.generalpawz.lafamilia.DOSE_SKIPPED"
+        const val DOSE = "dose"
         const val DONE = "io.generalpawz.lafamilia.TASK_DONE"
         const val TASK = "task"
         const val NOTIFICATION = "notification"

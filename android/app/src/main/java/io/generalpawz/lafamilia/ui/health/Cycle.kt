@@ -217,7 +217,7 @@ private fun MonthOfCycle(scope: Scope, person: String, month: YearMonth, forecas
                         longDay(date), stringResource(Flows[flow]).takeIf { flow > 0 },
                         stringResource(R.string.health_legend_expected).takeIf { expected }, stringResource(R.string.health_legend_fertile).takeIf { fertile },
                     ).joinToString(", ")
-                    val ground = if (flow >= 2) Look.tones.accent.copy(alpha = listOf(0.45f, 0.72f, 1f)[flow - 2]) else if (YearMonth.from(date) == month) Look.tones.surface else Color.Transparent
+                    val ground = if (flow >= 2) Look.tones.accent.copy(alpha = listOf(0.42f, 0.8f, 1f)[flow - 2]) else if (YearMonth.from(date) == month) Look.tones.surface else Color.Transparent
                     Box(
                         Modifier.weight(1f).aspectRatio(1f).padding(2.dp).clip(RoundedCornerShape(14.dp)).background(ground)
                             .then(if (expected) Modifier.border(2.dp, Look.tones.accent, RoundedCornerShape(14.dp)) else Modifier)

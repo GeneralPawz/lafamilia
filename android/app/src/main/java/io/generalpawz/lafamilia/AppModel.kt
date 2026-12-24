@@ -1,6 +1,7 @@
 package io.generalpawz.lafamilia
 
 import android.app.Application
+import android.os.SystemClock
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.generalpawz.lafamilia.core.Core
@@ -18,21 +19,21 @@ import io.generalpawz.lafamilia.core.navigation
 import io.generalpawz.lafamilia.platform.Reminders
 import io.generalpawz.lafamilia.platform.SyncWorker
 import io.generalpawz.lafamilia.platform.Widgets
+import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
-import java.time.LocalDate
 
 /** What keeps the person waiting. */
 enum class Busy { Connecting, SigningIn, Working }
@@ -81,6 +82,9 @@ fun today(): String = LocalDate.now().toString()
  * The screens' view of the core. Every decision is the core's; this class
  * only runs its calls off the main thread and holds what the screen shows.
  */
+/** How long the app may be away, in milliseconds, before health asks again. */
+private const val AWAY = 120_000L
+
 class AppModel(app: Application) : AndroidViewModel(app) {
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state.asStateFlow()
@@ -254,6 +258,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     suspend fun stayCurrent() {
         val app = getApplication<LaFamiliaApp>()
         SyncWorker.schedule(app)
+        lockHealth()
         try {
             coroutineScope {
                 launch { app.live.changes(withContext(Dispatchers.IO) { app.core }).collect { sync() } }
@@ -263,7 +268,20 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         } finally {
+            left = SystemClock.elapsedRealtime()
             if (_state.value.waiting > 0) SyncWorker.soon(app)
+        }
+    }
+
+    /** When the app left the screen last; 0: not yet. */
+    private var left = 0L
+
+    /** Closes the health records after a while away, for who wants to be asked. */
+    private suspend fun lockHealth() {
+        if (left == 0L || SystemClock.elapsedRealtime() - left < AWAY) return
+        try {
+            onCore { if (it.healthPrefs().askToUnlock) it.healthLock() }
+        } catch (_: CoreException) {
         }
     }
 

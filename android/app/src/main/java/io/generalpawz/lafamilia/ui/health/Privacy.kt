@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.HealthArea
 import io.generalpawz.lafamilia.core.HealthMember
+import io.generalpawz.lafamilia.core.HealthPrefs
 import io.generalpawz.lafamilia.core.HealthVault
 import io.generalpawz.lafamilia.core.KeyTrust
 import io.generalpawz.lafamilia.ui.Scope
@@ -47,6 +48,7 @@ import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.kit.SwitchLine
 import io.generalpawz.lafamilia.ui.kit.group
 import io.generalpawz.lafamilia.ui.kit.groupShape
 import io.generalpawz.lafamilia.ui.kit.rememberScanner
@@ -106,6 +108,11 @@ fun Privacy(scope: Scope) {
         })
         return
     }
+    val prefs = scope.loaded(changes) { core, _ -> core.healthPrefs() }
+    fun prefer(new: HealthPrefs) {
+        scope.model.change(onDone = { changes++ }) { core, _ -> core.setHealthPrefs(new) }
+    }
+    val here = stringResource(R.string.health_this_phone)
     val keys = stringResource(R.string.health_keys)
     val yours = stringResource(R.string.health_yours_section)
     Page(stringResource(R.string.health_privacy), subtitle = stringResource(R.string.health_privacy_text)) {
@@ -128,6 +135,15 @@ fun Privacy(scope: Scope) {
                     trailing = { Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) { for (each in readers.take(3)) Avatar(each.name, each.personId, size = 34.dp) } },
                     onClick = { sharing = owner to area },
                 )
+            }
+        }
+        if (prefs != null) {
+            section(here)
+            item(key = "prefs") {
+                Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
+                    SwitchLine(stringResource(R.string.health_ask), prefs.askToUnlock, { prefer(prefs.copy(askToUnlock = it)) }, supporting = stringResource(R.string.health_ask_text))
+                    SwitchLine(stringResource(R.string.health_discreet), prefs.discreet, { prefer(prefs.copy(discreet = it)) }, supporting = stringResource(R.string.health_discreet_text))
+                }
             }
         }
         section(keys)

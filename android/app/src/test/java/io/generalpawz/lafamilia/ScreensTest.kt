@@ -77,6 +77,8 @@ class ScreensTest {
 
     private fun setUpHealth() {
         compose.waitUntilAtLeastOneExists(hasText("Einrichten") and isEnabled(), timeoutMillis = 10_000)
+        // The first sync is still under way, and until #34 it may get in between.
+        Thread.sleep(1_500)
         tap("Einrichten")
     }
 
@@ -141,8 +143,8 @@ class ScreensTest {
     @Test fun healthOverview() = shot("health-overview", route = "health_overview") { livedIn("Fitness"); see("Hustensaft") }
     @Test fun fitness() = shot("health-fitness", route = "health_fitness") { livedIn("Bewegung diese") }
     @Test fun illness() = shot("health-illness", route = "health_illness") { livedIn("Grippe") }
-    @Test fun episode() = shot("health-episode", route = "health_illness") { livedIn("Grippe"); tap("Grippe"); Thread.sleep(2500) }
-    @Test fun cycle() = shot("health-cycle", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); see("Mehr zu heute"); see("Fruchtbare") }
+    @Test fun episode() = shot("health-episode", route = "health_illness") { livedIn("Grippe"); tap("Grippe"); see("Wieder gesund") }
+    @Test fun cycle() = shot("health-cycle", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); see("Mehr zu heute"); compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Stark", substring = true).fetchSemanticsNodes().isNotEmpty() } }
     @Test fun cycleDay() = shot("health-cycle-day", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); tap("Mehr zu heute"); see("Beschwerden") }
     @Test fun medication() = shot("health-medication", route = "health_illness") { openHealth(); tap("Medikament hinzu"); see("Wen erinnern") }
     @Test fun healthCheck() = shot("health-check", route = "health_overview/privacy") { openHealth(); tap("Codes vergleichen"); see("Setzt euch") }

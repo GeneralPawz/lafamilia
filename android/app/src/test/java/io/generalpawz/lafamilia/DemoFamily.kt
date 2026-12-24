@@ -65,7 +65,7 @@ private class DemoServer(private val household: Boolean) : Transport {
             path.endsWith("/grants") -> return vaults.first { it.getString("id") in path }.apply { getJSONArray("holders").put(holder(body!!.getJSONObject("grant"))) }
         }
         // Grace and Alan have keys of their own; nobody ever opens what is sealed to them.
-        val others = JSONArray(listOf("grace" to "Bw".repeat(21) + "c", "alan" to "CQ".repeat(21) + "k").map { (id, key) -> JSONObject().put("person_id", id).put("public_key", key) })
+        val others = JSONArray(listOf("grace" to "Bw".repeat(43), "alan" to "CQ".repeat(43)).map { (id, key) -> JSONObject().put("person_id", id).put("public_key", key) })
         return if (path.startsWith("/v1/vaults")) {
             JSONObject().put("vaults", JSONArray(vaults))
         } else {

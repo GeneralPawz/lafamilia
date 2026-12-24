@@ -100,6 +100,8 @@ internal fun rememberPhoneLock(title: String, onOpen: () -> Unit): () -> Unit {
 @Composable
 fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfirmed: Boolean) -> Unit) {
     var state by remember { mutableStateOf<HealthState?>(null) }
+    // The person wants to be asked for a finger or the pin first.
+    var asks by remember { mutableStateOf(false) }
     // The recovery key, while it is on screen: never saved anywhere.
     var recovery by remember { mutableStateOf<String?>(null) }
     // Until the server's answer is in, nobody makes or replaces keys.
@@ -115,7 +117,8 @@ fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfir
     }
     LaunchedEffect(scope.state.revision) {
         val now = scope.model.read { core, _ -> core.healthState() }
-        state = if (now is HealthState.Locked) scope.model.read { core, _ -> core.healthUnlock() } else now
+        asks = scope.model.read { core, _ -> core.healthPrefs().askToUnlock } ?: false
+        state = if (now is HealthState.Locked && !asks) scope.model.read { core, _ -> core.healthUnlock() } else now
     }
     // What other phones changed about keys and sharing; without a network it stays as it was.
     LaunchedEffect(Unit) {
@@ -131,8 +134,13 @@ fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfir
         return
     }
     when (val now = state) {
-        null, HealthState.Locked -> Page(title) {}
-        is HealthState.Unlocked -> content(now.recoveryConfirmed)
+        null -> Page(title) {}
+        HealthState.Locked -> if (asks) Closed(title) { act { scope.model.read { core, _ -> core.healthUnlock() } } } else Page(title) {}
+        is HealthState.Unlocked -> {
+            // Who wants to be asked does not want to be seen among the recent apps either.
+            if (asks) Unseen()
+            content(now.recoveryConfirmed)
+        }
         HealthState.NotSetUp -> Welcome(title, busy, making) {
             making = true
             act {
@@ -157,6 +165,18 @@ fun HealthDoor(scope: Scope, title: String, content: @Composable (recoveryConfir
                 }
             },
         )
+    }
+}
+
+/** In front of the records until the phone knows who holds it. */
+@Composable
+private fun Closed(title: String, onOpen: () -> Unit) {
+    val ask = rememberPhoneLock(title, onOpen)
+    LaunchedEffect(Unit) { ask() }
+    Page(title) {
+        item(key = "closed") {
+            Empty(Icons.Outlined.Lock, stringResource(R.string.health_locked_title), stringResource(R.string.health_locked), action = stringResource(R.string.health_open), onAction = ask)
+        }
     }
 }
 
