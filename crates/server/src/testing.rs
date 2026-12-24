@@ -25,7 +25,7 @@ use openidconnect::{
 };
 use serde_json::json;
 
-use crate::config::{Config, RawConfig, RawProvider};
+use crate::config::{Config, RawClient, RawConfig, RawProvider};
 use crate::{AppState, router, secrets};
 
 /// Who the test provider says is signing in.
@@ -46,6 +46,19 @@ impl TestUser {
     }
 }
 
+/// What is wrong with the ID token a [`TestProvider`] hands out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenFault {
+    /// The nonce is not the one the sign-in began with.
+    WrongNonce,
+    /// The token is meant for another app.
+    WrongAudience,
+    /// The token names another issuer.
+    WrongIssuer,
+    /// The token is signed with a key the provider does not publish.
+    WrongSignature,
+}
+
 struct Issued {
     nonce: Option<String>,
     client_id: String,
@@ -62,6 +75,8 @@ struct ProviderInner {
     /// When set, the provider refuses every sign-in, as when a person
     /// presses "cancel".
     refuse: Mutex<bool>,
+    /// When set, every ID token has this fault.
+    fault: Mutex<Option<TokenFault>>,
 }
 
 /// An OpenID Connect provider for tests. It asks nobody anything: whoever
@@ -102,6 +117,7 @@ impl TestProvider {
             user: Mutex::new(TestUser::new("ada", "Ada Lovelace")),
             codes: Mutex::new(HashMap::new()),
             refuse: Mutex::new(false),
+            fault: Mutex::new(None),
         }));
         let app = Router::new()
             .route("/.well-known/openid-configuration", get(discovery))
@@ -127,6 +143,11 @@ impl TestProvider {
     /// From now on sign-ins are refused, or accepted again.
     pub fn refuse(&self, refuse: bool) {
         *self.0.refuse.lock().unwrap() = refuse;
+    }
+
+    /// From now on ID tokens have this fault, or none.
+    pub fn set_token_fault(&self, fault: Option<TokenFault>) {
+        *self.0.fault.lock().unwrap() = fault;
     }
 
     /// This provider as an entry of the server's configuration.
@@ -226,23 +247,47 @@ async fn token(
         }
     }
     let now = chrono::Utc::now();
-    let mut standard = StandardClaims::new(SubjectIdentifier::new(issued.user.subject.clone()))
-        .set_name(Some(EndUserName::new(issued.user.name.clone()).into()));
+    let fault = *provider.0.fault.lock().unwrap();
+    let mut standard = StandardClaims::new(SubjectIdentifier::new(issued.user.subject.clone()));
+    // A person without a name has none in the token.
+    if !issued.user.name.is_empty() {
+        standard = standard.set_name(Some(EndUserName::new(issued.user.name.clone()).into()));
+    }
     if let Some(email) = &issued.user.email {
         standard = standard.set_email(Some(EndUserEmail::new(email.clone())));
     }
+    let issuer = match fault {
+        Some(TokenFault::WrongIssuer) => format!("{}/other", provider.0.issuer),
+        _ => provider.0.issuer.clone(),
+    };
+    let audience = match fault {
+        Some(TokenFault::WrongAudience) => "another-app".to_owned(),
+        _ => issued.client_id,
+    };
+    let nonce = match fault {
+        Some(TokenFault::WrongNonce) => Some("not-the-nonce".to_owned()),
+        _ => issued.nonce,
+    };
     let claims = CoreIdTokenClaims::new(
-        IssuerUrl::new(provider.0.issuer.clone()).expect("an issuer"),
-        vec![Audience::new(issued.client_id)],
+        IssuerUrl::new(issuer).expect("an issuer"),
+        vec![Audience::new(audience)],
         now + chrono::Duration::minutes(5),
         now,
         standard,
         EmptyAdditionalClaims {},
     )
-    .set_nonce(issued.nonce.map(Nonce::new));
+    .set_nonce(nonce.map(Nonce::new));
+    let published = provider.0.key.lock().unwrap();
+    let stranger;
+    let signing_key = if fault == Some(TokenFault::WrongSignature) {
+        stranger = new_key();
+        &stranger
+    } else {
+        &*published
+    };
     let id_token = CoreIdToken::new(
         claims,
-        &*provider.0.key.lock().unwrap(),
+        signing_key,
         CoreJwsSigningAlgorithm::EdDsa,
         None,
         None,
@@ -279,6 +324,16 @@ impl TestServer {
         providers: &[(&str, &TestProvider)],
         trusted_proxies: Option<&[&str]>,
     ) -> Self {
+        Self::start_configured(providers, trusted_proxies, &[]).await
+    }
+
+    /// Like [`TestServer::start_trusting`], with more app clients than the
+    /// ones that ship with the server.
+    pub async fn start_configured(
+        providers: &[(&str, &TestProvider)],
+        trusted_proxies: Option<&[&str]>,
+        clients: &[RawClient],
+    ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("a free port");
@@ -296,6 +351,7 @@ impl TestServer {
                 .iter()
                 .map(|(id, provider)| provider.as_config(id))
                 .collect(),
+            oauth_clients: clients.to_vec(),
             ..RawConfig::default()
         };
         let config = Config::from_raw(raw, &|_| None).expect("a configuration");

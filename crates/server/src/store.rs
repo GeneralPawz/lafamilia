@@ -647,6 +647,42 @@ pub fn caller(
     Ok(Some((person, grant_id)))
 }
 
+/// How many rows a clean-up removed, by kind.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Purged {
+    pub pending_logins: usize,
+    pub codes: usize,
+    pub grants: usize,
+    pub invitations: usize,
+}
+
+/// Deletes what has run out, in one transaction. A grant goes when it was
+/// unused too long or reached its latest end; its retired refresh tokens go
+/// with it, which is when reuse detection has nothing left to protect. A
+/// code is kept for [`PENDING_SECONDS`] after it expires, as `insert_code`
+/// does, so that a replay is still recognised. An invitation that was used
+/// is a record and stays.
+pub fn purge_expired(conn: &mut Connection, now: i64, sessions: &Sessions) -> Result<Purged> {
+    let tx = conn.transaction()?;
+    let purged = Purged {
+        pending_logins: tx.execute("DELETE FROM pending_logins WHERE expires_at < ?1", [now])?,
+        codes: tx.execute(
+            "DELETE FROM auth_codes WHERE expires_at < ?1",
+            [now - PENDING_SECONDS],
+        )?,
+        grants: tx.execute(
+            "DELETE FROM grants WHERE created_at + ?2 <= ?1 OR last_used + ?3 <= ?1",
+            params![now, sessions.max_seconds, sessions.idle_seconds],
+        )?,
+        invitations: tx.execute(
+            "DELETE FROM invitations WHERE expires_at < ?1 AND used_by IS NULL",
+            [now],
+        )?,
+    };
+    tx.commit()?;
+    Ok(purged)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1155,5 +1191,49 @@ mod tests {
             .query_row("SELECT count(*) FROM grants", [], |r| r.get(0))
             .unwrap();
         assert_eq!(grants, 0);
+    }
+
+    #[test]
+    fn what_ran_out_is_purged_and_what_is_needed_stays() {
+        let mut conn = conn();
+        let sessions = Sessions::default();
+        let person = signed_in(&mut conn, &sessions);
+        // A second grant, so that one outlives the first.
+        let code = code_for(&person);
+        insert_code(&conn, b"code2", &code, 1_000).unwrap();
+        spend_code(&mut conn, b"code2").unwrap();
+        create_grant(&mut conn, b"code2", &code, &tokens(2), 1_000, &sessions).unwrap();
+        // The first grant's token was replaced once; the second is used later.
+        rotate_refresh(&mut conn, &[1, 1], "app", &tokens(3), 1_010, &sessions).unwrap();
+        rotate_refresh(&mut conn, &[3, 1], "app", &tokens(4), 1_020, &sessions).unwrap();
+        rotate_refresh(&mut conn, &[4, 1], "app", &tokens(5), 1_030, &sessions).unwrap();
+        let later = 1_000 + sessions.idle_seconds - 10;
+        rotate_refresh(&mut conn, &[2, 1], "app", &tokens(6), later, &sessions).unwrap();
+        let count = |conn: &Connection, table: &str| -> i64 {
+            conn.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap()
+        };
+        assert!(count(&conn, "retired_refresh") > 0);
+
+        // Nothing has run out yet, and an expired code is still remembered.
+        let early = purge_expired(&mut conn, 1_100, &sessions).unwrap();
+        assert_eq!(early, Purged::default());
+        assert_eq!(count(&conn, "grants"), 2);
+
+        // The first grant sat unused for the idle time; the second was used.
+        let at = 1_030 + sessions.idle_seconds;
+        let purged = purge_expired(&mut conn, at, &sessions).unwrap();
+        assert_eq!(purged.grants, 1);
+        assert_eq!(count(&conn, "grants"), 1);
+        assert_eq!(count(&conn, "retired_refresh"), 0);
+        assert_eq!(purged.codes, 2);
+        assert_eq!(count(&conn, "auth_codes"), 0);
+
+        // The remaining one goes at its latest end, however busy.
+        let end = 1_000 + sessions.max_seconds;
+        assert_eq!(purge_expired(&mut conn, end, &sessions).unwrap().grants, 1);
+        assert_eq!(count(&conn, "grants"), 0);
+        // The person stays.
+        assert!(person_for_identity(&mut conn, &ada(), end).unwrap().id == person.id);
     }
 }

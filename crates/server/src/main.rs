@@ -87,6 +87,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     }
     let listen = config.listen;
     let state = AppState::open(config)?;
+    let _clean_up = state.spawn_clean_up();
     if let Some(link) = setup::prepare(&state).await? {
         // The link is the key to the server until somebody has claimed it,
         // so it goes to the log of whoever runs the server and nowhere else.

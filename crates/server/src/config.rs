@@ -260,13 +260,19 @@ impl Config {
                     ));
                 }
                 (Some(name), None) => match env(name) {
-                    Some(secret) if !secret.is_empty() => Some(secret),
-                    _ => {
+                    None => {
                         return invalid(format!(
                             "oidc provider {}: the environment variable {name} is not set",
                             p.id
                         ));
                     }
+                    Some(secret) if secret.trim().is_empty() => {
+                        return invalid(format!(
+                            "oidc provider {}: the environment variable {name} (client_secret_env) is empty",
+                            p.id
+                        ));
+                    }
+                    Some(secret) => Some(secret.trim().to_owned()),
                 },
                 (None, Some(path)) => {
                     let secret = std::fs::read_to_string(path).map_err(|e| {
@@ -276,7 +282,15 @@ impl Config {
                             path.display()
                         ))
                     })?;
-                    Some(secret.trim().to_owned())
+                    let secret = secret.trim();
+                    if secret.is_empty() {
+                        return invalid(format!(
+                            "oidc provider {}: {} (client_secret_file) is empty",
+                            p.id,
+                            path.display()
+                        ));
+                    }
+                    Some(secret.to_owned())
                 }
                 (None, None) => None,
             };
@@ -546,6 +560,33 @@ mod tests {
 
         let error = Config::from_raw(raw(&text), &no_env).unwrap_err();
         assert!(error.to_string().contains("KC_SECRET"), "{error}");
+    }
+
+    #[test]
+    fn an_empty_secret_is_refused_and_names_its_setting() {
+        let text = format!(
+            "{BASE}[[oidc]]\nid = \"kc\"\nname = \"Keycloak\"\nissuer = \"https://id.example.org/realms/f\"\nclient_id = \"lafamilia\"\nclient_secret_env = \"KC_SECRET\"\n"
+        );
+        for empty in ["", "  \n"] {
+            let env = |_: &str| Some(empty.to_owned());
+            let error = Config::from_raw(raw(&text), &env).unwrap_err();
+            assert!(error.to_string().contains("client_secret_env"), "{error}");
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("secret");
+        let text = text.replace(
+            "client_secret_env = \"KC_SECRET\"",
+            &format!("client_secret_file = {:?}", file.display().to_string()),
+        );
+        for empty in ["", " \n"] {
+            std::fs::write(&file, empty).unwrap();
+            let error = Config::from_raw(raw(&text), &no_env).unwrap_err();
+            assert!(error.to_string().contains("client_secret_file"), "{error}");
+        }
+        std::fs::write(&file, "s3cret\n").unwrap();
+        let config = Config::from_raw(raw(&text), &no_env).unwrap();
+        assert_eq!(config.providers[0].client_secret.as_deref(), Some("s3cret"));
     }
 
     #[test]

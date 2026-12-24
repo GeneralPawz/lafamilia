@@ -45,6 +45,9 @@ pub enum StartError {
     Oidc(#[from] oidc::OidcError),
 }
 
+/// How often what ran out is deleted.
+const CLEAN_UP_EVERY: std::time::Duration = std::time::Duration::from_secs(3600);
+
 pub struct Inner {
     pub config: Config,
     pub db: Db,
@@ -129,6 +132,31 @@ impl AppState {
             });
         }
         Ok(providers)
+    }
+
+    /// Deletes the sign-ins, codes, grants and invitations that ran out.
+    pub async fn clean_up(&self) -> Result<store::Purged, DbError> {
+        let now = self.clock.now();
+        let sessions = self.config.sessions;
+        self.db
+            .call(move |conn| store::purge_expired(conn, now, &sessions))
+            .await
+    }
+
+    /// Cleans up now and then every hour, for as long as the server runs.
+    pub fn spawn_clean_up(&self) -> tokio::task::JoinHandle<()> {
+        let state = self.clone();
+        tokio::spawn(async move {
+            let mut every_hour = tokio::time::interval(CLEAN_UP_EVERY);
+            loop {
+                // The first tick comes at once: the clean-up at start.
+                every_hour.tick().await;
+                match state.clean_up().await {
+                    Ok(purged) => tracing::debug!(?purged, "expired rows deleted"),
+                    Err(error) => tracing::warn!(%error, "the clean-up of expired rows failed"),
+                }
+            }
+        })
     }
 
     pub async fn provider(&self, id: &str) -> Result<Option<ProviderConfig>, DbError> {

@@ -4,8 +4,9 @@
 use std::collections::HashMap;
 
 use lafamilia_api::{Me, OAuthError, Providers, ServerMeta, TokenResponse, paths};
+use lafamilia_server::config::RawClient;
 use lafamilia_server::secrets;
-use lafamilia_server::testing::{Browser, TestProvider, TestServer, TestUser};
+use lafamilia_server::testing::{Browser, TestProvider, TestServer, TestUser, TokenFault};
 use openidconnect::reqwest;
 
 const CLIENT: &str = "lafamilia-android";
@@ -408,6 +409,176 @@ async fn with_two_providers_the_app_names_one() {
         other.me(&tokens.access_token).await.unwrap().person_id,
         at_two.person_id
     );
+}
+
+/// Follows a journey by hand up to the provider's answer, and returns the
+/// address the provider sends the browser back to and the browser's cookie.
+async fn up_to_the_callback(start: &str) -> (String, String) {
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let to_provider = http.get(start).send().await.unwrap();
+    let cookie = to_provider.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    let provider_url = to_provider.headers()["location"].to_str().unwrap();
+    let to_callback = http.get(provider_url).send().await.unwrap();
+    let callback = to_callback.headers()["location"].to_str().unwrap();
+    (callback.to_owned(), cookie)
+}
+
+async fn get_with(url: &str, cookie: &str) -> reqwest::Response {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap()
+        .get(url)
+        .header("cookie", cookie)
+        .send()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn an_id_token_that_does_not_hold_signs_nobody_in() {
+    let (provider, server) = one_provider().await;
+    for fault in [
+        TokenFault::WrongNonce,
+        TokenFault::WrongAudience,
+        TokenFault::WrongIssuer,
+        TokenFault::WrongSignature,
+    ] {
+        provider.set_token_fault(Some(fault));
+        let app = App::new(&server);
+        let answer = query_of(&Browser::new().open(&app.authorize_url(&[])).await.app());
+        assert_eq!(answer["error"], "access_denied", "{fault:?}");
+        assert!(!answer.contains_key("code"), "{fault:?}");
+    }
+    // Nothing was kept of them, and a good token works at once.
+    provider.set_token_fault(None);
+    let app = App::new(&server);
+    app.sign_in(&mut Browser::new()).await;
+}
+
+#[tokio::test]
+async fn a_code_is_refused_for_another_app_or_address() {
+    let provider = TestProvider::start().await;
+    let other = RawClient {
+        client_id: "other-app".to_owned(),
+        name: "Another app".to_owned(),
+        redirect_uris: vec!["io.example.other:/oauth".to_owned()],
+    };
+    let server = TestServer::start_configured(&[("test", &provider)], None, &[other]).await;
+    let app = App::new(&server);
+
+    let code_of = |landed: String| query_of(&landed)["code"].clone();
+    let landed = Browser::new().open(&app.authorize_url(&[])).await.app();
+    let code = code_of(landed);
+    let (status, error) = app
+        .post_token(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", "other-app"),
+            ("code", &code),
+            ("redirect_uri", REDIRECT),
+            ("code_verifier", &app.verifier),
+        ])
+        .await
+        .unwrap_err();
+    assert_eq!((status, error.error.as_str()), (400, "invalid_grant"));
+    // The attempt spent the code: the right app cannot use it afterwards.
+    assert_eq!(app.redeem(&code).await.unwrap_err().0, 400);
+
+    let landed = Browser::new().open(&app.authorize_url(&[])).await.app();
+    let code = code_of(landed);
+    let (status, error) = app
+        .post_token(&[
+            ("grant_type", "authorization_code"),
+            ("client_id", CLIENT),
+            ("code", &code),
+            ("redirect_uri", "io.generalpawz.lafamilia:/oauth"),
+            ("code_verifier", &app.verifier),
+        ])
+        .await
+        .unwrap_err();
+    assert_eq!((status, error.error.as_str()), (400, "invalid_grant"));
+    assert_eq!(app.redeem(&code).await.unwrap_err().0, 400);
+}
+
+#[tokio::test]
+async fn a_callback_at_another_providers_path_finishes_nothing() {
+    let first = TestProvider::start().await;
+    let second = TestProvider::start().await;
+    let server = TestServer::start(&[("one", &first), ("two", &second)]).await;
+    let app = App::new(&server);
+
+    let (callback, cookie) = up_to_the_callback(&app.authorize_url(&[("provider", "one")])).await;
+    let crossed = callback.replace("/callback/one", "/callback/two");
+    assert_ne!(crossed, callback);
+    let answer = get_with(&crossed, &cookie).await;
+    assert_eq!(answer.status(), 400);
+    assert!(answer.headers().get("location").is_none());
+    // The sign-in is used up by the attempt.
+    assert_eq!(get_with(&callback, &cookie).await.status(), 400);
+}
+
+#[tokio::test]
+async fn a_setup_link_replaced_during_a_claim_ends_the_claim() {
+    let (provider, server) = one_provider().await;
+    provider.set_user(TestUser::new("root", "Rosa Root"));
+    let old = server.setup_link.clone().unwrap();
+    let token = query_of(&old)["token"].clone();
+    let claim = format!("{}/setup/claim?provider=test&token={token}", server.url);
+    let (callback, cookie) = up_to_the_callback(&claim).await;
+
+    // The server restarts in the meantime: its link is a new one.
+    let new = lafamilia_server::setup::prepare(&server.state)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(new, old);
+    let answer = get_with(&callback, &cookie).await;
+    assert_eq!(answer.status(), 400);
+    let text = answer.text().await.unwrap();
+    assert!(!text.contains("now administers"), "{text}");
+
+    // Nobody administers it, and the new link still works.
+    let app = App::new(&server);
+    let tokens = app.sign_in(&mut Browser::new()).await;
+    assert!(!app.me(&tokens.access_token).await.unwrap().instance_admin);
+    let claim = new.replacen("/setup?", "/setup/claim?provider=test&", 1);
+    let (status, text) = Browser::new().open(&claim).await.page();
+    assert_eq!(status, 200, "{text}");
+}
+
+#[tokio::test]
+async fn a_person_without_a_name_is_called_by_what_the_provider_does_say() {
+    let (provider, server) = one_provider().await;
+    // The test provider always sends an email, here the only claim.
+    provider.set_user(TestUser::new("grace", ""));
+    let app = App::new(&server);
+    let tokens = app.sign_in(&mut Browser::new()).await;
+    assert_eq!(app.me(&tokens.access_token).await.unwrap().name, "grace");
+}
+
+#[tokio::test]
+async fn grants_that_ran_out_are_deleted_by_the_clean_up() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let tokens = app.sign_in(&mut Browser::new()).await;
+    assert_eq!(server.state.clean_up().await.unwrap().grants, 0);
+    assert!(app.me(&tokens.access_token).await.is_ok());
+
+    let sessions = server.state.config.sessions;
+    server.state.clock.advance(sessions.idle_seconds + 1);
+    let purged = server.state.clean_up().await.unwrap();
+    assert_eq!(purged.grants, 1);
+    assert_eq!(app.me(&tokens.access_token).await.unwrap_err(), 401);
+    assert_eq!(app.refresh(&tokens.refresh_token).await.unwrap_err().0, 400);
 }
 
 #[tokio::test]

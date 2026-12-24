@@ -187,15 +187,23 @@ impl Oidc {
             }
         };
         let email = claims.email().map(|e| e.as_str().to_owned());
-        let name = claims
-            .name()
-            .and_then(|name| name.get(None))
-            .map(|name| name.as_str().to_owned())
-            .or_else(|| claims.preferred_username().map(|u| u.as_str().to_owned()))
-            .or_else(|| email.clone())
-            .map(|name| name.trim().chars().take(200).collect::<String>())
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "?".to_owned());
+        let name = display_name(&NameClaims {
+            name: claims.name().and_then(|v| v.get(None)).map(|v| v.as_str()),
+            given: claims
+                .given_name()
+                .and_then(|v| v.get(None))
+                .map(|v| v.as_str()),
+            family: claims
+                .family_name()
+                .and_then(|v| v.get(None))
+                .map(|v| v.as_str()),
+            preferred_username: claims.preferred_username().map(|v| v.as_str()),
+            nickname: claims
+                .nickname()
+                .and_then(|v| v.get(None))
+                .map(|v| v.as_str()),
+            email: email.as_deref(),
+        });
         Ok(Identity {
             issuer: claims.issuer().as_str().to_owned(),
             subject: claims.subject().as_str().to_owned(),
@@ -203,6 +211,57 @@ impl Oidc {
             email,
         })
     }
+}
+
+/// What a person is called when the provider gives no usable name. The same
+/// word in English and German.
+const NAMELESS: &str = "Person";
+
+/// The longest name kept, in characters.
+const NAME_LIMIT: usize = 100;
+
+/// The claims a person's name can come from.
+#[derive(Default)]
+struct NameClaims<'a> {
+    name: Option<&'a str>,
+    given: Option<&'a str>,
+    family: Option<&'a str>,
+    preferred_username: Option<&'a str>,
+    nickname: Option<&'a str>,
+    email: Option<&'a str>,
+}
+
+/// The name shown for a person: the first of the full name, the given and
+/// family name, the username, the nickname and the part of the email before
+/// the `@` that holds something. It is only for display; a person is their
+/// issuer and subject.
+fn display_name(claims: &NameClaims<'_>) -> String {
+    let both = match (claims.given, claims.family) {
+        (Some(given), Some(family)) => format!("{} {}", given.trim(), family.trim()),
+        (Some(one), None) | (None, Some(one)) => one.to_owned(),
+        (None, None) => String::new(),
+    };
+    let local = claims
+        .email
+        .and_then(|email| email.split_once('@'))
+        .map(|(local, _)| local);
+    [
+        claims.name,
+        Some(both.as_str()),
+        claims.preferred_username,
+        claims.nickname,
+        local,
+    ]
+    .into_iter()
+    .flatten()
+    .map(|candidate| {
+        // Control characters would only confuse a list; the rest is kept.
+        let clean: String = candidate.chars().filter(|c| !c.is_control()).collect();
+        clean.trim().chars().take(NAME_LIMIT).collect::<String>()
+    })
+    .map(|candidate| candidate.trim().to_owned())
+    .find(|candidate| !candidate.is_empty())
+    .unwrap_or_else(|| NAMELESS.to_owned())
 }
 
 type DiscoveredClient = CoreClient<
@@ -239,4 +298,70 @@ fn chain(error: &dyn std::error::Error) -> String {
         source = cause.source();
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_person_is_named_by_the_best_claim_there_is() {
+        let claims = NameClaims {
+            name: Some("  Ada Lovelace "),
+            given: Some("A."),
+            family: Some("L."),
+            preferred_username: Some("ada"),
+            nickname: Some("countess"),
+            email: Some("ada@example.org"),
+        };
+        assert_eq!(display_name(&claims), "Ada Lovelace");
+
+        let claims = NameClaims {
+            name: Some(" "),
+            ..claims
+        };
+        assert_eq!(display_name(&claims), "A. L.");
+        let claims = NameClaims {
+            given: None,
+            family: Some("Lovelace"),
+            ..claims
+        };
+        assert_eq!(display_name(&claims), "Lovelace");
+        let claims = NameClaims {
+            family: None,
+            ..claims
+        };
+        assert_eq!(display_name(&claims), "ada");
+        let claims = NameClaims {
+            preferred_username: None,
+            ..claims
+        };
+        assert_eq!(display_name(&claims), "countess");
+        let claims = NameClaims {
+            nickname: Some(""),
+            ..claims
+        };
+        assert_eq!(display_name(&claims), "ada");
+        let claims = NameClaims {
+            email: Some("@example.org"),
+            ..claims
+        };
+        assert_eq!(display_name(&claims), NAMELESS);
+        assert_eq!(display_name(&NameClaims::default()), NAMELESS);
+    }
+
+    #[test]
+    fn a_long_name_is_cut_and_control_characters_are_dropped() {
+        let long = "x".repeat(500);
+        let claims = NameClaims {
+            name: Some(&long),
+            ..NameClaims::default()
+        };
+        assert_eq!(display_name(&claims).chars().count(), NAME_LIMIT);
+        let claims = NameClaims {
+            name: Some("Ada\n\u{7}Lovelace"),
+            ..NameClaims::default()
+        };
+        assert_eq!(display_name(&claims), "AdaLovelace");
+    }
 }
