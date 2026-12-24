@@ -879,7 +879,7 @@ impl Core {
 
 /// An id as one segment of a path: the ids the server makes are letters,
 /// digits and hyphens.
-fn path_segment(id: &str) -> Result<&str, CoreError> {
+pub(crate) fn path_segment(id: &str) -> Result<&str, CoreError> {
     if id.is_empty()
         || id.len() > 64
         || !id

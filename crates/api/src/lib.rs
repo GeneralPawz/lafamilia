@@ -29,6 +29,12 @@ pub mod paths {
 mod feeds;
 pub use feeds::{Feed, Feeds, MAX_FEEDS_PER_PERSON, NewFeed, feed_paths};
 
+mod wishes;
+pub use wishes::{
+    MAX_GIVER_CHARS, MAX_SHARES_PER_LIST, Reservation, Reservations, Reserve, WishShare,
+    WishShares, wish_paths,
+};
+
 /// Prefixes that tell the kinds of token apart at a glance and in logs. The
 /// part after the prefix is 32 random bytes, base64url without padding.
 pub mod tokens {
@@ -38,6 +44,8 @@ pub mod tokens {
     pub const REFRESH: &str = "lfr_";
     /// A secret link to a calendar file.
     pub const FEED: &str = "lff_";
+    /// A secret link to a wishlist's page.
+    pub const WISH: &str = "lfw_";
     pub const CODE: &str = "lfc_";
 }
 
