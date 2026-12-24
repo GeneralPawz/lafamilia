@@ -42,6 +42,14 @@ jobs:
           name: app-debug
           path: android/app/build/outputs/apk/debug/app-debug.apk
 
+  deploy:
+    name: Self-hosting
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Start the shipped compose files as the guide says
+        run: scripts/deploy-check.sh
+
   iphone:
     name: Core for iPhone
     runs-on: macos-latest
