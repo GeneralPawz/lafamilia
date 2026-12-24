@@ -39,7 +39,8 @@ orders and de-duplicates them.
 - The answer is `Cache-Control: no-store` and `X-Accel-Buffering: no`.
 - Closed apps sync from a periodic background job (every 30 minutes, which is
   also Android's smallest interval); no push service is involved, so no
-  third party learns that the family exists.
+  third party learns that the family exists. ADR 10 adds an optional wake-up
+  for closed apps through a distributor the person chooses.
 
 ## Consequences
 

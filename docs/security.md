@@ -33,6 +33,7 @@ run it whom you would also hand your family calendar to.
 | Swamping the server with sign-ins | A limit per source and one overall. |
 | A harmful file as a photo | Only JPEG, PNG and WebP by their content, at most 8 MB, never served as anything a browser would run. |
 | A member who should not be one any more | An admin removes them; their phone deletes what the household shares at its next contact. What they saw or copied before, nobody can take back. |
+| The push service of a closed app (optional, UnifiedPush) | It learns that a phone of the household was woken, and when: that something changed, never what or why. Every message is the same four bytes, encrypted for the phone. The service is the person's own choice (ntfy at home, or a public one). The server only calls `https` push addresses on the open internet, or hosts named in `push_hosts` (ADR 10). |
 
 ## Known limits
 

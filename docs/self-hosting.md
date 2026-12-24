@@ -240,6 +240,33 @@ docker compose exec server lafamilia-server sign-out <person id>   # a lost phon
 removed. `sign-out` ends every sign-in of the person; their phones sign in
 again at the next start of the app.
 
+## Waking phones whose app is closed
+
+A phone with the app open hears changes at once. A closed app syncs every 30
+minutes, unless the person turns on "Know at once" in the Inbox and the phone
+has a UnifiedPush distributor. A distributor is an app that keeps one
+connection open for all apps that use UnifiedPush; ntfy is the usual one
+(F-Droid, Play Store). The server then sends it a message, encrypted and the
+same few bytes every time, whenever somebody else changed something; the
+phone syncs when it arrives. Nothing is needed on the server: it makes its
+key (kept in the database, so a backup holds it) and calls whichever push
+service the distributor names.
+
+A public ntfy (`ntfy.sh`) sees that a phone of the family was woken, and
+when, not why. For none at all, run your own ntfy at home. The server calls
+only `https` addresses on the open internet, so say that this one is meant:
+
+```sh
+LAFAMILIA_PUSH_HOSTS=ntfy.home.example.org      # comma separated host names
+```
+
+or `push_hosts = ["ntfy.home.example.org"]` in the configuration file. Only
+the names listed are allowed to lead to your own network; a certificate from
+a private authority needs `extra_ca_file`. Pushes that fail are logged at
+debug level (`LAFAMILIA_LOG=lafamilia_server::push=debug`); a phone whose
+endpoint the push service forgets, or that fails 20 times in a row, is
+dropped and registers again the next time the app opens.
+
 ## Daily backups
 
 **What a backup holds.** The family's data (the database, and the files under
@@ -376,7 +403,7 @@ sudo install target/release/lafamilia-server /usr/local/bin/
 
 Settings come from environment variables (`LAFAMILIA_PUBLIC_URL`,
 `LAFAMILIA_DATA_DIR`, `LAFAMILIA_LISTEN`, `LAFAMILIA_TRUSTED_PROXIES`,
-`LAFAMILIA_NAME`) or from a configuration file given with `--config`
+`LAFAMILIA_NAME`, `LAFAMILIA_PUSH_HOSTS`) or from a configuration file given with `--config`
 (`public_url`, `data_dir`, `listen`, `trusted_proxies`, `name`, and
 `[[oidc]]` entries for providers fixed in the file). Then
 `lafamilia-server serve`; a systemd unit:

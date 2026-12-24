@@ -87,6 +87,11 @@ folder, under `blobs/`, and count against a household's room: `blob_quota_mb`
 (or `LAFAMILIA_BLOB_QUOTA_MB`), 2048 by default. Back up the whole folder,
 not the database alone. See [ADR 9](docs/adr/0009-photos-as-content-addressed-files.md).
 
+Phones whose app is closed can be woken at once through a UnifiedPush
+distributor such as ntfy; see
+[self-hosting](docs/self-hosting.md#waking-phones-whose-app-is-closed) and
+[ADR 10](docs/adr/0010-wake-closed-apps-with-unifiedpush.md).
+
 From source: `cargo run -p lafamilia-server -- serve`, with the same
 `LAFAMILIA_*` variables or a configuration file (`--config`); see
 [from source](docs/self-hosting.md#from-source).
