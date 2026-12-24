@@ -96,7 +96,8 @@ fun Rotation(scope: Scope) {
         turns ?: return@Page
         if (turns.isEmpty()) {
             item(key = "empty") {
-                Empty(Icons.Filled.Autorenew, stringResource(R.string.tasks_rotation_none_title), stringResource(R.string.tasks_rotation_none))
+                Empty(Icons.Filled.Autorenew, stringResource(R.string.tasks_rotation_none_title), stringResource(R.string.tasks_rotation_none),
+                    action = stringResource(R.string.tasks_new).takeIf { scope.canEdit }, onAction = { scope.nav.adding = "task" })
             }
         } else {
             section(headings[0])

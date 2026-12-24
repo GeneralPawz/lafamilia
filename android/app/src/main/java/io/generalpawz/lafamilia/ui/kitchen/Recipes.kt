@@ -197,7 +197,12 @@ fun Cookable(scope: Scope) {
     Page(stringResource(R.string.nav_kitchen_cook), subtitle = stringResource(R.string.kitchen_cook_text)) {
         recipes ?: return@Page
         if (recipes.isEmpty()) {
-            item(key = "empty") { Empty(Icons.Outlined.SoupKitchen, stringResource(R.string.kitchen_recipes_empty_title), stringResource(R.string.kitchen_recipes_empty)) }
+            item(key = "empty") {
+                Empty(
+                    Icons.Outlined.SoupKitchen, stringResource(R.string.kitchen_recipes_empty_title), stringResource(R.string.kitchen_recipes_empty),
+                    action = stringResource(R.string.kitchen_import_title).takeIf { scope.canEdit }, onAction = { scope.nav.open("kitchen_import") },
+                )
+            }
         }
         if (!meals.isNullOrEmpty()) {
             section(planned)

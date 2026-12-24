@@ -123,6 +123,20 @@ class ScreensTest {
 
     @Test fun today() = shot("today") { see("Bad putzen") }
     @Test fun todayNight() = shot("today-night", night = true) { see("Bad putzen") }
+    /** What a new family sees first: every section with nothing in it. */
+    @Test fun emptySections() {
+        for (section in listOf(
+            "tasks_my_day", "tasks_all", "tasks_rotation", "tasks_routines", "tasks_rewards",
+            "calendar_agenda", "calendar_week", "calendar_month", "calendar_birthdays", "calendar_feeds",
+            "lists_wishlists", "lists_custom", "lists_gifts",
+            "kitchen_recipes", "kitchen_meal_plan", "kitchen_cook", "kitchen_import",
+            "home_view_3d", "home_plan", "home_rooms", "home_maintenance", "home_meters", "home_manual",
+            "inventory_places", "inventory_search", "inventory_scan", "inventory_expiring", "inventory_low_stock",
+            "family_members", "family_board", "family_documents", "family_contacts", "family_activity",
+        )) shot("empty-${section.replace('_', '-')}", Stage.EmptyHome, route = section) { Thread.sleep(300) }
+    }
+    /** The list everybody has makes itself. */
+    @Test fun emptyShopping() = shot("empty-lists-shopping", Stage.EmptyHome, route = "lists_shopping") { see("Nichts fehlt") }
     @Test fun todayEmpty() = shot("today-empty", Stage.EmptyHome) { see("Erste Schritte") }
     @Config(qualifiers = "de-w1280dp-h800dp-land-notnight-240dpi")
     @Test fun todayTablet() = shot("today-tablet") { see("Bad putzen") }

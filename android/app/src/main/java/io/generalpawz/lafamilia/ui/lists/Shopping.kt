@@ -125,7 +125,14 @@ fun Shopping(scope: Scope, at: String?) {
         if (lists != null && lists.isEmpty() && scope.canEdit) scope.model.change { core, space -> core.shoppingList(space, name) }
     }
     val all = lists ?: return
-    val list = all.firstOrNull { it.id == at } ?: all.firstOrNull() ?: return
+    val list = all.firstOrNull { it.id == at } ?: all.firstOrNull()
+    if (list == null) {
+        // A guest makes none: say so rather than show nothing.
+        Page(name) {
+            if (!scope.canEdit) item(key = "none") { Empty(Icons.Outlined.ShoppingCart, stringResource(R.string.lists_nothing_open), stringResource(R.string.lists_shopping_none)) }
+        }
+        return
+    }
     val view = scope.loaded(list.id) { core, space -> core.list(space, list.id) } ?: return
     var editing by remember { mutableStateOf<EntryInfo?>(null) }
     var editingList by remember { mutableStateOf(false) }
