@@ -53,8 +53,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -64,6 +66,7 @@ import io.generalpawz.lafamilia.UiState
 import io.generalpawz.lafamilia.Undo
 import io.generalpawz.lafamilia.core.Account
 import io.generalpawz.lafamilia.core.CoreException
+import io.generalpawz.lafamilia.core.HealthProblem
 import io.generalpawz.lafamilia.core.HouseholdInfo
 import io.generalpawz.lafamilia.core.MemberRole
 import io.generalpawz.lafamilia.core.ServerInfo
@@ -78,6 +81,8 @@ import io.generalpawz.lafamilia.ui.family.Contacts
 import io.generalpawz.lafamilia.ui.family.Documents
 import io.generalpawz.lafamilia.ui.family.InvitationSheet
 import io.generalpawz.lafamilia.ui.family.Members
+import io.generalpawz.lafamilia.ui.health.HealthDoor
+import io.generalpawz.lafamilia.ui.health.Privacy
 import io.generalpawz.lafamilia.ui.home.Maintenance
 import io.generalpawz.lafamilia.ui.home.Manual
 import io.generalpawz.lafamilia.ui.home.Meters
@@ -92,8 +97,8 @@ import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.Radius
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.UndoBar
-import io.generalpawz.lafamilia.ui.kitchen.Cookable
 import io.generalpawz.lafamilia.ui.kitchen.CookMode
+import io.generalpawz.lafamilia.ui.kitchen.Cookable
 import io.generalpawz.lafamilia.ui.kitchen.Import
 import io.generalpawz.lafamilia.ui.kitchen.MealPlan
 import io.generalpawz.lafamilia.ui.kitchen.Recipes
@@ -225,6 +230,7 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
         section == "inventory_scan" -> Scan(scope)
         section == "inventory_expiring" -> Expiring(scope)
         section == "inventory_low_stock" -> LowStock(scope)
+        section == "health_overview" && argument == "privacy" -> HealthDoor(scope, stringResource(R.string.nav_health)) { Privacy(scope) }
         else -> Coming(section)
     }
 }
@@ -363,11 +369,38 @@ fun shellProblem(state: UiState): String? = when (val error = state.error) {
     null -> null
     is CoreException.Offline -> stringResource(R.string.shell_offline)
     is CoreException.Invalid -> stringResource(R.string.app_error_generic, error.reason)
+    is CoreException.Health -> stringResource(
+        when (error.problem) {
+            HealthProblem.WRONG_RECOVERY_KEY -> R.string.health_problem_wrong_key
+            HealthProblem.KEY_CHANGED -> R.string.health_problem_changed
+            HealthProblem.KEY_MISMATCH -> R.string.health_problem_mismatch
+            HealthProblem.LINK_EXPIRED -> R.string.health_problem_link
+            HealthProblem.NOT_ALLOWED -> R.string.health_problem_not_allowed
+            HealthProblem.WENT_BACK -> R.string.health_problem_back
+            HealthProblem.LOCKED, HealthProblem.UNREADABLE -> R.string.health_problem_unreadable
+            HealthProblem.NOT_SET_UP, HealthProblem.ALREADY_SET_UP, HealthProblem.NO_KEYS -> R.string.health_problem_keys
+        },
+    )
     is CoreException.Server -> when (error.code) {
         "invalid_invitation" -> stringResource(R.string.shell_invitation_failed)
         "forbidden" -> stringResource(R.string.shell_not_allowed)
         "last_admin" -> stringResource(R.string.shell_last_admin)
         else -> stringResource(R.string.app_error_generic, "${error.status} ${error.code}")
     }
-    else -> stringResource(R.string.app_error_generic, error.message ?: "")
+    is CoreException.Storage -> stringResource(R.string.app_error_generic, error.reason)
+    is CoreException.NotLaFamilia -> stringResource(R.string.app_error_not_lafamilia)
+    is CoreException.NewerServer -> stringResource(R.string.app_error_newer_server)
+    else -> stringResource(R.string.app_error_sign_in)
+}
+
+/** The same within a sheet that stays open: the message above the page would be behind it. */
+@Composable
+fun SheetProblem(scope: Scope) {
+    val text = shellProblem(scope.state) ?: return
+    Text(
+        text,
+        style = MaterialTheme.typography.bodyMedium,
+        color = Look.states.alarm.text,
+        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Look.states.alarm.soft).padding(Space.m).semantics { liveRegion = LiveRegionMode.Polite },
+    )
 }

@@ -11,6 +11,7 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -66,6 +67,16 @@ class ScreensTest {
     private fun see(text: String) =
         compose.waitUntilAtLeastOneExists(hasText(text, substring = true), timeoutMillis = 10_000)
 
+    private fun setUpHealth() {
+        compose.waitUntilAtLeastOneExists(hasText("Einrichten") and isEnabled(), timeoutMillis = 10_000)
+        tap("Einrichten")
+    }
+
+    private fun openHealth() {
+        setUpHealth()
+        tap("Ich habe ihn")
+    }
+
     private fun described(text: String) = compose.onNodeWithContentDescription(text)
 
     private fun tap(text: String) {
@@ -90,6 +101,17 @@ class ScreensTest {
         see("Notruf und")
     }
     @Test fun searchStart() = shot("search-start", route = "search") { see("Alles an") }
+    @Test fun healthWelcome() = shot("health-welcome", route = "health_overview/privacy") { see("Versiegelt") }
+    @Test fun healthRecovery() = shot("health-recovery", route = "health_overview/privacy") { setUpHealth(); see("Drucken") }
+    @Test fun healthPrivacy() = shot("health-privacy", route = "health_overview/privacy") { openHealth(); see("Codes vergleichen") }
+    @Test fun healthShare() = shot("health-share", route = "health_overview/privacy") {
+        openHealth()
+        tap("Zyklus")
+        see("Wer sieht: Zyklus")
+        tap("Nur Tage")
+        Thread.sleep(2000)
+    }
+    @Test fun healthCheck() = shot("health-check", route = "health_overview/privacy") { openHealth(); tap("Codes vergleichen"); see("Setzt euch") }
     @Test fun inbox() = shot("inbox", route = "inbox") { see("Konto") }
     @Test fun add() = shot("add") { see("Ada"); described("Neu").performClick(); see("Was ist zu tun") }
 

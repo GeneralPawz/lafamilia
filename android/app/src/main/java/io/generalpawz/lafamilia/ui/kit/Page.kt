@@ -111,7 +111,7 @@ fun PageTitle(
                 val style = MaterialTheme.typography.headlineLarge
                 val measurer = rememberTextMeasurer()
                 val word = remember(title, style) { title.split(' ').maxOf { measurer.measure(it, style, softWrap = false).size.width } }
-                val share = (constraints.maxWidth / (word + 1f)).coerceIn(0.62f, 1f)
+                val share = (constraints.maxWidth * 0.98f / (word + 1f)).coerceIn(0.62f, 1f)
                 Text(
                     title,
                     style = style.copy(fontSize = style.fontSize * share, lineHeight = style.lineHeight * share, hyphens = Hyphens.Auto),
@@ -198,6 +198,7 @@ fun ListRow(
     trailing: (@Composable RowScope.() -> Unit)? = null,
     below: (@Composable () -> Unit)? = null,
     quiet: Boolean = false,
+    whole: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     Row(
@@ -227,7 +228,8 @@ fun ListRow(
                     supporting,
                     style = MaterialTheme.typography.bodyMedium,
                     color = Look.tones.inkSoft,
-                    maxLines = 2,
+                    // A text that explains something is never cut.
+                    maxLines = if (whole) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

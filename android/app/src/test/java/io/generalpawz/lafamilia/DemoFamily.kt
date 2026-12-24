@@ -27,11 +27,50 @@ const val SPACE = "space-home"
 private class DemoServer(private val household: Boolean) : Transport {
     var online = true
 
+    /** Ada's keys as she posted them, and her vaults with the people who hold a grant. */
+    private var keys: JSONObject? = null
+    private val vaults = mutableListOf<JSONObject>()
+
+    private fun health(method: String, path: String, body: JSONObject?): JSONObject {
+        when {
+            path == "/v1/keys" && method == "POST" -> {
+                keys = body
+                return body!!
+            }
+            path == "/v1/vaults" && method == "POST" -> body!!.getJSONArray("vaults").let { made ->
+                for (i in 0 until made.length()) {
+                    val vault = made.getJSONObject(i)
+                    val grant = vault.getJSONArray("grants").getJSONObject(0)
+                    vaults += JSONObject()
+                        .put("id", vault.getString("id")).put("person_id", body.getString("person_id")).put("epoch", 1)
+                        .put("previous", JSONArray()).put("may_write", true)
+                        .put("grant", JSONObject().put("sender_id", "ada").put("recipient_key", grant.getString("recipient_key")).put("sealed", grant.getString("sealed")))
+                        .put("holders", JSONArray().put(holder(grant)))
+                }
+            }
+            path.endsWith("/grants") -> return vaults.first { it.getString("id") in path }.apply { getJSONArray("holders").put(holder(body!!.getJSONObject("grant"))) }
+        }
+        // Grace and Alan have keys of their own; nobody ever opens what is sealed to them.
+        val others = JSONArray(listOf("grace" to "Bw".repeat(21) + "c", "alan" to "CQ".repeat(21) + "k").map { (id, key) -> JSONObject().put("person_id", id).put("public_key", key) })
+        return if (path.startsWith("/v1/vaults")) {
+            JSONObject().put("vaults", JSONArray(vaults))
+        } else {
+            JSONObject().put("mine", keys?.let { JSONObject().put("public_key", it.getString("public_key")).put("recovery_box", it.getString("recovery_box")) } ?: JSONObject.NULL).put("members", others)
+        }
+    }
+
+    private fun holder(grant: JSONObject) =
+        JSONObject().put("person_id", grant.getString("person_id")).put("recipient_key", grant.getString("recipient_key"))
+
     override suspend fun send(request: HttpRequest): HttpResponse {
         if (!online) throw TransportException.Failed("no network")
         val path = URI(request.url).path
         // Every photo has arrived already.
         if ("/blobs/" in path) return HttpResponse(200u, emptyList(), ByteArray(0))
+        if (path.startsWith("/v1/keys") || path.startsWith("/v1/vaults")) {
+            val body = request.body?.let { JSONObject(String(it)) }
+            return HttpResponse(200u, listOf(HttpHeader("content-type", "application/json")), health(request.method, path, body).toString().toByteArray())
+        }
         val answer = when (path) {
             "/.well-known/oauth-authorization-server" -> """
                 {"issuer":"$SERVER","authorization_endpoint":"$SERVER/v1/auth/app/authorize",
