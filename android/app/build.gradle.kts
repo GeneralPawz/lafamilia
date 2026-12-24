@@ -21,6 +21,21 @@ android {
             // real app or touches its data.
             applicationIdSuffix = ".dev"
         }
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // The key is the maintainer's and never in the repository: a
+            // release is signed where these are set, and unsigned elsewhere.
+            System.getenv("LAFAMILIA_KEYSTORE")?.let { store ->
+                signingConfig = signingConfigs.create("release") {
+                    storeFile = file(store)
+                    storePassword = System.getenv("LAFAMILIA_KEYSTORE_PASSWORD")
+                    keyAlias = System.getenv("LAFAMILIA_KEY_ALIAS") ?: "lafamilia"
+                    keyPassword = System.getenv("LAFAMILIA_KEY_PASSWORD") ?: System.getenv("LAFAMILIA_KEYSTORE_PASSWORD")
+                }
+            }
+        }
     }
     buildFeatures {
         compose = true
