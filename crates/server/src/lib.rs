@@ -222,12 +222,32 @@ pub fn router(state: AppState) -> Router {
             get(family::list).post(family::create),
         )
         .route(
+            &format!("{}/{{id}}", family_paths::HOUSEHOLDS),
+            post(family::rename),
+        )
+        .route(
+            &format!(
+                "{}/{{id}}{}/{{person}}",
+                family_paths::HOUSEHOLDS,
+                family_paths::MEMBERS_SUFFIX
+            ),
+            post(family::set_role).delete(family::remove_member),
+        )
+        .route(
             &format!(
                 "{}/{{id}}{}",
                 family_paths::HOUSEHOLDS,
                 family_paths::INVITATIONS_SUFFIX
             ),
-            post(family::invite),
+            get(family::invitations).post(family::invite),
+        )
+        .route(
+            &format!(
+                "{}/{{id}}{}/{{invitation}}",
+                family_paths::HOUSEHOLDS,
+                family_paths::INVITATIONS_SUFFIX
+            ),
+            delete(family::withdraw),
         )
         .route(family_paths::ACCEPT_INVITATION, post(family::accept))
         .route(family_paths::SYNC, post(family::sync))

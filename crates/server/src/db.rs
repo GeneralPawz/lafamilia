@@ -236,6 +236,18 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX wish_attempts_by_source ON wish_attempts(source, at);
     CREATE INDEX wish_attempts_by_time ON wish_attempts(at);
     ",
+    // N+3: invitations can be listed and withdrawn.
+    "
+    -- An invitation's public name, so that an admin can list and withdraw
+    -- it without its code, and when it was made. Old rows get both here:
+    -- an invitation lasts seven days.
+    ALTER TABLE invitations ADD COLUMN id TEXT;
+    ALTER TABLE invitations ADD COLUMN created_at INTEGER;
+    UPDATE invitations
+       SET id = lower(hex(randomblob(16))), created_at = expires_at - 604800;
+    CREATE UNIQUE INDEX invitations_by_id ON invitations(id);
+    CREATE INDEX invitations_by_household ON invitations(household_id);
+    ",
 ];
 
 /// A handle on the one connection. Queries are short, so they take turns.
@@ -370,6 +382,36 @@ mod tests {
             .pragma_update(None, "user_version", 999)
             .unwrap();
         assert!(Db::open(&path).is_err());
+    }
+
+    #[test]
+    fn invitations_from_before_get_a_name_and_a_date() {
+        let conn = Connection::open_in_memory().unwrap();
+        let before = MIGRATIONS.len() - 1;
+        for sql in &MIGRATIONS[..before] {
+            conn.execute_batch(sql).unwrap();
+        }
+        conn.pragma_update(None, "user_version", before as i64)
+            .unwrap();
+        conn.execute_batch(
+            "INSERT INTO people (id, name, instance_admin, created_at) VALUES ('p', 'P', 0, 0);
+             INSERT INTO households (id, name, created_at) VALUES ('h', 'H', 0);
+             INSERT INTO invitations (digest, household_id, role, created_by, expires_at)
+             VALUES (x'01', 'h', 'adult', 'p', 1000000), (x'02', 'h', 'guest', 'p', 2000000);",
+        )
+        .unwrap();
+        let db = Db::prepare(conn).unwrap();
+        let conn = db.0.lock().unwrap();
+        let rows: Vec<(String, i64)> = conn
+            .prepare("SELECT id, created_at FROM invitations ORDER BY expires_at")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(rows[0].1, 1_000_000 - 7 * 24 * 60 * 60);
+        assert_eq!(rows[0].0.len(), 32);
+        assert_ne!(rows[0].0, rows[1].0);
     }
 
     #[test]

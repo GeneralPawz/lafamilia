@@ -3,8 +3,8 @@
 //! `GET /v1/live` is a Server-Sent Events stream (ADR 0007). It carries no
 //! data worth keeping: the first event is `hello`, then `changed` follows
 //! every sync that stored something new in a space the listener belongs to,
-//! and `household` follows a person joining one of the listener's
-//! households. A listener that fell behind gets one `resync`. The client
+//! and `household` follows a change of one of the listener's households: a
+//! person joining, leaving or being removed, a new name or role. A listener that fell behind gets one `resync`. The client
 //! answers all of them the same way: it syncs.
 //!
 //! Who hears what is decided when the event is sent, from the database, so a
@@ -48,8 +48,14 @@ struct Notice {
 
 #[derive(Debug, Clone)]
 enum What {
-    Changed { space: String },
-    Household { household: String },
+    Changed {
+        space: String,
+    },
+    /// `left` is somebody who no longer belongs, and hears it all the same.
+    Household {
+        household: String,
+        left: Option<String>,
+    },
 }
 
 /// A person's open streams, oldest first, each with how to close it.
@@ -94,6 +100,19 @@ impl Live {
         let _ = self.sender.send(Notice {
             what: What::Household {
                 household: household.to_owned(),
+                left: None,
+            },
+            origin: Some(origin.to_owned()),
+        });
+    }
+
+    /// A member left a household or was removed from it. They are not a
+    /// member any more, so they are named to hear it.
+    pub(crate) fn household_left(&self, household: &str, person: &str, origin: &str) {
+        let _ = self.sender.send(Notice {
+            what: What::Household {
+                household: household.to_owned(),
+                left: Some(person.to_owned()),
             },
             origin: Some(origin.to_owned()),
         });
@@ -191,9 +210,8 @@ impl Listener {
             .db
             .call(move |conn| match what {
                 What::Changed { space } => Ok(family::access(conn, &space, &person)?.is_some()),
-                What::Household { household } => {
-                    Ok(family::role_of(conn, &household, &person)?.is_some())
-                }
+                What::Household { household, left } => Ok(left.as_deref() == Some(person.as_str())
+                    || family::role_of(conn, &household, &person)?.is_some()),
             })
             .await;
         match found {
@@ -264,7 +282,7 @@ impl Listener {
                                 space: space.clone(),
                             },
                         ),
-                        What::Household { household } => event(
+                        What::Household { household, .. } => event(
                             live_events::HOUSEHOLD,
                             &HouseholdChanged {
                                 household: household.clone(),

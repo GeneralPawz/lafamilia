@@ -138,6 +138,9 @@ pub mod family_paths {
     pub const HOUSEHOLDS: &str = "/v1/households";
     /// `POST /v1/households/{id}/invitations`
     pub const INVITATIONS_SUFFIX: &str = "/invitations";
+    /// `POST` changes a member's role, `DELETE` removes (or lets leave) one:
+    /// `/v1/households/{id}/members/{person}`.
+    pub const MEMBERS_SUFFIX: &str = "/members";
     pub const ACCEPT_INVITATION: &str = "/v1/invitations/accept";
     pub const SYNC: &str = "/v1/sync";
     /// `GET /v1/live`: a Server-Sent Events stream that says when to sync.
@@ -281,6 +284,42 @@ pub struct Invitation {
     pub code: String,
     /// Seconds until the code stops working.
     pub expires_in: u64,
+}
+
+/// `POST /v1/households/{id}`: a household's admin renames it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameHousehold {
+    pub name: String,
+}
+
+/// `POST /v1/households/{id}/members/{person}`: a household's admin gives a
+/// member another role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeRole {
+    pub role: Role,
+}
+
+/// An invitation that has not been used or expired. The code is shown once,
+/// when the invitation is made, and is not part of this.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenInvitation {
+    /// Names the invitation for `DELETE /v1/households/{id}/invitations/{id}`.
+    pub id: String,
+    /// The role the person who accepts gets.
+    pub role: Role,
+    /// Milliseconds since 1970.
+    pub created_ms: i64,
+    /// Milliseconds since 1970.
+    pub expires_ms: i64,
+    /// Who made it.
+    pub created_by: String,
+    pub created_by_name: String,
+}
+
+/// `GET /v1/households/{id}/invitations`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenInvitations {
+    pub invitations: Vec<OpenInvitation>,
 }
 
 /// `POST /v1/invitations/accept`.

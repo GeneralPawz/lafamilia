@@ -3,14 +3,18 @@
 //! A household has members with roles, one space that all of them share and
 //! one personal space for each. Operations on records arrive through
 //! `POST /v1/sync`, are numbered per space in the order of arrival, and are
-//! handed on to every device that reads the space.
+//! handed on to every device that reads the space. An admin renames the
+//! household, gives members other roles, removes them and manages the open
+//! invitations; anybody may leave. The household always keeps an admin
+//! while it has members.
 
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use lafamilia_api::{
-    AcceptInvitation, Household, Households, Invitation, Member, NewHousehold, NewInvitation, Role,
-    Space, SpaceKind, SyncRequest, SyncResponse, tokens,
+    AcceptInvitation, ChangeRole, Household, Households, Invitation, Member, NewHousehold,
+    NewInvitation, OpenInvitation, OpenInvitations, RenameHousehold, Role, Space, SpaceKind,
+    SyncRequest, SyncResponse, tokens,
 };
 use lafamilia_sync::{MAX_DRIFT_MILLIS, Op};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -247,9 +251,9 @@ pub async fn invite(
                 if role == Some(Role::Admin) {
                     conn.execute("DELETE FROM invitations WHERE expires_at <= ?1", [now])?;
                     conn.execute(
-                    "INSERT INTO invitations (digest, household_id, role, created_by, expires_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![digest, household, new.role.as_str(), person, now + INVITATION_SECONDS],
+                    "INSERT INTO invitations (digest, household_id, role, created_by, expires_at, id, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![digest, household, new.role.as_str(), person, now + INVITATION_SECONDS, secrets::new_id(), now],
                 )?;
                 }
                 Ok(role)
@@ -432,4 +436,272 @@ pub async fn sync(
         response.cursor = seq as u64;
     }
     Ok(Json(response))
+}
+
+// --- administration ---------------------------------------------------------
+
+fn conflict_last_admin(reason: &str) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "last_admin", reason)
+}
+
+/// Whether the person is an admin of the household: not a member (unknown
+/// and not-yours look the same) or not an admin is the error to answer with.
+fn require_admin(
+    conn: &Connection,
+    household: &str,
+    person: &str,
+    what: &str,
+) -> rusqlite::Result<Result<(), ApiError>> {
+    Ok(match role_of(conn, household, person)? {
+        None => Err(not_found("household")),
+        Some(Role::Admin) => Ok(()),
+        Some(_) => Err(forbidden(&format!("only an admin of the household {what}"))),
+    })
+}
+
+fn admins_of(conn: &Connection, household: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT count(*) FROM members WHERE household_id = ?1 AND role = 'admin'",
+        [household],
+        |row| row.get(0),
+    )
+}
+
+fn members_of(conn: &Connection, household: &str) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT count(*) FROM members WHERE household_id = ?1",
+        [household],
+        |row| row.get(0),
+    )
+}
+
+fn household_for(
+    conn: &Connection,
+    household: &str,
+    person: &str,
+) -> rusqlite::Result<Option<Household>> {
+    Ok(households_of(conn, person)?
+        .into_iter()
+        .find(|h| h.id == household))
+}
+
+/// `POST /v1/households/{id}`: a household's admin renames it.
+pub async fn rename(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(household): Path<String>,
+    Json(body): Json<RenameHousehold>,
+) -> Result<Json<Household>, ApiError> {
+    let name = checked_name(&body.name)?;
+    let person = caller.person.id;
+    let grant = caller.grant_id;
+    let id = household.clone();
+    let renamed = state
+        .db
+        .call(move |conn| {
+            if let Err(error) = require_admin(conn, &household, &person, "renames it")? {
+                return Ok(Err(error));
+            }
+            conn.execute(
+                "UPDATE households SET name = ?2 WHERE id = ?1",
+                params![household, name],
+            )?;
+            Ok(Ok(household_for(conn, &household, &person)?))
+        })
+        .await??;
+    state.live.household(&id, &grant);
+    renamed.map(Json).ok_or_else(ApiError::internal)
+}
+
+/// `POST /v1/households/{id}/members/{person}`: a household's admin gives a
+/// member another role. It counts from the next request on. The last admin
+/// stays one.
+pub async fn set_role(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((household, member)): Path<(String, String)>,
+    Json(body): Json<ChangeRole>,
+) -> Result<Json<Household>, ApiError> {
+    let person = caller.person.id;
+    let grant = caller.grant_id;
+    let id = household.clone();
+    let changed = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            if let Err(error) = require_admin(&tx, &household, &person, "changes roles")? {
+                return Ok(Err(error));
+            }
+            let Some(current) = role_of(&tx, &household, &member)? else {
+                return Ok(Err(not_found("member")));
+            };
+            if current == Role::Admin
+                && body.role != Role::Admin
+                && admins_of(&tx, &household)? <= 1
+            {
+                return Ok(Err(conflict_last_admin(
+                    "the household keeps at least one admin",
+                )));
+            }
+            tx.execute(
+                "UPDATE members SET role = ?3 WHERE household_id = ?1 AND person_id = ?2",
+                params![household, member, body.role.as_str()],
+            )?;
+            let found = household_for(&tx, &household, &person)?;
+            tx.commit()?;
+            Ok(Ok(found))
+        })
+        .await??;
+    state.live.household(&id, &grant);
+    changed.map(Json).ok_or_else(ApiError::internal)
+}
+
+/// `DELETE /v1/households/{id}/members/{person}`: an admin removes a member,
+/// and anybody leaves by removing themself. The member's personal space goes
+/// with them, and so do the calendar links, wishlist links and unused
+/// invitations they made here; what they wrote into the shared space stays.
+/// The last admin cannot go while others are left, and when the last member
+/// goes the household and its spaces are deleted.
+pub async fn remove_member(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((household, member)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let person = caller.person.id;
+    let grant = caller.grant_id;
+    let (id, gone) = (household.clone(), member.clone());
+    state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            let Some(role) = role_of(&tx, &household, &person)? else {
+                return Ok(Err(not_found("household")));
+            };
+            if member != person && role != Role::Admin {
+                return Ok(Err(forbidden(
+                    "only an admin of the household removes others",
+                )));
+            }
+            let Some(target) = role_of(&tx, &household, &member)? else {
+                return Ok(Err(not_found("member")));
+            };
+            let members = members_of(&tx, &household)?;
+            if members == 1 {
+                // Nobody is left to have the household.
+                tx.execute("DELETE FROM households WHERE id = ?1", [&household])?;
+            } else {
+                if target == Role::Admin && admins_of(&tx, &household)? <= 1 {
+                    return Ok(Err(conflict_last_admin(
+                        "the last admin stays while others are in the household",
+                    )));
+                }
+                let spaces = "SELECT id FROM spaces WHERE household_id = ?1";
+                tx.execute(
+                    "DELETE FROM spaces WHERE household_id = ?1 AND owner_id = ?2",
+                    params![household, member],
+                )?;
+                tx.execute(
+                    &format!("DELETE FROM feeds WHERE person_id = ?2 AND space_id IN ({spaces})"),
+                    params![household, member],
+                )?;
+                tx.execute(
+                    &format!(
+                        "DELETE FROM wish_shares WHERE person_id = ?2 AND space_id IN ({spaces})"
+                    ),
+                    params![household, member],
+                )?;
+                tx.execute(
+                    "DELETE FROM invitations
+                     WHERE household_id = ?1 AND created_by = ?2 AND used_by IS NULL",
+                    params![household, member],
+                )?;
+                tx.execute(
+                    "DELETE FROM members WHERE household_id = ?1 AND person_id = ?2",
+                    params![household, member],
+                )?;
+            }
+            tx.commit()?;
+            Ok(Ok(()))
+        })
+        .await??;
+    // The one who went no longer belongs, so they are named: their devices
+    // are to hear it.
+    state.live.household_left(&id, &gone, &grant);
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// `GET /v1/households/{id}/invitations`: the invitations that can still be
+/// used, without their codes. For a household's admin.
+pub async fn invitations(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(household): Path<String>,
+) -> Result<Json<OpenInvitations>, ApiError> {
+    let person = caller.person.id;
+    let now = state.clock.now();
+    let invitations = state
+        .db
+        .call(move |conn| {
+            if let Err(error) = require_admin(conn, &household, &person, "sees invitations")? {
+                return Ok(Err(error));
+            }
+            let open = conn
+                .prepare(
+                    "SELECT i.id, i.role, i.created_at, i.expires_at, i.created_by, p.name
+                     FROM invitations i JOIN people p ON p.id = i.created_by
+                     WHERE i.household_id = ?1 AND i.used_by IS NULL AND i.expires_at > ?2
+                     ORDER BY i.created_at, i.rowid",
+                )?
+                .query_map(params![household, now], |row| {
+                    Ok((
+                        row.get::<_, String>(1)?,
+                        OpenInvitation {
+                            id: row.get(0)?,
+                            role: Role::Guest,
+                            created_ms: row.get::<_, i64>(2)?.saturating_mul(1000),
+                            expires_ms: row.get::<_, i64>(3)?.saturating_mul(1000),
+                            created_by: row.get(4)?,
+                            created_by_name: row.get(5)?,
+                        },
+                    ))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok(Ok(open
+                .into_iter()
+                .filter_map(|(role, invitation)| {
+                    Role::parse(&role).map(|role| OpenInvitation { role, ..invitation })
+                })
+                .collect::<Vec<_>>()))
+        })
+        .await??;
+    Ok(Json(OpenInvitations { invitations }))
+}
+
+/// `DELETE /v1/households/{id}/invitations/{invitation}`: the code stops
+/// working. For a household's admin.
+pub async fn withdraw(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path((household, invitation)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let person = caller.person.id;
+    state
+        .db
+        .call(move |conn| {
+            if let Err(error) = require_admin(conn, &household, &person, "withdraws invitations")? {
+                return Ok(Err(error));
+            }
+            let gone = conn.execute(
+                "DELETE FROM invitations
+                 WHERE id = ?1 AND household_id = ?2 AND used_by IS NULL",
+                params![invitation, household],
+            )?;
+            Ok(if gone == 1 {
+                Ok(())
+            } else {
+                Err(not_found("invitation"))
+            })
+        })
+        .await??;
+    Ok(StatusCode::NO_CONTENT)
 }
