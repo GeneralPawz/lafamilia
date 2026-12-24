@@ -42,6 +42,14 @@ run it whom you would also hand your family calendar to.
   shares with whom, when something was written and roughly how much.
 - **First contact:** the first time a phone sees another person's health key
   it takes the server's word for it. Comparing codes in person settles that.
+- **A server that rolls back** is noticed only by a phone that remembers the
+  newer state. A phone that has just been recovered cannot know, and asks
+  the person to check who may read. A server can also withhold or delete
+  health data; it cannot read it, forge entries, add readers or hand a phone
+  a key of its own choosing.
+- **Who looks after a child's vaults** is decided when they are set up or a
+  guardian is added. Changing a member's role later takes nothing away and
+  gives nothing.
 - **Backups are not encrypted** by the server. They contain its key. Encrypt
   them before they leave the machine ([how](self-hosting.md)).
 - **Roles are about managing, not secrecy.** Apart from guests, every member

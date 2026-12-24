@@ -22,17 +22,27 @@ The design, with its formats and tests, is docs/health-vaults.md.
   deleted does not stay.
 - Entries use XChaCha20-Poly1305 under the vault's key, are bound to vault,
   record, device and key epoch, and are padded to 1 KiB at least.
-- A person has one X25519 key pair, made when they first use health. Vault
-  keys are wrapped to people with HPKE in its authenticated mode, so that
-  nobody but a known sender can hand out a key.
-- Un-sharing makes a new key. Who gets it is read from the vault itself,
-  not from the server.
+- A person has one identity, made when they first use health: an X25519 key
+  to receive keys and an Ed25519 key, derived from it, to sign. Vault keys
+  are wrapped to people with HPKE Base.
+- Who may open a vault is written in a signed roster, one per key epoch,
+  each naming the digest of the one before. A keeper of one signs the next.
+  A phone takes a key only if it matches the roster, and a roster only if
+  it continues what the phone remembers, it signed it itself, or somebody
+  signed it who kept the person's other vaults. The server enforces the
+  same chain but decides nothing the phones do not check.
+- Every change of members makes a new key and one request carrying the
+  roster, the box of the previous key and the grants. Un-sharing is such a
+  change.
 - A new phone shows a code with a one-time public key; a phone that has the
   keys scans it and sends them sealed. Or the recovery key opens a copy
   that lies sealed on the server.
 - Keys of others are remembered at first sight, checked by scanning each
-  other's code, and a change is shown and stops sharing.
-- A child's vaults belong to the guardians. A teen's are their own. A child
+  other's code, and a change is shown and stops sharing. Accepting a change
+  names the key that was shown.
+- A child's vaults belong to the guardians who set them up or were added as
+  keepers; a role change later takes nothing away and gives nothing. A teen's
+  are their own. A child
   without a phone is a managed member: a household member with no sign-in.
 - A partner may be given the cycle's dates and forecast only. That is a
   vault of its own, so the rest is closed to them, not just hidden.
@@ -48,6 +58,12 @@ nothing here depends on it.
   something was written and roughly how much. They can delete, not read.
 - A key swapped at the very first contact goes unnoticed until two people
   scan each other's codes.
+- A server that shows an old state, or one invented vault of the person's,
+  is noticed by a phone that remembers the newer one, and a keeper's phone
+  repairs it. A phone that remembers nothing cannot tell, so after a
+  recovery it asks the person to look through who may read.
+- An involuntary sign-out only locks: identity, pins, sealed records and
+  unsent edits stay.
 - Somebody who is removed keeps what they have seen.
 - Without any phone and without the recovery key the records are gone.
 - One lost phone cannot be shut out by itself, since keys are per person.

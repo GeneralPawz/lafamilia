@@ -15,7 +15,8 @@ unencrypted, and it is not built until that is decided.
 | Carrier | Existing `Op`/`Record` and `POST /v1/sync`. Vaults get their own server tables, not rows in `spaces`/`changes`. |
 | Record shape | One ciphertext per record **and device** ("slot"). Inside is a whole `lafamilia_sync::Record`. Readers merge all slots. |
 | History | The server keeps only the current slot of each device plus deletions, not every old version. |
-| Keys | One X25519 identity per person. One random key per vault and epoch, wrapped with HPKE **Auth mode**. |
+| Keys | One identity per person: X25519 to receive keys, and an Ed25519 key derived from it to sign. One random key per vault and epoch, wrapped with HPKE Base. |
+| Who may open and who may write | A **roster**, signed by a keeper of the vault, one per epoch, each naming the hash of the one before. Not the server, not the role. |
 | What the server learns | Who has vaults, how many, who may open which, times, coarse sizes. **Not** which vault is cycle, illness or fitness. |
 | New phone | The **new** phone shows a QR with an ephemeral public key. The old phone scans it and relays the sealed identity through the server. No code comparison needed. |
 | Partner's reduced view | A separate small vault, "cycle forecast", with its own key. The partner cannot decrypt the rest. |
@@ -25,7 +26,7 @@ unencrypted, and it is not built until that is decided.
 1. **Emergency card in the clear.** It is the one exception to "the admin sees only ciphertext". It is built last and stands alone, so it can be dropped or changed cheaply.
 2. **QR direction.** The plan can be read as "the old phone shows the code". I reversed it, because then a photographed QR is worthless.
 3. **Children without a phone** become managed members. The plan names them, but they do not exist yet, and without them a toddler cannot have an illness diary. Task 2 adds them.
-4. The plan demands an **independent crypto review** before M6 ships. Do it after task 3.
+4. The plan demands an **independent crypto review** before M6 ships. It has been done once; the findings are fixed as described below, and a second look at `trust.rs`, `change_members` and the server's shared check is still open.
 
 ## 1. How vault data travels
 
@@ -55,7 +56,9 @@ This changes ADR 4's wording, not its intent.
 | --- | --- | --- | --- |
 | Entry | `01 ‖ epoch be32 ‖ nonce[24] ‖ ct` | vault key of that epoch | `ctx("lafamilia/entry/1", vault, record, slot, epoch)` |
 | Previous key | `01 ‖ nonce[24] ‖ ct[48]` | new vault key; plaintext is the old key | `ctx("lafamilia/previous/1", vault, new_epoch)` |
-| Grant | `01 ‖ enc[32] ‖ ct[49]` (82 bytes) | HPKE Auth, sender to recipient; plaintext `area u8 ‖ vault key[32]` | info `ctx("lafamilia/grant/1", vault, epoch, subject, sender, recipient)`, empty aad |
+| Grant | `01 ‖ enc[32] ‖ ct[49]` (82 bytes) | HPKE Base to the recipient; plaintext `area u8 ‖ vault key[32]` | info `ctx("lafamilia/grant/1", vault, epoch, recipient)`, empty aad |
+| Roster | JSON text, at most 16 KiB, passed on as signed | Ed25519 key of a keeper | signs `ctx("lafamilia/roster/1", text)`; digest = SHA-256(`ctx("lafamilia/roster-digest/1", text)`) |
+| Key check | hex SHA-256 | – | `ctx("lafamilia/key-check/1", vault, epoch, area, vault key)`, inside the roster |
 | Identity box | `01 ‖ nonce[24] ‖ ct[48]` (73 bytes) | recovery wrap key | `ctx("lafamilia/identity/1", person, public_key[32])` |
 | Link | `01 ‖ enc[32] ‖ ct` | HPKE Base to the ephemeral key | info `ctx("lafamilia/link/1", person, ephemeral_pk[32])`, empty aad |
 
@@ -65,52 +68,61 @@ This changes ADR 4's wording, not its intent.
 - **Entry plaintext**: `serde_json` of the inner `Record`, holding ordinary fields such as `kind` and `at` with their own stamps.
 
 ### Reading and writing
-- **Read:** open every live slot, `Record::merge` them, use the result. Skip and count a slot that does not open.
+- **Read:** open every live slot and merge. A slot counts only if the latest stamp inside it is the stamp outside: the server cannot pass old content off as new. Skip and count the others.
+- A deletion is not sealed. The server can delete, but it cannot bring back what was deleted by giving it a new stamp.
 - **Write:** open and merge all slots, apply every changed field with the *one* new stamp, seal into this device's own slot. One save is one operation.
 - If this device's own slot does not open, refuse the write. Never overwrite what cannot be read.
 
 ### What still leaks
-Time of each edit, device, author, number of records, deletions, coarse size, who holds grants. Someone patient could guess which vault is the cycle vault from its rhythm.
+Time of each edit, device, author, number of records, deletions, coarse size, who holds grants and who looks after whose vault. Someone patient could guess which vault is the cycle vault from its rhythm.
 
 ## 2. Keys and flows
 
 ```text
 recovery key (128 bit, on paper) --HKDF--> wrap key --> identity box (server)
 identity: X25519, one per person, in SecureStore on each of their phones
- └─ HPKE Auth --> vault key, epoch N (grant, server)
+ └─ HPKE Base --> vault key, epoch N (grant, server)
+                      (a signed roster per epoch says who may hold it)
                       ├─ entries of epoch N
                       └─ previous box --> key N-1 --> … --> key 1
 ```
 
-**Why Auth mode:** with Base mode the server could wrap a key it knows to someone's public key, and the phone would encrypt new entries under it. Auth mode proves the grant came from the sender's identity.
+### Rosters
+A vault has a chain of rosters, one per key epoch. A roster lists the members with their public keys, whether each looks after the vault (a keeper) or only reads, and whether they were given this epoch's key. It holds the key's hash, the digest of the roster before, and a keeper's signature. A keeper of roster N signs roster N + 1. Every change of members makes a new key, so the holders of key N are exactly those roster N says were given it.
+
+A phone takes a key only if it matches the roster, whoever sealed it. It accepts a chain that continues what it remembers, one it has itself signed, or, for a person whose vaults it knows, one signed by somebody who kept those. Only the first vault of a person is taken on first sight. About oneself, a phone writes only into a vault whose chain it has signed. Roles and member lists of the server decide nothing here.
+
+Judged in this order: the chain verifies and is for this vault and subject (else `Untrusted`); it does not fall behind what the phone remembers, by epoch and digest (else `WentBack`); a roster signed by the phone's own key is accepted; a known signer must be the pinned key (else `KeyChanged`); otherwise first contact pins the signer. A listing that is refused never replaces an entry that was trusted; the entry is kept and flagged. A vault this person keeps that is missing from the listing is kept and flagged `Missing`, and what waits for it stays. Writing goes on under the newest key it knows, and waits in the outbox until the server shows an honest state.
 
 ### Areas
 `1` fitness, `2` illness, `3` cycle, `4` cycle forecast. The area is inside the grant's plaintext, so the server never sees it. All four vaults are made together at set-up, in random order, so their existence says nothing.
 
 ### Who may write
-- Normally only the person themself.
-- If the person has role `child` in a household: that household's `admin`s and `adult`s ("guardians"). The child can at most read.
-- Everyone else holding a grant reads.
+- The keepers named in the newest roster: normally the person alone; for a child, the guardians who set the vaults up or were added.
+- A role counts when the first vaults of a person are made and when a keeper is added. A later change of role takes nothing away and gives nothing.
+- Everyone else in the roster reads.
 
 ### SecureStore and local storage
 - SecureStore, one entry: `health_identity` = `{"v":1,"person":"…","secret":"<b64url 32 bytes>"}`. Vault keys are never stored unwrapped; they are opened from grants at unlock.
 - `kv` (nothing secret):
 - `health_keys`: last server answer
-- `health_vaults`: last server answer, sealed boxes included
-- `health_pins`: `{person, pins:{id:{key, verified}}, epochs:{vault:highest seen}}`
+- `health_vaults`: the last listing this phone accepted, vault by vault, and what is wrong with the server's present one
+- `health_pins`: own public key, keys of others, per vault the highest epoch, its roster digest and keepers, and vaults that were erased
 - `health_prefs`
 - `health_recovery_confirmed`
 
 **Sign-out rules**
-- `sign_out` and `forget_server` remove all of the above.
-- An **involuntary** end (`clear_session` after a 401) and `connect` to another address keep `health_identity`, `health_pins` and `health_prefs`, drop the rest, and lock. Otherwise an expired session could lose the only key, or a hostile server could force a fresh first-trust by answering 401.
-- When a **different** person signs in, remove everything.
+- An involuntary end, or another address, only locks. Identity, pins, sealed records and unsent edits stay. Otherwise an expired session could lose the only key, or a hostile server could force a fresh first-trust by answering 401.
+- `sign_out`, `forget_server` and another person signing in remove everything of health.
+- A vault this person keeps that is missing from the listing stays on the phone until they say it may go (`health_forget_vaults`). One they only read is removed.
 
 ### Set-up (first use only)
 1. Reuse the identity in SecureStore if it belongs to this person, else generate one and store it **first**.
 2. Generate a recovery key, seal the identity box, `POST /v1/keys`. On 409 `keys_exist`, remove an identity made in step 1 and return `AlreadySetUp`.
-3. Make the four vaults at epoch 1, each with a grant to oneself (skipped if own role is `child`).
-4. Return the recovery text. If the app dies here nothing is lost: `health_new_recovery_key` makes a new one from any unlocked phone and replaces the box.
+3. Make the four vaults at epoch 1, each with a roster naming oneself as keeper (skipped if own role is `child`).
+4. Return the recovery text. Once the keys are on the server, a later failure does not hide the text: it is returned, and the next refresh makes any vault still missing. If the app dies here nothing is lost: `health_new_recovery_key` makes a new one from any unlocked phone and replaces the box.
+
+Set-up, refresh, unlock and sync run one after the other where they touch the same state: the screen asking `health_state()` never disturbs a step in progress, and a listing fetched before a change is not stored after it.
 
 ### Recovery key
 - 16 random bytes ‖ first 4 bytes of `SHA-256(ctx("lafamilia/recovery-check/1", secret))`, as Crockford base32: 32 characters in 8 groups of 4.
@@ -118,10 +130,12 @@ identity: X25519, one per person, in SecureStore on each of their phones
 - Wrap key = HKDF-SHA256(no salt, ikm = secret, info = `ctx("lafamilia/recovery/1", person)`). No slow hash is needed at 128 random bits.
 - Base32 rather than words: shorter, no word list, same in German and English.
 - After opening, the public key derived from the secret must equal the server's, else `KeyMismatch`.
+- Every path that replaces the recovery box clears the confirmed flag first and returns the new key whenever the server may have taken it. If the answer was lost, the phone asks the server which box it has.
+- A recovered phone checks its own vaults by its own signatures. It cannot know whether the server shows the newest state, so it asks the person to look through who may read. The roster names exactly those who hold the key in use. Keys of people it shared with are remembered again, unchecked.
 
 ### New phone by QR
 1. New phone (signed in as the same person) makes an ephemeral key in memory and shows `lafamilia-link:1:<b64url pk>`.
-2. Old phone, unlocked, scans it, shows "Only continue if this code is on **your own** new phone", then seals `{"v":1,"secret","pins","epochs"}` to that key.
+2. Old phone, unlocked, scans it, shows "Only continue if this code is on **your own** new phone", then seals `{"v":1,"secret","pins","vaults","gone"}` to that key.
 3. It posts `{id, sealed}` to `/v1/keys/links`, where `id` = hex of `SHA-256(ctx("lafamilia/link-id/1", pk))`.
 4. New phone polls `GET /v1/keys/links/{id}` every 2 seconds for at most 10 minutes, opens it, checks the public key against a fresh `GET /v1/keys`, stores the identity, deletes the link, unlocks.
 
@@ -140,27 +154,19 @@ A comparison code would add only the "photo plus hostile server" case, so it is 
 - If the server later shows another key, trust is `Changed`. Sharing refuses until the person accepts or verifies the new key.
 - A key swapped at **first** contact is found only by the QR check. The UI says "not checked yet".
 
-### Sharing
-1. Require trust other than `Changed`. Pin if `New`.
-2. `POST` the grant for the current epoch, **then** write an encrypted `reader` record (`person`, `key`, `since`) into the vault.
+### Changing who may open a vault
+Sharing, un-sharing and adding a guardian are one kind of step.
+1. Take the members of the newest roster and add or remove. Adding needs trust other than `Changed`.
+2. New random key, epoch + 1, the box of the previous key, a signed roster, and a grant for each member whose key is the one in the roster, the one remembered and the one the server shows. Others stay listed and get no key.
+3. `POST …/epochs` carries all of it in one request. 409 `epoch` means somebody else changed it: refresh and let the person retry. If the answer was lost, the next listing shows whether the server took it.
+4. Use the new key at once for new entries; they wait in the outbox until the server shows the new epoch.
 
-The `reader` records, not the server's list, decide who gets the key at a rotation. Otherwise a hostile server could add a ghost reader. A new reader sees the whole vault, past included; the UI says so.
+A new reader sees the whole vault, past included; the UI says so. The removed person keeps what they already read and the old keys. New entries are closed to them. Old entries are not re-encrypted.
 
-### Un-sharing (rotation)
-1. Delete the `reader` record **first**, so that a crash can never re-grant.
-2. New random key, epoch + 1, previous box, grants to oneself and to every remaining `reader` whose stored key equals the pin and the server's key.
-3. `POST …/rotate`. 409 `epoch` means someone else rotated: refresh and let the person retry.
-4. Use the new key only once the refreshed listing shows it.
-
-The removed person keeps what they already read and the old keys. New entries are closed to them. Old entries are not re-encrypted.
-
-**Epochs never go back:** refuse to write when the server's epoch is below the highest seen (`WentBack`).
-
-### Adopting grants
-When an unlocked phone opens a grant sent by someone else, it re-seals the key to itself and posts that. Later recovery then does not depend on the sender's key still being the same.
+**Epochs never go back:** a listing below the highest seen (`WentBack`) is refused and the phone keeps its entry. If the listed chain is a true prefix of what the phone holds and it keeps the vault, it sends the missing epochs again, so a server restored from a backup is repaired.
 
 ### Losing everything
-`health_start_over` makes a new identity. In one transaction the server replaces the key, deletes the person's grants, their own vaults, and any child vault left without a grant. A child's vault survives if another guardian holds it and shares again. Readers of others' vaults must be re-shared, and everyone else sees `Changed`.
+`health_start_over` makes a new identity. In one transaction the server replaces the key, deletes the person's holder rows, their own vaults, and any child vault left without a keeper who holds the key. A child's vault survives if another guardian holds it. Readers of others' vaults must be re-shared, and everyone else sees `Changed` until they accept the new key. After a loss on the server, `health_forget_vaults(person)` lets a phone give up the copies it kept, so new vaults can be made.
 
 ## 3. Crates
 
@@ -182,19 +188,26 @@ Already present and compatible: `sha2` 0.11, `getrandom` 0.4, `base64` 0.23, `su
 `#![forbid(unsafe_code)]`. No JSON, clock or network. Secret types have no `Debug` that prints them, and zeroize on drop.
 
 ```rust
-pub struct PublicKey([u8; 32]);                       // Copy, Eq; to_text / from_text (b64url)
+pub struct PublicKey([u8; 64]);                       // X25519 ‖ Ed25519; Copy, Eq; to_text / from_text (b64url)
 pub struct Identity;                                  // generate() / from_secret([u8;32]) / secret() / public()
 pub struct VaultKey;                                  // Clone; generate()
 pub struct RecoveryKey;                               // generate() / parse(&str) / to_text() -> Zeroizing<String>
 pub struct EntryPlace<'a> { pub vault: &'a str, pub record: &'a str, pub slot: &'a str, pub epoch: u32 }
-pub struct GrantPlace<'a> { pub vault: &'a str, pub epoch: u32, pub subject: &'a str, pub sender: &'a str, pub recipient: &'a str }
+pub struct GrantPlace<'a> { pub vault: &'a str, pub epoch: u32, pub recipient: &'a str }
+pub struct Roster { pub v: u32, pub vault: String, pub subject: String, pub epoch: u32, pub previous: String,
+                    pub key_check: String, pub signer: String, pub members: Vec<RosterMember> }
+pub struct RosterMember { pub person: String, pub key: String, pub manages: bool, pub given: bool }
 
 pub fn seal_entry(key: &VaultKey, at: &EntryPlace, plain: &[u8]) -> Result<Vec<u8>, CryptoError>;
 pub fn entry_epoch(sealed: &[u8]) -> Result<u32, CryptoError>;
 pub fn open_entry(key: &VaultKey, at: &EntryPlace, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError>;
 pub fn looks_like_entry(sealed: &[u8]) -> Option<u32>;   // server: version and length class; returns the epoch
-pub fn seal_grant(key: &VaultKey, area: u8, at: &GrantPlace, sender: &Identity, to: &PublicKey) -> Result<Vec<u8>, CryptoError>;
-pub fn open_grant(sealed: &[u8], at: &GrantPlace, me: &Identity, sender: &PublicKey) -> Result<(u8, VaultKey), CryptoError>;
+pub fn seal_grant(key: &VaultKey, area: u8, at: &GrantPlace, to: &PublicKey) -> Result<Vec<u8>, CryptoError>;
+pub fn open_grant(sealed: &[u8], at: &GrantPlace, me: &Identity) -> Result<(u8, VaultKey), CryptoError>;
+pub fn key_check(key: &VaultKey, area: u8, vault: &str, epoch: u32) -> Result<String, CryptoError>;
+pub fn roster_digest(text: &str) -> Result<String, CryptoError>;
+pub fn read_chain(links: &[(&str, &str, Option<&str>)]) -> Result<Chain, CryptoError>;   // verifies every link
+impl Roster { pub fn sign(&self, by: &Identity) -> Result<(String, String), CryptoError>; pub fn parse(text: &str) -> Result<Roster, CryptoError>; }
 pub fn seal_previous(new: &VaultKey, old: &VaultKey, vault: &str, new_epoch: u32) -> Result<Vec<u8>, CryptoError>;
 pub fn open_previous(new: &VaultKey, vault: &str, new_epoch: u32, sealed: &[u8]) -> Result<VaultKey, CryptoError>;
 pub fn seal_identity(r: &RecoveryKey, person: &str, id: &Identity) -> Result<Vec<u8>, CryptoError>;
@@ -208,7 +221,7 @@ pub enum CryptoError { Random, Format, Version, TooLarge, Open, RecoveryKey }
 ```
 - `Open` covers every authentication failure and says nothing more.
 - Call `getrandom::fill` and map its failure to `Random` before any `hpke` call; `hpke` panics if randomness fails.
-- HPKE calls: `hpke::setup_sender::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(&OpModeS::Auth((sk, pk)), …)` and `setup_receiver` with `OpModeR::Auth(pk)`.
+- HPKE calls: `hpke::setup_sender::<ChaCha20Poly1305, HkdfSha256, X25519HkdfSha256>(&OpModeS::Base, …)` and `setup_receiver` with `OpModeR::Base`. Authenticity comes from the signed roster, not from the grant.
 
 ## 4. Server
 
@@ -225,15 +238,16 @@ CREATE TABLE vaults (
   epoch INTEGER NOT NULL, next_seq INTEGER NOT NULL DEFAULT 1,
   bytes INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL) STRICT;
 CREATE INDEX vaults_by_person ON vaults(person_id);
-CREATE TABLE vault_previous (
+-- one signed roster per epoch, kept as the keeper signed it
+CREATE TABLE vault_epochs (
   vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
-  epoch INTEGER NOT NULL, sealed TEXT NOT NULL, PRIMARY KEY (vault_id, epoch)) STRICT;
--- sender_id has no foreign key: a grant outlives its sender.
-CREATE TABLE vault_grants (
+  epoch INTEGER NOT NULL, roster TEXT NOT NULL, signature TEXT NOT NULL, previous TEXT,
+  PRIMARY KEY (vault_id, epoch)) STRICT;
+-- who holds the newest key, with their sealed grant
+CREATE TABLE vault_holders (
   vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
   person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
-  epoch INTEGER NOT NULL, sender_id TEXT NOT NULL, recipient_key TEXT NOT NULL,
-  sealed TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (vault_id, person_id)) STRICT;
+  manages INTEGER NOT NULL, sealed TEXT NOT NULL, PRIMARY KEY (vault_id, person_id)) STRICT;
 -- field is '' for a deletion
 CREATE TABLE vault_ops (
   vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
@@ -242,10 +256,11 @@ CREATE TABLE vault_ops (
 CREATE INDEX vault_ops_by_record ON vault_ops(vault_id, record, field);
 ```
 
-### Permission helpers (new `crates/server/src/vaults.rs`)
-- `manages(conn, subject, caller)`: if the subject has role `child` anywhere, true when the caller is `admin` or `adult` in a household where the subject is a child. Otherwise `caller == subject`. Being instance admin gives nothing.
-- `access(conn, vault, person) -> Option<bool>`: `None` without a grant at the current epoch, or when the holder neither manages nor shares a household with the subject. Otherwise `Some(manages)`.
+### Permission helpers (`crates/server/src/vaults.rs`)
+- `may_keep(conn, subject, person)`: if the subject has role `child` anywhere, true when `person` is `admin` or `adult` in a household where the subject is a child. Otherwise `person == subject`. Being instance admin gives nothing. It is asked only when a person's first vaults are made and when a keeper is added, never about vaults that already have keepers.
+- `access(conn, vault, person) -> Option<bool>`: `None` without a place among the holders of the newest epoch, or when the holder is neither the subject nor shares a household with them. Otherwise `Some(manages)`, from the roster.
 - Leave `family::access` as it is. `family::sync` checks first whether the id is a vault and, if so, calls `vaults::sync`. `live.rs` `hears` asks `family::access`, then `vaults::access`.
+- `vaults_left_behind`: how many vaults have no keeper who holds the key and can reach it. A removal that raises the number is refused with 409 `vaults_left_behind`.
 
 ### Routes (`lafamilia_api::health_paths`)
 
@@ -255,14 +270,13 @@ CREATE INDEX vault_ops_by_record ON vault_ops(vault_id, record, field);
 | `POST /v1/keys` | self | Create; same key replaces the box only; another key needs `replaces` = current key and runs start-over; else 409 `keys_exist` |
 | `POST /v1/keys/links` | self | Store for 600 s, at most 5 per person (429 `too_many_links`) |
 | `GET`, `DELETE /v1/keys/links/{id}` | same person | 404 until present |
-| `GET /v1/vaults` | anyone signed in | Vaults where the caller has a grant or manages |
-| `POST /v1/vaults` | manager | Create a batch; `known` must equal the subject's current number of vaults, else 409 `vaults_exist`; at most 8 per person |
-| `POST /v1/vaults/{id}/grants` | manager with a grant; or any holder, for themself | Add or replace; 409 `epoch`, 409 `key_changed` |
-| `POST /v1/vaults/{id}/rotate` | manager with a grant | `epoch` = current + 1; one transaction replaces **all** grants and must include the caller |
-| `DELETE /v1/vaults/{id}` | manager | Erases vault and entries |
+| `GET /v1/vaults` | anyone signed in | Vaults where the caller holds the newest key: every roster, and the caller's grant |
+| `POST /v1/vaults` | the subject or an allowed guardian | Create a batch with first rosters; `known` must equal the subject's current number of vaults, else 409 `vaults_exist`; once the person has vaults only a keeper may make more; at most 8 per person. Answers 201 without a body |
+| `POST /v1/vaults/{id}/epochs` | a keeper of the newest roster | The next epochs, the box of the previous key, and the grants of the last one, in one transaction. 409 `epoch`, 409 `key_changed`; 400 `invalid_roster`, `invalid_keeper`, `invalid_grant`, `invalid_recipient`, `too_many_epochs` |
+| `DELETE /v1/vaults/{id}` | a keeper | Erases vault and entries |
 | `POST /v1/households/{id}/members` | household admin | `{name}`: a managed member with role `child`, no identity |
 
-Recipients must share a household with the subject and have keys, and `recipient_key` must be their current one. Unknown and not-allowed vaults both answer 404. Creating, granting, rotating and deleting send `live.changed(vault)`. `purge_expired` also clears `key_links`.
+The server checks the chain (signatures, digests, that the signer kept the roster before), that the caller keeps the vault, that every given member has a grant and nobody else has, that recipients share a household with the subject and have keys, and that the keys in the rosters are their current ones. It cannot check that a grant opens. Unknown and not-allowed vaults both answer 404. Creating, advancing and deleting send `live.changed(vault)`. `purge_expired` also clears `key_links`.
 
 ### `vaults::sync`, in one transaction
 1. No access: 404. Operations without write permission: 403.
@@ -271,26 +285,22 @@ Recipients must share a household with the subject and have keys, and `recipient
 4. Insert with `next_seq`. Then delete rows of the record with a smaller stamp and the same field (all fields, if the op is a deletion). Keep `bytes` up to date.
 5. If `bytes` grew and exceeds 64 MiB: roll back, **507** `vault_full`. Not 413, which the client treats as "drop this edit".
 
-An older epoch is accepted: refusing it would lose edits made offline before a rotation.
+An older epoch is accepted: refusing it would lose edits made offline before a change of members.
 
 ### API types (`crates/api/src/health.rs`)
 ```rust
 pub struct Keys { pub mine: Option<MyKeys>, pub members: Vec<MemberKey> }
 pub struct MyKeys { pub public_key: String, pub recovery_box: String }
-pub struct MemberKey { pub person_id: String, pub public_key: String }
+pub struct MemberKey { pub person_id: String, pub public_key: String }  // 86 characters: X25519 ‖ Ed25519
 pub struct SetKeys { pub public_key: String, pub recovery_box: String, pub replaces: Option<String> }
 pub struct KeyLink { pub id: String, pub sealed: String }
 pub struct Vaults { pub vaults: Vec<Vault> }
-pub struct Vault { pub id: String, pub person_id: String, pub epoch: u32, pub previous: Vec<PreviousKey>,
-                 pub grant: Option<VaultGrant>, pub holders: Vec<Holder>, pub may_write: bool } // holders: managers only
-pub struct PreviousKey { pub epoch: u32, pub sealed: String }
-pub struct VaultGrant { pub sender_id: String, pub recipient_key: String, pub sealed: String }
-pub struct Holder { pub person_id: String, pub recipient_key: String }
+pub struct Vault { pub id: String, pub person_id: String, pub epochs: Vec<VaultEpoch>, pub grant: Option<String> }
+pub struct VaultEpoch { pub roster: String, pub signature: String, pub previous: Option<String> }  // previous: box of the key before
 pub struct NewVaults { pub person_id: String, pub known: u32, pub vaults: Vec<NewVault> }
-pub struct NewVault { pub id: String, pub grants: Vec<NewGrant> }
-pub struct NewGrant { pub person_id: String, pub recipient_key: String, pub sealed: String }
-pub struct AddGrant { pub epoch: u32, pub grant: NewGrant }
-pub struct RotateVault { pub epoch: u32, pub previous: String, pub grants: Vec<NewGrant> }
+pub struct NewVault { pub id: String, pub first: VaultEpoch, pub grants: Vec<NewGrant> }
+pub struct NewGrant { pub person_id: String, pub sealed: String }
+pub struct AdvanceVault { pub epoch: u32, pub epochs: Vec<VaultEpoch>, pub grants: Vec<NewGrant> }
 pub struct NewManagedMember { pub name: String }
 ```
 `Member` gains `#[serde(default)] managed: bool` (no row in `identities`).
@@ -304,7 +314,7 @@ pub struct NewManagedMember { pub name: String }
 
 ### Sync
 - `Core::sync` handles households as today, then vaults, but only if `health_keys` knows an own key.
-- It fetches `/v1/keys` and `/v1/vaults`, stores both, then calls `sync_space` for each vault with a grant. It never needs unlocking.
+- It fetches `/v1/keys` and `/v1/vaults`, judges and stores the listing, then calls `sync_space` for each vault that is trusted, has a grant and has no problem. A sealed vault always receives and sends deletions first when the server answers 507. It never needs unlocking; edits stamped ahead of the clock are re-stamped and re-sealed when the phone is unlocked.
 - A vault's error does not stop the others; the first one is returned at the end.
 
 ### State and session API (`crates/core/src/health/`)
@@ -325,7 +335,7 @@ pub enum HealthProblem { Locked, NotSetUp, AlreadySetUp, NoKeys, WrongRecoveryKe
 
 impl Core {
   pub fn health_state(&self) -> Result<HealthState, CoreError>;
-  pub async fn health_refresh(&self) -> Result<HealthState, CoreError>;   // server state; adopts grants; makes missing own vaults
+  pub async fn health_refresh(&self) -> Result<HealthState, CoreError>;   // server state; judges the listing; repairs and makes missing own vaults
   pub async fn health_set_up(&self) -> Result<String, CoreError>;         // the recovery key, once
   pub fn health_recovery_confirmed(&self) -> Result<(), CoreError>;
   pub async fn health_new_recovery_key(&self) -> Result<String, CoreError>;
@@ -339,7 +349,7 @@ impl Core {
   pub async fn health_approve_link(&self, scanned: String) -> Result<(), CoreError>;
   pub fn health_verify_code(&self) -> Result<String, CoreError>;
   pub fn health_verify(&self, scanned: String) -> Result<String, CoreError>;       // the person's id
-  pub fn health_accept_key(&self, person: String) -> Result<(), CoreError>;
+  pub fn health_accept_key(&self, person: String, key: String) -> Result<(), CoreError>;
   pub fn health_members(&self) -> Result<Vec<HealthMember>, CoreError>;            // person_id, name, trust
   pub fn health_vaults(&self) -> Result<Vec<HealthVault>, CoreError>;
   pub async fn health_share(&self, person: String, area: HealthArea, with: String) -> Result<(), CoreError>;
@@ -349,7 +359,7 @@ impl Core {
   pub async fn add_managed_member(&self, household: String, name: String) -> Result<(), CoreError>;
 }
 ```
-`HealthVault { person_id, name, area, can_write, readers: Vec<VaultReader { person_id, name, trust, needs_reshare }>, problem: Option<HealthProblem> }`. `readers` is the union of server holders and `reader` records, without oneself.
+`HealthVault { person_id, name, area, can_write, readers: Vec<VaultReader { person_id, name, trust, manages }>, problem: Option<HealthProblem> }`. `readers` are the members of the newest trusted roster, without oneself. `HealthMember` carries the key shown, so that `health_accept_key(person, key)` accepts exactly what the person saw. `HealthState::Unlocked` has `readers_checked`, false after a recovery until `health_readers_checked()`. `HealthProblem` includes `Missing` and `Untrusted`.
 
 **State from local facts:** no own key known is `NotSetUp`. Key known but no secret is `KeysElsewhere` or `WaitingForLink`. Secret's public key differs is `KeysReplaced`. Otherwise `Locked` or `Unlocked`.
 
@@ -362,7 +372,6 @@ All live in the vault. Integers for units, days as `YYYY-MM-DD`, moments as mill
 
 | Area | `kind` | Fields |
 | --- | --- | --- |
-| any | `reader` | `person`, `key`, `since` |
 | Fitness | `workout` | `sport` (`walk run cycle swim strength yoga ball hike other`), `at`, `minutes`, `metres`, `kcal`, `effort` 1–5, `note`, `source` |
 | | `weight` | `at`, `grams`, `note`, `source` |
 | | `sleep` | `from`, `to`, `quality` 1–5, `source` |
@@ -424,10 +433,10 @@ Two choices: **"Dates and forecast only"** shares the forecast vault, **"Everyth
 | Against | Protected | Not protected |
 | --- | --- | --- |
 | Server admin, stolen database or backup | All entries, area names, keys, recovery key | Who has vaults, who shares, times, counts, sizes; the emergency card |
-| Hostile server | Reading; forging entries or grants; restamping old content; ghost readers; rolling back an epoch | Withholding or deleting data; a key swapped at first contact until checked by QR |
+| Hostile server | Reading; forging entries or grants; restamping old content; adding readers or a vault of its own; rolling back an epoch (noticed, not undone) | Withholding or deleting data; a key swapped at first contact until checked by QR; a first listing that is a backup, on a phone that has never seen it |
 | Household member, or household or server admin | Writing to or reading others' vaults (server refuses, and they have no key) | Guardians can delete a child's vault |
 | Reader of a shared vault | Changing it through the server | Copying what they see; with a hostile server's help, forging entries, since they hold the key |
-| Removed reader | New entries | What they already had; edits sealed offline before the rotation, if the server helps |
+| Removed reader | New entries | What they already had; edits sealed offline before the change, if the server helps |
 | Stolen access token | Content | Start-over or deletion destroys data |
 | Someone holding the unlocked phone | With "ask to unlock": the screens | A rooted or compromised phone |
 | Found recovery sheet | Useless without signing in as the person or the database | Both together open everything |
@@ -435,7 +444,9 @@ Two choices: **"Dates and forecast only"** shares the forecast vault, **"Everyth
 
 ### Left out of version 1
 - Ending one lost phone's access by itself: keys are per person. Signing it out stops new data only.
-- Recovering one's own vault from a reader; handing over when a child becomes a teen (no role change exists yet).
+- Recovering one's own vault from a reader; handing over when a child becomes a teen. A role change takes nothing away and gives nothing.
+- Telling a server restored from an old backup from the truth, on a phone that remembers nothing: the recovery screen asks the person to look through who may read.
+- A guardian who is a keeper cannot be removed by another; they can remove themself by making a new vault.
 - Undo for health entries; photos; family challenges; stock deduction for medicines.
 - Re-encrypting old entries; hiding timing; post-quantum keys; biometrics bound to the key.
 
@@ -489,7 +500,7 @@ Tasks 1 and 2 can overlap once 1 has `looks_like_entry`; the rest run in order. 
 - plaintext, a wrong slot, a bad length or a future epoch gives 400
 - superseded slots vanish, a deletion removes all older slots, and a new device still reaches the same state
 - resending changes nothing; 507 when full, while deleting still works
-- rotation is atomic, 409 on a stale epoch, and the removed person gets 404
+- a change of members is atomic, 409 on a stale epoch, and the removed person gets 404; a roster not signed by a keeper, a grant for somebody not named, or a key that is not the roster's is refused
 - start-over deletes exactly what section 2 says
 - links expire and are invisible to others; feeds and wishes refuse vault ids
 
@@ -500,10 +511,11 @@ Tasks 1 and 2 can overlap once 1 has `looks_like_entry`; the rest run in order. 
 - set-up, link and recovery each open the same data; a wrong recovery key is refused
 - two phones of one person edit one record offline and lose nothing
 - share, read on the partner's phone, unshare: new entries stay closed
-- a server that swaps a key gives `Changed`; one that lowers the epoch gives `WentBack`; an invented holder gets no key at rotation
+- a server that swaps a key gives `Changed`; one that lowers the epoch gives `WentBack` and is repaired by the keeper's phone; one that invents a vault or a chain gives `Untrusted`, and nothing is sealed under its key; an invented holder gets no key at a change
+- set-up with the screen and the background sync asking all the while returns the recovery key; a lost answer to a change or a new recovery key ends well
 - an involuntary sign-out keeps identity and pins, a voluntary one removes them
 - ordinary functions cannot write into a vault; the ciphertext proof passes
-- **Then the independent review.**
+- **Then the independent review**, done once; the fixes are in. A second look at `trust.rs`, `change_members` and the server's shared check is still due.
 
 **Task 4: `feat(model)`, `feat(core)`: fitness, illness, cycle, reminders, card**
 - Files: `crates/model/src/cycle.rs`, `crates/core/src/health/{fitness,illness,cycle}.rs`, `crates/core/src/emergency.rs`, `calendar.rs`, tests.
