@@ -113,8 +113,9 @@ Judged in this order: the chain verifies and is for this vault and subject (else
 
 **Sign-out rules**
 - An involuntary end, or another address, only locks. Identity, pins, sealed records and unsent edits stay. Otherwise an expired session could lose the only key, or a hostile server could force a fresh first-trust by answering 401.
-- `sign_out`, `forget_server` and another person signing in remove everything of health.
-- A vault this person keeps that is missing from the listing stays on the phone until they say it may go (`health_forget_vaults`). One they only read is removed.
+- `sign_out` and `forget_server` remove everything of health. Another person signing in does so only after `finish_sign_in` failed with `HealthOfOther { name }`, the app asked, and `allow_health_wipe()` was called (good for one sign-in, kept in memory only). The failed sign-in has dropped its tokens and spent its one-time code, so the app starts the sign-in again after the person agreed; nothing was changed before that.
+- A vault this person keeps that is missing from the listing stays on the phone until they say it may go (`health_forget_vaults`). One they only read is removed. Every id let go of goes into `gone` and is never taken again. The phone also remembers, for each person, who kept their vaults last and with which keys (`keepers_of`), so that letting go of vaults never leads back to a first contact. Only `health_forget_person(person)` lets go of that, on purpose.
+- `health_restore_vaults(person)`, on the person's command only, makes vaults again on a server that lost them (a backup from before): the same id, the whole stored chain, grants for the last roster, then the phone sends its own slots again. After a restore from before the set-up, `health_set_up` with the identity still on the phone leads to these missing vaults, not to a second set.
 
 ### Set-up (first use only)
 1. Reuse the identity in SecureStore if it belongs to this person, else generate one and store it **first**.
@@ -149,7 +150,7 @@ Set-up, refresh, unlock and sync run one after the other where they touch the sa
 A comparison code would add only the "photo plus hostile server" case, so it is left out.
 
 ### Trust in other people's keys
-- First sight pins the key the server gives (`New`, then `Unverified`).
+- First sight pins the key the server gives (`New`, then `Unverified`), and the name the server gave with it. A pinned person is always shown under the pinned name. If the person is gone from the household, the server renamed them, or a new id carries a pinned name (trimmed, case-insensitive), trust is `Changed` and sharing refuses until `health_accept_key` (which stores the new name) or a scan of their code. A real rename is confirmed the same way.
 - Verification QR: `lafamilia-verify:1:<person_id>:<b64url pk>`. Scanning compares with the server's key. Equal gives `Verified`, unequal gives `KeyMismatch` and changes nothing. Each side scans the other once.
 - If the server later shows another key, trust is `Changed`. Sharing refuses until the person accepts or verifies the new key.
 - A key swapped at **first** contact is found only by the QR check. The UI says "not checked yet".
@@ -163,10 +164,16 @@ Sharing, un-sharing and adding a guardian are one kind of step.
 
 A new reader sees the whole vault, past included; the UI says so. The removed person keeps what they already read and the old keys. New entries are closed to them. Old entries are not re-encrypted.
 
+**Who is a reader.** `HealthVault.readers` lists every member of the roster the phone accepted, also those the server does not list in the household (`known: false`, shown under the pinned name or a short id). Each can be taken out. When a person given a key no longer shares a household, a refresh on an unlocked keeper makes one epoch without them, once per roster, and a vault is repaired at most three times a day.
+
+**A server that was restored** gets a new random `generation` (in `meta`, renewed by `restore`), sent with every sync answer. A phone that sees it change forgets its cursors and queues every field and slot stamped by this device again, so what the old backup lacks is sent anew. The first generation a phone sees changes nothing.
+
 **Epochs never go back:** a listing below the highest seen (`WentBack`) is refused and the phone keeps its entry. If the listed chain is a true prefix of what the phone holds and it keeps the vault, it sends the missing epochs again, so a server restored from a backup is repaired.
 
 ### Losing everything
-`health_start_over` makes a new identity. In one transaction the server replaces the key, deletes the person's holder rows, their own vaults, and any child vault left without a keeper who holds the key. A child's vault survives if another guardian holds it. Readers of others' vaults must be re-shared, and everyone else sees `Changed` until they accept the new key. After a loss on the server, `health_forget_vaults(person)` lets a phone give up the copies it kept, so new vaults can be made.
+`health_start_over` makes a new identity. In one transaction the server replaces the key, deletes the person's holder rows, their own vaults, and any child vault left without a keeper who holds the key. A child's vault survives if another guardian holds it. Readers of others' vaults must be re-shared, and everyone else sees `Changed` until they accept the new key. After a loss on the server, `health_restore_vaults(person)` makes the vaults again from the phone's chain, or `health_forget_vaults(person)` lets a phone give up the copies it kept. A guardian who started over is listed without the right to keep until they are added again, and the key they had signs nothing more.
+
+A new recovery key replaces the box on the server. The old sheet still opens an older box that somebody kept (a backup of the server), and with it the identity and everything written since, because the identity itself does not change. Only `health_start_over` closes that.
 
 ## 3. Crates
 
@@ -206,7 +213,7 @@ pub fn seal_grant(key: &VaultKey, area: u8, at: &GrantPlace, to: &PublicKey) -> 
 pub fn open_grant(sealed: &[u8], at: &GrantPlace, me: &Identity) -> Result<(u8, VaultKey), CryptoError>;
 pub fn key_check(key: &VaultKey, area: u8, vault: &str, epoch: u32) -> Result<String, CryptoError>;
 pub fn roster_digest(text: &str) -> Result<String, CryptoError>;
-pub fn read_chain(links: &[(&str, &str, Option<&str>)]) -> Result<Chain, CryptoError>;   // verifies every link
+pub fn read_chain<'a>(links: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Chain, CryptoError>;   // (roster text, signature) per epoch; verifies every link
 impl Roster { pub fn sign(&self, by: &Identity) -> Result<(String, String), CryptoError>; pub fn parse(text: &str) -> Result<Roster, CryptoError>; }
 pub fn seal_previous(new: &VaultKey, old: &VaultKey, vault: &str, new_epoch: u32) -> Result<Vec<u8>, CryptoError>;
 pub fn open_previous(new: &VaultKey, vault: &str, new_epoch: u32, sealed: &[u8]) -> Result<VaultKey, CryptoError>;
@@ -433,7 +440,7 @@ Two choices: **"Dates and forecast only"** shares the forecast vault, **"Everyth
 | Against | Protected | Not protected |
 | --- | --- | --- |
 | Server admin, stolen database or backup | All entries, area names, keys, recovery key | Who has vaults, who shares, times, counts, sizes; the emergency card |
-| Hostile server | Reading; forging entries or grants; restamping old content; adding readers or a vault of its own; rolling back an epoch (noticed, not undone) | Withholding or deleting data; a key swapped at first contact until checked by QR; a first listing that is a backup, on a phone that has never seen it |
+| Hostile server | Reading; forging entries or grants for people and vaults the phone already knows; restamping old content; adding readers or a vault of its own to a known person; rolling back an epoch (noticed, not undone) | Withholding or deleting data, also a removal that never reaches a phone; two guardians seeing different states; a key swapped at first contact until checked by QR; a first listing that is a backup, or a made-up vault, on a phone that has never seen that person |
 | Household member, or household or server admin | Writing to or reading others' vaults (server refuses, and they have no key) | Guardians can delete a child's vault |
 | Reader of a shared vault | Changing it through the server | Copying what they see; with a hostile server's help, forging entries, since they hold the key |
 | Removed reader | New entries | What they already had; edits sealed offline before the change, if the server helps |
@@ -446,7 +453,7 @@ Two choices: **"Dates and forecast only"** shares the forecast vault, **"Everyth
 - Ending one lost phone's access by itself: keys are per person. Signing it out stops new data only.
 - Recovering one's own vault from a reader; handing over when a child becomes a teen. A role change takes nothing away and gives nothing.
 - Telling a server restored from an old backup from the truth, on a phone that remembers nothing: the recovery screen asks the person to look through who may read.
-- A guardian who is a keeper cannot be removed by another; they can remove themself by making a new vault.
+- Guardians are equals: any keeper can take another out of the roster, and an admin can remove a member although the vaults stay (`leave_vaults`). Nobody is ranked above another.
 - Undo for health entries; photos; family challenges; stock deduction for medicines.
 - Re-encrypting old entries; hiding timing; post-quantum keys; biometrics bound to the key.
 
@@ -473,7 +480,7 @@ identity box (A, ada)
 link id of E
 55edbaf57aae4ed6ec150e340b5113e7b85f9e5a564a724b24cf77409fd3733f
 ```
-Also open the first ciphertexts of RFC 9180 A.2.1 (Base) and A.2.3 (Auth) through the crate's own suite types.
+Also open the first ciphertext of RFC 9180 A.2.1 (Base) through the crate's own suite types. Grants and links use HPKE Base mode only: the sender is not authenticated by HPKE, a grant is believed because the signed roster names the key it opens and `key_check` matches.
 
 **Properties** (proptest):
 - Every envelope round-trips; any flipped bit, or any changed part of its place, fails.

@@ -46,8 +46,11 @@ run it whom you would also hand your family calendar to.
 - **A server that rolls back** is noticed only by a phone that remembers the
   newer state. A phone that has just been recovered cannot know, and asks
   the person to check who may read. A server can also withhold or delete
-  health data; it cannot read it, forge entries, add readers or hand a phone
-  a key of its own choosing.
+  health data and show it a stale state. It cannot read entries. A phone that
+  knows the people involved does not accept a key, a reader or a vault it
+  made up; a phone that has never seen them takes the server's word (first
+  contact, above), and a server can keep a removal from reaching a phone or
+  show two guardians different states.
 - **Who looks after a child's vaults** is decided when they are set up or a
   guardian is added. Changing a member's role later takes nothing away and
   gives nothing.
@@ -55,6 +58,19 @@ run it whom you would also hand your family calendar to.
   them before they leave the machine ([how](self-hosting.md)).
 - **Roles are about managing, not secrecy.** Apart from guests, every member
   reads and changes all shared records, children included.
+- **Guardians are equals.** Any keeper of a vault can take another out of
+  it. A former reader, who holds the old keys, can forge entries for the
+  epochs they could read if the server helps.
+- **A recovery sheet that was replaced** still opens an older box that
+  somebody kept, such as a backup of the server, and with it everything
+  written since. Only starting over closes that.
+- **Restoring the server from a backup** is noticed by the phones (a new
+  generation), which send again what they wrote; what other people wrote
+  and no phone holds any more is lost. A server that shows an old state
+  to a phone that never saw a newer one cannot be told from the truth.
+- **A server whose clock was ahead** can make one record wait until that
+  time has passed on the phone; other records go on.
+- **At most 500 epochs** per vault: a vault that would pass this must be made anew.
 - **One stolen phone** cannot be shut out of health alone: the key belongs to
   the person, not to the device. Start over with a new key if a phone was
   stolen unlocked.
