@@ -463,6 +463,33 @@ fn take_in(
     Ok(changed)
 }
 
+/// The waiting edits of a vault that this device made: the row of the
+/// outbox, the operation, its slot and what is sealed in it. Deletions hold
+/// nothing sealed and are not among them.
+fn waiting_slots(
+    conn: &Connection,
+    vault: &str,
+    device: u64,
+) -> rusqlite::Result<Vec<(i64, Op, String, String)>> {
+    let rows = conn
+        .prepare("SELECT n, body FROM outbox WHERE space = ?1 ORDER BY n")?
+        .query_map([vault], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(n, body)| {
+            let op = serde_json::from_str::<Op>(&body).ok()?;
+            let Change::Set { field, value } = &op.change else {
+                return None;
+            };
+            let (field, sealed) = (field.clone(), value.as_str()?.to_owned());
+            (op.stamp.device == device).then_some((n, op, field, sealed))
+        })
+        .collect())
+}
+
 /// A slot of a vault whose edit waits with a stamp from the future, to be
 /// sealed again (see [`Local::reseal_waiting`]).
 pub struct Resealing<'a> {
@@ -815,6 +842,67 @@ impl Local {
             kv_set(&tx, KEY_CLOCK, &clock.tick(now).to_string())?;
             tx.commit()
         })
+    }
+
+    /// Whether an edit of a vault that this device made waits which `old`
+    /// says is sealed with a key that is not the newest any more.
+    pub fn waits_sealed(&self, vault: &str, old: impl Fn(&str) -> bool) -> Result<bool, CoreError> {
+        self.with(|conn| {
+            let device = clock(conn)?.device();
+            Ok(waiting_slots(conn, vault, device)?
+                .iter()
+                .any(|(_, _, _, sealed)| old(sealed)))
+        })
+    }
+
+    /// Hands every waiting edit of a vault that this device made to `seal`
+    /// (record, slot, what is sealed) and keeps what it gives back in its
+    /// place, in the record and in the outbox. The stamps stay, and so does
+    /// what is inside: somebody who has the edit already changes nothing.
+    pub fn rekey_waiting(
+        &self,
+        vault: &str,
+        mut seal: impl FnMut(&str, &str, &str) -> Result<Option<String>, CoreError>,
+    ) -> Result<(), CoreError> {
+        let mut outcome = Ok(());
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let device = clock(&tx)?.device();
+            let text = |e: serde_json::Error| rusqlite::Error::ToSqlConversionFailure(e.into());
+            for (n, op, field, sealed) in waiting_slots(&tx, vault, device)? {
+                let again = match seal(&op.record, &field, &sealed) {
+                    Ok(Some(again)) => Value::String(again),
+                    Ok(None) => continue,
+                    Err(error) => {
+                        outcome = Err(error);
+                        return Ok(());
+                    }
+                };
+                let mut record = outer_record(&tx, vault, &op.record)?;
+                record.restamp_with(op.stamp, op.stamp, &field, again.clone());
+                tx.execute(
+                    "UPDATE records SET body = ?3 WHERE space = ?1 AND id = ?2",
+                    [
+                        vault,
+                        &op.record,
+                        &serde_json::to_string(&record).map_err(text)?,
+                    ],
+                )?;
+                let op = Op {
+                    change: Change::Set {
+                        field,
+                        value: again,
+                    },
+                    ..op
+                };
+                tx.execute(
+                    "UPDATE outbox SET body = ?2 WHERE n = ?1",
+                    rusqlite::params![n, serde_json::to_string(&op).map_err(text)?],
+                )?;
+            }
+            tx.commit()
+        })?;
+        outcome
     }
 
     /// Gives the edits of vaults that this device made while its clock ran

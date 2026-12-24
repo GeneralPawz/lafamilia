@@ -309,7 +309,7 @@ The server checks the chain (signatures, digests, that the signer kept the roste
 4. Insert with `next_seq`. Then delete rows of the record with a smaller stamp and the same field (all fields, if the op is a deletion). Keep `bytes` up to date.
 5. If `bytes` grew and exceeds 64 MiB: roll back, **507** `vault_full`. Not 413, which the client treats as "drop this edit".
 
-An older epoch is accepted: refusing it would lose edits made offline before a change of members.
+An older epoch is accepted: after a restore, phones send entries of older epochs again. An edit that waited while the members changed is sealed again with the newest key before it is sent; a locked phone, which cannot do that, receives only until it is unlocked.
 
 ### API types (`crates/api/src/health.rs`)
 ```rust

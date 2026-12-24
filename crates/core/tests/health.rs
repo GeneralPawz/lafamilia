@@ -5833,6 +5833,56 @@ async fn a_vault_whose_newer_state_does_not_open_sends_nothing_locked_or_unlocke
     );
 }
 
+/// An entry written before the phone learned that somebody was taken out
+/// waits; it goes out under the new key, from a locked phone not before it is
+/// unlocked.
+#[tokio::test]
+async fn what_waits_is_sealed_with_the_newest_key_before_it_is_sent() {
+    for locked in [false, true] {
+        let (family, rosa, ben) = rosa_and_ben().await;
+        let me = rosa.id();
+        let two = linked(&family, &rosa).await;
+        rosa.core
+            .health_share(me.clone(), ILL, ben.id())
+            .await
+            .unwrap();
+        two.sync().await;
+        two.core.health_refresh().await.unwrap();
+        ben.core.health_refresh().await.unwrap();
+        let id = rosa.vault(&me, ILL).id;
+        let bens = listed(&family, &ben)
+            .await
+            .into_iter()
+            .find(|v| v.id == id)
+            .unwrap();
+        let old = grant_key(&bens, &ben.id(), &identity_of(&ben));
+        two.write(&two.vault(&me, ILL), "symptom", "written on the train");
+        rosa.core
+            .health_unshare(me.clone(), ILL, ben.id())
+            .await
+            .unwrap();
+        if locked {
+            two.core.health_lock();
+            two.sync().await;
+            two.sync().await;
+            assert!(sent_ops(&two, &id).is_empty(), "locked it waits");
+            two.core.health_unlock().unwrap();
+        }
+        two.sync().await;
+        let sent = sent_ops(&two, &id);
+        assert!(!sent.is_empty() && sent.iter().all(|op| !opened_with(&old, &id, op)));
+        // Both phones read it, the one that wrote it from its new sealing.
+        rosa.sync().await;
+        for phone in [&rosa, &two] {
+            assert!(
+                phone
+                    .notes(&phone.vault(&me, ILL))
+                    .contains("written on the train")
+            );
+        }
+    }
+}
+
 /// The answer to bringing a vault back is lost, on a server whose data has no
 /// new name: what the phone holds was queued before the request, so the vault
 /// is not left empty.

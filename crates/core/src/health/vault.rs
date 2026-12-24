@@ -29,8 +29,8 @@ use serde_json::Value;
 
 use super::trust::{self, Effect, is_id};
 use super::{
-    HealthArea, HealthProblem, HealthVault, KEY_KEYS, Kept, KeyTrust, Listing, REPAIRS_PER_DAY,
-    Repairs, Session, Stored, VaultReader, crypto, problem,
+    HealthArea, HealthProblem, HealthVault, KEY_KEYS, Kept, KeyTrust, Listing, Opened,
+    REPAIRS_PER_DAY, Repairs, Session, Stored, VaultReader, crypto, problem,
 };
 use crate::family::{SEALED, now_millis};
 use crate::local::Resealing;
@@ -892,6 +892,46 @@ impl Core {
         })
     }
 
+    /// Seals what waits in a vault under an older key again with the newest
+    /// one. Says whether it may be sent: a locked phone cannot do that, so
+    /// there such edits wait until it is unlocked. What does not open, when
+    /// unlocked, goes as it is: it was on the server before, and is only
+    /// sent again.
+    fn sealed_anew(&self, vault: &str) -> Result<bool, CoreError> {
+        let epoch = self
+            .peek()?
+            .kept
+            .iter()
+            .find(|kept| kept.vault.id == vault)
+            .map_or(0, |kept| kept.vault.epochs.len() as u32);
+        let old = |sealed: &str| {
+            URL_SAFE_NO_PAD
+                .decode(sealed)
+                .ok()
+                .and_then(|bytes| entry_epoch(&bytes).ok())
+                .is_some_and(|sealed| sealed < epoch)
+        };
+        if !self.local.waits_sealed(vault, old)? {
+            return Ok(true);
+        }
+        if self.live().session.is_none() {
+            return Ok(false);
+        }
+        self.unlocked(|session, _| {
+            let Ok(opened) = session.opened_raw(vault) else {
+                return Ok(false);
+            };
+            self.local.rekey_waiting(vault, |record, slot, sealed| {
+                if old(sealed) {
+                    rekey_slot(opened, vault, record, slot, sealed)
+                } else {
+                    Ok(None)
+                }
+            })?;
+            Ok(true)
+        })
+    }
+
     /// Syncs every vault the person holds a grant to and that has nothing
     /// wrong with it. One vault's error does not stop the others; the first
     /// is returned at the end.
@@ -929,7 +969,10 @@ impl Core {
             .collect();
         let mut first = None;
         for (vault, waits) in held {
-            let done = if waits {
+            // An edit made before this phone learned of the newest key must
+            // not go out under an older one, which somebody taken out since
+            // may hold.
+            let done = if waits || !self.sealed_anew(&vault)? {
                 self.take_in_only(&vault, summary).await
             } else {
                 self.sync_space(&vault, summary, SEALED).await
@@ -944,6 +987,38 @@ impl Core {
         }
         first.map_or(Ok(()), Err)
     }
+}
+
+/// A slot sealed with an older key of the vault, sealed with the newest one.
+/// What is inside, its stamps too, stays. `None` if it does not open.
+fn rekey_slot(
+    opened: &Opened,
+    vault: &str,
+    record: &str,
+    slot: &str,
+    sealed: &str,
+) -> Result<Option<String>, CoreError> {
+    let Ok(bytes) = URL_SAFE_NO_PAD.decode(sealed) else {
+        return Ok(None);
+    };
+    let Ok(epoch) = entry_epoch(&bytes) else {
+        return Ok(None);
+    };
+    let place = |epoch| EntryPlace {
+        vault,
+        record,
+        slot,
+        epoch,
+    };
+    let (Some(key), Some(newest)) = (opened.keys.get(&epoch), opened.keys.get(&opened.epoch))
+    else {
+        return Ok(None);
+    };
+    let Ok(plain) = open_entry(key, &place(epoch), &bytes) else {
+        return Ok(None);
+    };
+    let sealed = seal_entry(newest, &place(opened.epoch), &plain).map_err(crypto)?;
+    Ok(Some(b64(&sealed)))
 }
 
 /// A slot sealed again with the stamps of its edit moved to now: the stamps
