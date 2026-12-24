@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -34,6 +35,8 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -52,31 +55,41 @@ class Bar(val label: String, val amount: Int, val words: String)
 fun Bars(bars: List<Bar>, start: Int, modifier: Modifier = Modifier) {
     var chosen by remember(bars.size, start) { mutableIntStateOf(start) }
     val most = bars.maxOfOrNull { it.amount }?.coerceAtLeast(1) ?: return
-    Row(modifier.fillMaxWidth().height(132.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        bars.forEachIndexed { index, bar ->
-            val on = index == chosen
-            Column(
-                Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .selectable(on, role = Role.Tab, onClick = { chosen = index })
-                    .semantics(mergeDescendants = true) { contentDescription = "${bar.label}: ${bar.words}" },
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(if (on) bar.words else "", style = MaterialTheme.typography.labelMedium, color = Look.tones.ink, maxLines = 1, softWrap = false)
-                Box(Modifier.weight(1f).padding(top = Space.xs), contentAlignment = Alignment.BottomCenter) {
-                    Box(
-                        Modifier
-                            .width(24.dp)
-                            .fillMaxHeight(if (bar.amount == 0) 0f else (bar.amount / most.toFloat()).coerceAtLeast(0.05f))
-                            .background(if (on) Look.tones.accent else Look.tones.accent.copy(alpha = 0.45f), RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)),
+    val at = (chosen.coerceIn(bars.indices) + 0.5f) / bars.size
+    Column(modifier.fillMaxWidth()) {
+        // Over its bar, but never cut: it may be wider than the bar's own space.
+        Text(
+            bars[chosen.coerceIn(bars.indices)].words, style = MaterialTheme.typography.labelMedium, color = Look.tones.ink, maxLines = 1,
+            modifier = Modifier.clearAndSetSemantics {}.layout { measurable, limits ->
+                val words = measurable.measure(limits.copy(minWidth = 0))
+                layout(limits.maxWidth, words.height) { words.place((limits.maxWidth * at - words.width / 2f).toInt().coerceIn(0, limits.maxWidth - words.width), 0) }
+            },
+        )
+        Row(Modifier.fillMaxWidth().height(116.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            bars.forEachIndexed { index, bar ->
+                val on = index == chosen
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .selectable(on, role = Role.Tab, onClick = { chosen = index })
+                        .semantics(mergeDescendants = true) { contentDescription = "${bar.label}: ${bar.words}" },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Box(Modifier.weight(1f).padding(top = Space.xs), contentAlignment = Alignment.BottomCenter) {
+                        Box(
+                            Modifier
+                                .width(24.dp)
+                                .fillMaxHeight(if (bar.amount == 0) 0f else (bar.amount / most.toFloat()).coerceAtLeast(0.05f))
+                                .background(if (on) Look.tones.accent else Look.tones.accent.copy(alpha = 0.45f), RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp)),
+                        )
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(Look.tones.line))
+                    Text(
+                        bar.label, style = MaterialTheme.typography.labelMedium, color = if (on) Look.tones.ink else Look.tones.inkSoft, maxLines = 1, softWrap = false,
+                        modifier = Modifier.padding(top = Space.xs).wrapContentWidth(unbounded = true),
                     )
                 }
-                Box(Modifier.fillMaxWidth().height(1.dp).background(Look.tones.line))
-                Text(
-                    bar.label, style = MaterialTheme.typography.labelMedium, color = if (on) Look.tones.ink else Look.tones.inkSoft, maxLines = 1,
-                    modifier = Modifier.padding(top = Space.xs),
-                )
             }
         }
     }

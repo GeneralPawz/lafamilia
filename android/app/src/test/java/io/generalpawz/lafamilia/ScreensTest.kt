@@ -168,6 +168,20 @@ class ScreensTest {
         kotlinx.coroutines.runBlocking { DemoApp.demo.healthRefresh() }
         refresh()
     }
+    @Test fun largeHealth() = shot("large-health", route = "health_overview", large = true) { livedInLarge("Hustensaft") }
+    @Test fun largeFitness() = shot("large-fitness", route = "health_fitness", large = true) { livedInLarge("7,650") }
+    @Test fun largeIllness() = shot("large-illness", route = "health_illness", large = true) { livedInLarge("Grippe") }
+    @Test fun largeCycle() = shot("large-cycle", route = "health_cycle", large = true) { livedInLarge("cycle") }
+    @Test fun largePrivacy() = shot("large-privacy", route = "health_overview/privacy", large = true) { livedInLarge("Fitness") }
+    private fun livedInLarge(until: String) {
+        compose.waitUntilAtLeastOneExists(hasText("Set up") and isEnabled(), timeoutMillis = 10_000)
+        tap("Set up")
+        tap("I wrote it down")
+        compose.waitForIdle()
+        fillHealth(DemoApp.demo)
+        refresh()
+        see(until)
+    }
     @Test fun healthShare() = shot("health-share", route = "health_overview/privacy") {
         openHealth()
         // The rows below load last; before that the ones above still move.
