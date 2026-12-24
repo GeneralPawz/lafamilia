@@ -10,6 +10,7 @@
   "resetPasswordAllowed": true,
   "editUsernameAllowed": false,
   "bruteForceProtected": true,
+  "passwordPolicy": "length(12) and notUsername(undefined) and notEmail(undefined)",
   "permanentLockout": false,
   "failureFactor": 5,
   "maxFailureWaitSeconds": 900,

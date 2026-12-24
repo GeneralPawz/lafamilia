@@ -137,6 +137,10 @@ server {
 
     client_max_body_size 64m;
 
+    # Calendar, wishlist, invitation and setup links are secrets, and the
+    # address is where they stand: keep them out of the log.
+    access_log off;
+
     location / {
         proxy_pass http://127.0.0.1:8787;
         proxy_http_version 1.1;
@@ -239,6 +243,11 @@ docker compose exec server lafamilia-server sign-out <person id>   # a lost phon
 `--json` makes each of them print JSON. The last administrator cannot be
 removed. `sign-out` ends every sign-in of the person; their phones sign in
 again at the next start of the app.
+
+**Somebody who should not get in any more** needs both: disable their account
+at the identity provider, so that they cannot sign in again, and run
+`sign-out`, since a phone that is signed in stays so until it was unused for
+90 days, or for a year. An admin of the household also removes them there.
 
 ## Waking phones whose app is closed
 
@@ -370,6 +379,10 @@ folder. Delete it yourself when you are sure. On a new machine the folder is
 empty and `--force` is not needed. A restore does not touch the identity
 provider; restore that too, or keep its address the same.
 
+What was true when the backup was made is true again: look at `people`,
+`admin list` and the members and links in the app if you have removed
+somebody or ended a link since.
+
 `check` reads the configuration and the data: whether the database is whole
 (`integrity_check`), its foreign keys hold, the server's key opens the sealed
 provider secrets, and how big everything is. Its exit code is 0 when all is
@@ -415,6 +428,10 @@ After=network-online.target
 
 [Service]
 User=lafamilia
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/lafamilia
 Environment=LAFAMILIA_PUBLIC_URL=https://family.example.org
 Environment=LAFAMILIA_DATA_DIR=/var/lib/lafamilia
 ExecStart=/usr/local/bin/lafamilia-server serve

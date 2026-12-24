@@ -1,7 +1,8 @@
 name: Release
 
 # A tag such as v0.2.0 on main makes a release: the server as a container
-# image and the signed app. Nothing else does.
+# image and the signed app. Nothing else does. Actions are named by the
+# commit they were read at: a tag can be moved to other code.
 on:
   push:
     tags: ["v*"]
@@ -14,8 +15,8 @@ jobs:
     name: Everything passes and the versions agree
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: The tag is the version of the server and of the app
         run: |
           version="${GITHUB_REF_NAME#v}"
@@ -31,10 +32,10 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
-      - uses: docker/login-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -44,7 +45,7 @@ jobs:
         run: |
           image="ghcr.io/$(echo "$GITHUB_REPOSITORY" | tr '[:upper:]' '[:lower:]')-server"
           echo "tags=$image:${GITHUB_REF_NAME#v},$image:latest" >> "$GITHUB_OUTPUT"
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           file: deploy/Dockerfile
@@ -53,39 +54,61 @@ jobs:
           push: true
           tags: ${{ steps.name.outputs.tags }}
 
+  # Builds with everybody's code in it, and without the key.
   app:
     name: Android app
     needs: check
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
         with:
           distribution: temurin
           java-version: 21
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: rustup target add aarch64-linux-android x86_64-linux-android
-      - run: cargo install cargo-ndk --locked
-      - name: Build and sign
+      - run: cargo install cargo-ndk --locked --version 4.1.2
+      - run: |
+          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          make android
+          cd android && ./gradlew --console=plain :app:assembleRelease
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned
+          path: android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+
+  # Has the key, and runs nothing but Android's own signing tool: no
+  # checkout, no build script, no dependency.
+  sign:
+    name: Sign the app
+    needs: app
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: unsigned
+      - name: Sign
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
-          LAFAMILIA_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           # Phones refuse an update that another key has signed, so a
           # release without the key is none.
           test -n "$KEYSTORE" || { echo "the secret ANDROID_KEYSTORE is missing" >&2; exit 1; }
-          export LAFAMILIA_KEYSTORE="$RUNNER_TEMP/release.jks"
-          printf '%s' "$KEYSTORE" | base64 --decode > "$LAFAMILIA_KEYSTORE"
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          make android
-          (cd android && ./gradlew --console=plain :app:assembleRelease)
-          rm "$LAFAMILIA_KEYSTORE"
+          tools="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          printf '%s' "$KEYSTORE" | base64 --decode > "$RUNNER_TEMP/release.jks"
           mkdir out
-          cp android/app/build/outputs/apk/release/app-release.apk "out/lafamilia-${GITHUB_REF_NAME#v}.apk"
+          apk="out/lafamilia-${GITHUB_REF_NAME#v}.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias lafamilia \
+            --ks-pass env:PASSWORD --out "$apk" app-release-unsigned.apk
+          rm "$RUNNER_TEMP/release.jks"
+          "$tools/apksigner" verify "$apk"
           (cd out && sha256sum *.apk > SHA256SUMS)
       - name: Publish as a draft, for a person to look at first
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" out/* --draft --generate-notes --title "La Familia ${GITHUB_REF_NAME#v}"
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" out/*.apk out/SHA256SUMS --draft --generate-notes --title "La Familia ${GITHUB_REF_NAME#v}"

@@ -33,7 +33,13 @@ from the machine too.
    under Credentials set a password.
 
 Everyone in the family gets a user this way; there is no registration page.
-You can add people later in the same place.
+You can add people later in the same place. Passwords have at least 12
+characters; a wrong one several times locks the account for a while. For a
+second factor, set "Configure OTP" under Required user actions.
+
+Keycloak's own administration (`/admin`, realm `master`) is for you alone.
+Let the reverse proxy refuse `/admin` and `/realms/master` from outside your
+own network, and give the `admin` account a second factor too.
 
 ## The setup link
 
