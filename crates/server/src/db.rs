@@ -158,7 +158,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE pending_logins ADD COLUMN source_digest BLOB;
     CREATE INDEX pending_logins_source ON pending_logins(source_digest);
     ",
-    // N: consent before a code is issued (RFC 8252, section 8.6).
+    // 4: consent before a code is issued (RFC 8252, section 8.6).
     "
     -- A sign-in the provider has confirmed, waiting for the person at the
     -- phone to say that it was theirs. Only digests of the one-time token
@@ -177,7 +177,7 @@ const MIGRATIONS: &[&str] = &[
         expires_at INTEGER NOT NULL
     ) STRICT;
     ",
-    // N+1: secret calendar feeds.
+    // 5: secret calendar feeds.
     "
     -- A link to a space's calendar that needs no sign-in. Only the digest of
     -- the token; the link is shown once, when the feed is made. It works for
@@ -195,7 +195,7 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX feeds_by_space ON feeds(space_id, person_id);
     ",
-    // N+2: shared wishlists and who gives what.
+    // 6: shared wishlists and who gives what.
     "
     -- A link to a wishlist's page that needs no sign-in. Only the digest of
     -- the token. The list itself is a record of the space; it is looked up
@@ -236,7 +236,7 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX wish_attempts_by_source ON wish_attempts(source, at);
     CREATE INDEX wish_attempts_by_time ON wish_attempts(at);
     ",
-    // N+3: invitations can be listed and withdrawn.
+    // 7: invitations can be listed and withdrawn.
     "
     -- An invitation's public name, so that an admin can list and withdraw
     -- it without its code, and when it was made. Old rows get both here:
@@ -247,6 +247,67 @@ const MIGRATIONS: &[&str] = &[
        SET id = lower(hex(randomblob(16))), created_at = expires_at - 604800;
     CREATE UNIQUE INDEX invitations_by_id ON invitations(id);
     CREATE INDEX invitations_by_household ON invitations(household_id);
+    ",
+    // 8: keys and vaults of the health records (docs/health-vaults.md).
+    "
+    -- A person's public key and the identity box that the recovery key
+    -- opens. Nothing here can be read without a key the server never has.
+    CREATE TABLE identity_keys (
+        person_id TEXT PRIMARY KEY REFERENCES people(id) ON DELETE CASCADE,
+        public_key TEXT NOT NULL,
+        recovery_box TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+    ) STRICT;
+
+    -- The sealed identity that one phone hands to another, for a short time.
+    CREATE TABLE key_links (
+        id TEXT PRIMARY KEY,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        sealed TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+    ) STRICT;
+
+    CREATE TABLE vaults (
+        id TEXT PRIMARY KEY,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        epoch INTEGER NOT NULL,
+        next_seq INTEGER NOT NULL DEFAULT 1,
+        bytes INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX vaults_by_person ON vaults(person_id);
+
+    CREATE TABLE vault_previous (
+        vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        epoch INTEGER NOT NULL,
+        sealed TEXT NOT NULL,
+        PRIMARY KEY (vault_id, epoch)
+    ) STRICT;
+
+    -- sender_id has no foreign key: a grant outlives its sender.
+    CREATE TABLE vault_grants (
+        vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        epoch INTEGER NOT NULL,
+        sender_id TEXT NOT NULL,
+        recipient_key TEXT NOT NULL,
+        sealed TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (vault_id, person_id)
+    ) STRICT;
+
+    -- field is '' for a deletion
+    CREATE TABLE vault_ops (
+        vault_id TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
+        seq INTEGER NOT NULL,
+        record TEXT NOT NULL,
+        field TEXT NOT NULL,
+        stamp TEXT NOT NULL,
+        body TEXT NOT NULL,
+        PRIMARY KEY (vault_id, seq),
+        UNIQUE (vault_id, stamp, record)
+    ) STRICT;
+    CREATE INDEX vault_ops_by_record ON vault_ops(vault_id, record, field);
     ",
 ];
 
@@ -387,7 +448,10 @@ mod tests {
     #[test]
     fn invitations_from_before_get_a_name_and_a_date() {
         let conn = Connection::open_in_memory().unwrap();
-        let before = MIGRATIONS.len() - 1;
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| sql.contains("ALTER TABLE invitations"))
+            .unwrap();
         for sql in &MIGRATIONS[..before] {
             conn.execute_batch(sql).unwrap();
         }

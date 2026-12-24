@@ -13,8 +13,8 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use lafamilia_api::{
     AcceptInvitation, ChangeRole, Household, Households, Invitation, Member, NewHousehold,
-    NewInvitation, OpenInvitation, OpenInvitations, RenameHousehold, Role, Space, SpaceKind,
-    SyncRequest, SyncResponse, tokens,
+    NewInvitation, NewManagedMember, OpenInvitation, OpenInvitations, RenameHousehold, Role, Space,
+    SpaceKind, SyncRequest, SyncResponse, tokens,
 };
 use lafamilia_sync::{MAX_DRIFT_MILLIS, Op};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -23,6 +23,7 @@ use crate::AppState;
 use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::secrets;
+use crate::vaults;
 
 /// How long an invitation waits to be used.
 pub const INVITATION_SECONDS: i64 = 7 * 24 * 60 * 60;
@@ -108,7 +109,9 @@ fn households_of(conn: &Connection, person: &str) -> rusqlite::Result<Vec<Househ
     for household in &mut households {
         household.members = conn
             .prepare(
-                "SELECT p.id, p.name, m.role FROM members m JOIN people p ON p.id = m.person_id
+                "SELECT p.id, p.name, m.role,
+                        NOT EXISTS (SELECT 1 FROM identities i WHERE i.person_id = p.id)
+                 FROM members m JOIN people p ON p.id = m.person_id
                  WHERE m.household_id = ?1 ORDER BY m.joined_at, m.rowid",
             )?
             .query_map([&household.id], |row| {
@@ -116,6 +119,7 @@ fn households_of(conn: &Connection, person: &str) -> rusqlite::Result<Vec<Househ
                     person_id: row.get(0)?,
                     name: row.get(1)?,
                     role: Role::parse(&row.get::<_, String>(2)?).unwrap_or(Role::Guest),
+                    managed: row.get(3)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?;
@@ -272,6 +276,53 @@ pub async fn invite(
     }
 }
 
+/// `POST /v1/households/{id}/members`: a household's admin adds somebody who
+/// has no phone of their own, such as a small child. They are a child
+/// member without a sign-in, and the household's admins and adults manage
+/// their health vaults.
+pub async fn add_managed(
+    State(state): State<AppState>,
+    caller: Caller,
+    Path(household): Path<String>,
+    Json(new): Json<NewManagedMember>,
+) -> Result<(StatusCode, Json<Member>), ApiError> {
+    let name = checked_name(&new.name)?;
+    let now = state.clock.now();
+    let person = caller.person.id;
+    let grant = caller.grant_id;
+    let hid = household.clone();
+    let added = state
+        .db
+        .call(move |conn| {
+            let tx = conn.transaction()?;
+            match role_of(&tx, &household, &person)? {
+                None => return Ok(Err(not_found("household"))),
+                Some(Role::Admin) => {}
+                Some(_) => {
+                    return Ok(Err(forbidden(
+                        "only an admin of the household adds members",
+                    )));
+                }
+            }
+            let id = secrets::new_id();
+            tx.execute(
+                "INSERT INTO people (id, name, instance_admin, created_at) VALUES (?1, ?2, 0, ?3)",
+                params![id, name, now],
+            )?;
+            add_member(&tx, &household, &id, Role::Child, now)?;
+            tx.commit()?;
+            Ok(Ok(Member {
+                person_id: id,
+                name,
+                role: Role::Child,
+                managed: true,
+            }))
+        })
+        .await??;
+    state.live.household(&hid, &grant);
+    Ok((StatusCode::CREATED, Json(added)))
+}
+
 /// `POST /v1/invitations/accept`: the signed-in person joins the household
 /// the code is for. A code works once.
 pub async fn accept(
@@ -372,12 +423,9 @@ pub async fn sync(
     }
     let now_millis = (state.clock.now().max(0) as u64).saturating_mul(1000);
     let mut incoming = Vec::with_capacity(request.ops.len());
-    for op in &request.ops {
-        incoming.push((
-            op.record.clone(),
-            op.stamp.to_string(),
-            check_op(op, now_millis)?,
-        ));
+    for op in request.ops {
+        let body = check_op(&op, now_millis)?;
+        incoming.push((op, body));
     }
     let person = caller.person.id;
     let grant = caller.grant_id;
@@ -387,6 +435,15 @@ pub async fn sync(
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
+            // A vault is not a space: its records are sealed and it has its
+            // own rules for who writes, what is kept and how much.
+            if vaults::exists(&tx, &space)? {
+                let synced = vaults::sync(&tx, &space, &person, cursor, &incoming)?;
+                if synced.is_ok() {
+                    tx.commit()?;
+                }
+                return Ok(synced);
+            }
             let Some(may_write) = access(&tx, &space, &person)? else {
                 return Ok(Err(not_found("space")));
             };
@@ -398,7 +455,8 @@ pub async fn sync(
                     row.get(0)
                 })?;
             let mut next = before;
-            for (record, stamp, body) in &incoming {
+            for (op, body) in &incoming {
+                let (record, stamp) = (&op.record, op.stamp.to_string());
                 // An operation that is already there was sent before and its
                 // answer lost; taking it again changes nothing.
                 let added = tx.execute(

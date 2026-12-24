@@ -758,6 +758,7 @@ pub struct Purged {
     pub codes: usize,
     pub grants: usize,
     pub invitations: usize,
+    pub key_links: usize,
 }
 
 /// Deletes what has run out, in one transaction. A grant goes when it was
@@ -765,7 +766,8 @@ pub struct Purged {
 /// with it, which is when reuse detection has nothing left to protect. A
 /// code is kept for [`PENDING_SECONDS`] after it expires, as `insert_code`
 /// does, so that a replay is still recognised. An invitation that was used
-/// is a record and stays.
+/// is a record and stays. A link between two phones goes when its time is
+/// up.
 pub fn purge_expired(conn: &mut Connection, now: i64, sessions: &Sessions) -> Result<Purged> {
     let tx = conn.transaction()?;
     let purged = Purged {
@@ -782,6 +784,7 @@ pub fn purge_expired(conn: &mut Connection, now: i64, sessions: &Sessions) -> Re
             "DELETE FROM invitations WHERE expires_at < ?1 AND used_by IS NULL",
             [now],
         )?,
+        key_links: tx.execute("DELETE FROM key_links WHERE expires_at <= ?1", [now])?,
     };
     tx.commit()?;
     Ok(purged)

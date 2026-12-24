@@ -10,6 +10,7 @@ pub mod db;
 mod error;
 pub mod family;
 pub mod feeds;
+pub mod keys;
 pub mod live;
 pub mod oidc;
 mod pages;
@@ -19,6 +20,7 @@ mod source;
 pub mod store;
 #[cfg(feature = "test-support")]
 pub mod testing;
+pub mod vaults;
 pub mod wishes;
 
 use std::ops::Deref;
@@ -28,7 +30,9 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use lafamilia_api::{API_VERSION, ServerMeta, family_paths, feed_paths, paths, wish_paths};
+use lafamilia_api::{
+    API_VERSION, ServerMeta, family_paths, feed_paths, health_paths, paths, wish_paths,
+};
 
 use crate::config::{Config, ProviderConfig};
 use crate::db::{Clock, Db, DbError};
@@ -249,7 +253,42 @@ pub fn router(state: AppState) -> Router {
             ),
             delete(family::withdraw),
         )
+        .route(
+            &format!(
+                "{}/{{id}}{}",
+                family_paths::HOUSEHOLDS,
+                health_paths::MEMBERS_SUFFIX
+            ),
+            post(family::add_managed),
+        )
         .route(family_paths::ACCEPT_INVITATION, post(family::accept))
+        .route(health_paths::KEYS, get(keys::get).post(keys::set))
+        .route(health_paths::LINKS, post(keys::put_link))
+        .route(
+            &format!("{}/{{id}}", health_paths::LINKS),
+            get(keys::get_link).delete(keys::delete_link),
+        )
+        .route(health_paths::VAULTS, get(vaults::list).post(vaults::create))
+        .route(
+            &format!("{}/{{id}}", health_paths::VAULTS),
+            delete(vaults::remove),
+        )
+        .route(
+            &format!(
+                "{}/{{id}}{}",
+                health_paths::VAULTS,
+                health_paths::GRANTS_SUFFIX
+            ),
+            post(vaults::add_grant),
+        )
+        .route(
+            &format!(
+                "{}/{{id}}{}",
+                health_paths::VAULTS,
+                health_paths::ROTATE_SUFFIX
+            ),
+            post(vaults::rotate),
+        )
         .route(family_paths::SYNC, post(family::sync))
         .route(family_paths::LIVE, get(live::stream))
         .route(

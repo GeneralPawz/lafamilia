@@ -1637,6 +1637,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.4",
  "lafamilia-api",
+ "lafamilia-crypto",
  "lafamilia-i18n",
  "lafamilia-model",
  "lafamilia-server",

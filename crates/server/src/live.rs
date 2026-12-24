@@ -8,7 +8,10 @@
 //! answers all of them the same way: it syncs.
 //!
 //! Who hears what is decided when the event is sent, from the database, so a
-//! person who left a space while connected stops hearing about it.
+//! person who left a space while connected stops hearing about it. A vault
+//! (docs/health-vaults.md) is told as a space is, to those who hold a grant
+//! to it; for that reason a vault's deletion reaches nobody, as its grants
+//! are gone by then.
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -28,7 +31,7 @@ use tokio::time::MissedTickBehavior;
 use crate::AppState;
 use crate::auth::Caller;
 use crate::error::ApiError;
-use crate::{family, store};
+use crate::{family, store, vaults};
 
 /// How many streams a person may keep open; the oldest is closed for a
 /// seventh.
@@ -209,7 +212,8 @@ impl Listener {
             .state
             .db
             .call(move |conn| match what {
-                What::Changed { space } => Ok(family::access(conn, &space, &person)?.is_some()),
+                What::Changed { space } => Ok(family::access(conn, &space, &person)?.is_some()
+                    || vaults::access(conn, &space, &person)?.is_some()),
                 What::Household { household, left } => Ok(left.as_deref() == Some(person.as_str())
                     || family::role_of(conn, &household, &person)?.is_some()),
             })

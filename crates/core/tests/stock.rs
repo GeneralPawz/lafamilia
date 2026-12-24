@@ -273,8 +273,12 @@ fn the_model_marks_where_a_thing_is() {
     let biscuits = kitchen.add("Kekse", 1.0, Some(&kitchen.tin));
     let plain = core.home_model(space(), None, None).unwrap();
     let marked = core.home_model(space(), None, Some(biscuits)).unwrap();
-    // The highlight is a material and a marker more.
-    assert!(marked.len() > plain.len());
+    assert_ne!(marked, plain);
+    // Its box and its cupboard are where it is.
+    let cupboard = core
+        .home_model(space(), None, Some(kitchen.cupboard.clone()))
+        .unwrap();
+    assert_eq!(marked, cupboard);
     let nowhere = kitchen.add("Lose", 1.0, None);
     assert_eq!(
         core.home_model(space(), None, Some(nowhere)).unwrap(),
