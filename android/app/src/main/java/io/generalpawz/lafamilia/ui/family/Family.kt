@@ -23,11 +23,15 @@ import androidx.compose.foundation.lazy.staggeredgrid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,9 +52,12 @@ import com.journeyapps.barcodescanner.BarcodeEncoder
 import io.generalpawz.lafamilia.Note
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.InvitationInfo
+import io.generalpawz.lafamilia.core.MemberInfo
 import io.generalpawz.lafamilia.core.MemberRole
+import io.generalpawz.lafamilia.core.OpenInvitation
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.kit.Avatar
+import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.BelowLists
 import io.generalpawz.lafamilia.ui.kit.Choice
 import io.generalpawz.lafamilia.ui.kit.Choices
@@ -62,12 +69,15 @@ import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.PageTitle
 import io.generalpawz.lafamilia.ui.kit.Pill
+import io.generalpawz.lafamilia.ui.kit.QuietButton
 import io.generalpawz.lafamilia.ui.kit.Radius
+import io.generalpawz.lafamilia.ui.kit.RoundButton
 import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.group
 import io.generalpawz.lafamilia.ui.kit.personTones
+import io.generalpawz.lafamilia.ui.kit.section
 
 /** The household's pin board, two columns of notes in their authors' colours. */
 @Composable
@@ -173,63 +183,158 @@ fun roleName(role: MemberRole): String = stringResource(
     },
 )
 
+/** What a role may do, in a sentence. */
+@Composable
+private fun roleText(role: MemberRole): String = stringResource(
+    when (role) {
+        MemberRole.ADMIN -> R.string.shell_role_admin_text
+        MemberRole.ADULT -> R.string.shell_role_adult_text
+        MemberRole.TEEN -> R.string.shell_role_teen_text
+        MemberRole.CHILD -> R.string.shell_role_child_text
+        MemberRole.GUEST -> R.string.shell_role_guest_text
+    },
+)
+
+@Composable
+private fun RolePicker(role: MemberRole, onChange: (MemberRole) -> Unit) {
+    Choices(stringResource(R.string.shell_invite_role)) {
+        for (option in MemberRole.entries) Choice(roleName(option), role == option, { onChange(option) })
+    }
+    Text(roleText(role), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
+}
+
+/** Who belongs to the household. Its admins change roles, invite and remove. */
 @Composable
 fun Members(scope: Scope) {
     val household = scope.household
-    var choosing by rememberSaveable { mutableStateOf(false) }
+    val admin = household.role == MemberRole.ADMIN
+    var inviting by rememberSaveable { mutableStateOf(false) }
+    var renaming by rememberSaveable { mutableStateOf(false) }
+    var leaving by rememberSaveable { mutableStateOf(false) }
+    var open by remember { mutableStateOf<MemberInfo?>(null) }
+    var invitations by remember { mutableStateOf<List<OpenInvitation>>(emptyList()) }
+    LaunchedEffect(scope.state.revision, scope.state.invitation) {
+        if (admin) invitations = scope.model.quietly { core, _ -> core.invitations(household.id) }.orEmpty()
+    }
+    val pending = stringResource(R.string.shell_open_invitations)
     Page(
         household.name,
         subtitle = pluralStringResource(R.plurals.shell_members_count, household.members.size, household.members.size.toString()),
+        actions = { if (admin) RoundButton(Icons.Filled.Edit, stringResource(R.string.shell_rename), { renaming = true }) },
     ) {
         group(household.members, key = { it.personId }) { member, shape ->
+            val you = member.personId == scope.account.personId
             ListRow(
                 member.name,
                 supporting = roleName(member.role),
                 shape = shape,
                 leading = { Avatar(member.name, member.personId) },
-                trailing = { if (member.personId == scope.account.personId) Pill(stringResource(R.string.shell_you), Mood.Accent) },
+                trailing = { if (you) Pill(stringResource(R.string.shell_you), Mood.Accent) },
+                onClick = { open = member }.takeIf { admin && !you },
             )
         }
-        if (household.role == MemberRole.ADMIN) {
-            item(key = "invite") {
-                SideButton(
-                    stringResource(R.string.shell_members_invite),
-                    { choosing = true },
-                    icon = Icons.Filled.PersonAdd,
-                    wide = true,
-                    modifier = Modifier.padding(top = Space.l),
+        if (invitations.isNotEmpty()) {
+            section(pending)
+            group(invitations, key = { it.id }) { invitation, shape ->
+                ListRow(
+                    roleName(invitation.role),
+                    supporting = stringResource(R.string.shell_invitation_until, android.text.format.DateUtils.formatDateTime(androidx.compose.ui.platform.LocalContext.current, invitation.expiresMs, 0)),
+                    shape = shape,
+                    leading = { Badge(Icons.Filled.MailOutline) },
+                    trailing = {
+                        QuietButton(stringResource(R.string.shell_withdraw), {
+                            scope.model.administer { core, here -> core.withdrawInvitation(here.id, invitation.id) }
+                        }, mood = Mood.Alarm)
+                    },
                 )
             }
         }
+        if (admin) {
+            item(key = "invite") {
+                SideButton(
+                    stringResource(R.string.shell_members_invite), { inviting = true },
+                    icon = Icons.Filled.PersonAdd, wide = true, modifier = Modifier.padding(top = Space.l),
+                )
+            }
+        }
+        item(key = "leave") {
+            Box(Modifier.fillMaxWidth().padding(top = Space.xl), contentAlignment = Alignment.Center) {
+                QuietButton(stringResource(R.string.shell_leave), { leaving = true }, mood = Mood.Quiet)
+            }
+        }
     }
-    if (choosing) {
+    if (inviting) {
         var role by rememberSaveable { mutableStateOf(MemberRole.ADULT) }
         Sheet(
             stringResource(R.string.shell_members_invite),
-            onDismiss = { choosing = false },
+            onDismiss = { inviting = false },
             save = stringResource(R.string.shell_invite_make),
             onSave = {
-                choosing = false
+                inviting = false
                 scope.model.invite(role)
             },
+        ) { RolePicker(role) { role = it } }
+    }
+    if (renaming) {
+        var name by rememberSaveable { mutableStateOf(household.name) }
+        Sheet(
+            stringResource(R.string.shell_rename),
+            onDismiss = { renaming = false },
+            save = stringResource(R.string.shell_save),
+            canSave = name.isNotBlank(),
+            onSave = {
+                renaming = false
+                scope.model.administer { core, here -> core.renameHousehold(here.id, name.trim()) }
+            },
+        ) { Field(name, { name = it }, stringResource(R.string.shell_household_name), first = true) }
+    }
+    open?.let { MemberSheet(scope, it, onDismiss = { open = null }) }
+    if (leaving) {
+        val last = household.members.size == 1
+        Sheet(
+            stringResource(R.string.shell_leave_question, household.name),
+            onDismiss = { leaving = false },
+            save = stringResource(R.string.shell_leave),
+            onSave = {
+                leaving = false
+                scope.model.administer { core, here -> core.leaveHousehold(here.id) }
+            },
         ) {
-            Choices(stringResource(R.string.shell_invite_role)) {
-                for (option in MemberRole.entries) Choice(roleName(option), role == option, { role = option })
-            }
-            Text(
-                stringResource(
-                    when (role) {
-                        MemberRole.ADMIN -> R.string.shell_role_admin_text
-                        MemberRole.ADULT -> R.string.shell_role_adult_text
-                        MemberRole.TEEN -> R.string.shell_role_teen_text
-                        MemberRole.CHILD -> R.string.shell_role_child_text
-                        MemberRole.GUEST -> R.string.shell_role_guest_text
-                    },
-                ),
-                style = MaterialTheme.typography.bodyMedium,
-                color = Look.tones.inkSoft,
-            )
+            Text(stringResource(if (last) R.string.shell_leave_last else R.string.shell_leave_text), style = MaterialTheme.typography.bodyLarge)
         }
+    }
+}
+
+/** What an admin can do about somebody. Removing is asked twice, for it cannot be taken back. */
+@Composable
+private fun MemberSheet(scope: Scope, member: MemberInfo, onDismiss: () -> Unit) {
+    var role by rememberSaveable { mutableStateOf(member.role) }
+    var removing by rememberSaveable { mutableStateOf(false) }
+    val name = member.name.substringBefore(' ')
+    if (removing) {
+        Sheet(
+            stringResource(R.string.shell_remove_question, name),
+            onDismiss,
+            save = stringResource(R.string.shell_remove),
+            onSave = {
+                onDismiss()
+                scope.model.administer { core, here -> core.removeMember(here.id, member.personId) }
+            },
+        ) { Text(stringResource(R.string.shell_remove_text, name), style = MaterialTheme.typography.bodyLarge) }
+        return
+    }
+    Sheet(
+        member.name,
+        onDismiss,
+        save = stringResource(R.string.shell_save),
+        canSave = role != member.role,
+        onSave = {
+            onDismiss()
+            scope.model.administer { core, here -> core.setRole(here.id, member.personId, role) }
+        },
+    ) {
+        RolePicker(role) { role = it }
+        SideButton(stringResource(R.string.shell_remove), { removing = true }, wide = true, icon = Icons.Filled.PersonRemove)
     }
 }
 

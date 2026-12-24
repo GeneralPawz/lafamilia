@@ -43,6 +43,8 @@ private class DemoServer(private val household: Boolean) : Transport {
                 """{"access_token":"lfa_a","token_type":"Bearer","expires_in":900,"refresh_token":"lfr_r"}"""
             "/v1/me" -> """{"person_id":"ada","name":"Ada Lovelace","email":"ada@example.org","instance_admin":true}"""
             "/v1/households" -> if (household) HOUSEHOLDS else """{"households":[]}"""
+            "/v1/households/h1/invitations" ->
+                """{"invitations":[{"id":"i1","role":"guest","created_ms":${now()},"expires_ms":${now() + 6 * 86_400_000L},"created_by":"ada","created_by_name":"Ada Lovelace"}]}"""
             "/v1/sync" -> {
                 val asked = JSONObject(String(request.body!!))
                 """{"changes":[],"cursor":${asked.getLong("cursor")},"more":false}"""
@@ -51,6 +53,8 @@ private class DemoServer(private val household: Boolean) : Transport {
         }
         return HttpResponse(200u, listOf(HttpHeader("content-type", "application/json")), answer.toByteArray())
     }
+
+    private fun now() = System.currentTimeMillis()
 
     private companion object {
         const val HOUSEHOLDS = """{"households":[{"id":"h1","name":"Familie Lovelace","role":"admin","members":[

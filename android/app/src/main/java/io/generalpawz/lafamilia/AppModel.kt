@@ -143,6 +143,19 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         _state.update { it.copy(invitation = invitation) }
     }
 
+    /**
+     * Changes the household itself: its name, who belongs to it and as
+     * what. That is the server's to do, so it needs a connection and cannot
+     * be taken back by [undo].
+     */
+    fun administer(onDone: () -> Unit = {}, block: suspend (Core, HouseholdInfo) -> Unit) {
+        val household = _state.value.household ?: return
+        run(Busy.Working) { core ->
+            block(core, household)
+            withContext(Dispatchers.Main) { onDone() }
+        }
+    }
+
     fun closeInvitation() = _state.update { it.copy(invitation = null) }
 
     fun clearError() = _state.update { it.copy(error = null) }

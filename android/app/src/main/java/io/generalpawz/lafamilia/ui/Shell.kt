@@ -365,6 +365,7 @@ fun shellProblem(state: UiState): String? = when (val error = state.error) {
     is CoreException.Server -> when (error.code) {
         "invalid_invitation" -> stringResource(R.string.shell_invitation_failed)
         "forbidden" -> stringResource(R.string.shell_not_allowed)
+        "last_admin" -> stringResource(R.string.shell_last_admin)
         else -> stringResource(R.string.app_error_generic, "${error.status} ${error.code}")
     }
     else -> stringResource(R.string.app_error_generic, error.message ?: "")
