@@ -2,25 +2,31 @@
 
 use std::fmt;
 
+use ed25519_dalek::{Signer, SigningKey, VerifyingKey};
+use hkdf::Hkdf;
 use hpke::kem::X25519HkdfSha256;
 use hpke::{Deserializable, Serializable};
+use sha2::Sha256;
 use zeroize::Zeroizing;
 
 use crate::CryptoError;
-use crate::context::{b64, random, unb64};
+use crate::context::{b64, ctx, random, unb64};
 
 pub(crate) type Kem = X25519HkdfSha256;
 
-/// An X25519 public key.
+const SIGN_LABEL: &[u8] = b"lafamilia/sign/1";
+
+/// A person's public key: the X25519 key that receives vault keys, then the
+/// Ed25519 key that checks what they sign. 64 bytes, 86 characters as text.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PublicKey([u8; 32]);
+pub struct PublicKey([u8; 64]);
 
 impl PublicKey {
-    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+    pub fn from_bytes(bytes: [u8; 64]) -> Self {
         Self(bytes)
     }
 
-    pub fn as_bytes(&self) -> &[u8; 32] {
+    pub fn as_bytes(&self) -> &[u8; 64] {
         &self.0
     }
 
@@ -29,13 +35,25 @@ impl PublicKey {
         b64(&self.0)
     }
 
+    /// Checks the length only: whether the Ed25519 half is a point shows
+    /// when something is verified with it.
     pub fn from_text(text: &str) -> Result<Self, CryptoError> {
-        let bytes: [u8; 32] = unb64(text)?.try_into().map_err(|_| CryptoError::Format)?;
+        let bytes: [u8; 64] = unb64(text)?.try_into().map_err(|_| CryptoError::Format)?;
         Ok(Self(bytes))
     }
 
-    pub(crate) fn to_hpke(self) -> Result<<Kem as hpke::Kem>::PublicKey, CryptoError> {
-        <Kem as hpke::Kem>::PublicKey::from_bytes(&self.0).map_err(|_| CryptoError::Format)
+    /// The half that receives keys.
+    pub(crate) fn seal_key(&self) -> SealKey {
+        let mut half = [0u8; 32];
+        half.copy_from_slice(&self.0[..32]);
+        SealKey(half)
+    }
+
+    /// The half that checks signatures.
+    pub(crate) fn verifying_key(&self) -> Result<VerifyingKey, CryptoError> {
+        let mut half = [0u8; 32];
+        half.copy_from_slice(&self.0[32..]);
+        VerifyingKey::from_bytes(&half).map_err(|_| CryptoError::Open)
     }
 }
 
@@ -45,10 +63,36 @@ impl fmt::Debug for PublicKey {
     }
 }
 
-/// A person's X25519 key pair.
+/// An X25519 public key alone: what a key is sealed to. The link's one-time
+/// key is only this, since nobody checks a signature of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SealKey([u8; 32]);
+
+impl SealKey {
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub(crate) fn to_text(self) -> String {
+        b64(&self.0)
+    }
+
+    pub(crate) fn from_text(text: &str) -> Result<Self, CryptoError> {
+        let bytes: [u8; 32] = unb64(text)?.try_into().map_err(|_| CryptoError::Format)?;
+        Ok(Self(bytes))
+    }
+
+    pub(crate) fn to_hpke(self) -> Result<<Kem as hpke::Kem>::PublicKey, CryptoError> {
+        <Kem as hpke::Kem>::PublicKey::from_bytes(&self.0).map_err(|_| CryptoError::Format)
+    }
+}
+
+/// A person's key pair: X25519 to receive keys, and an Ed25519 key derived
+/// from the same secret to sign.
 #[derive(Clone)]
 pub struct Identity {
     secret: Zeroizing<[u8; 32]>,
+    signing: SigningKey,
     public: PublicKey,
 }
 
@@ -59,7 +103,9 @@ impl Identity {
 
     /// Builds the pair from a secret scalar. The scalar is clamped as RFC
     /// 7748 demands, and [`Identity::secret`] gives the clamped bytes, so
-    /// that what is stored and sealed is the one canonical form.
+    /// that what is stored and sealed is the one canonical form. The signing
+    /// key comes from the clamped bytes, so the secret alone is enough to
+    /// keep.
     pub fn from_secret(secret: [u8; 32]) -> Result<Self, CryptoError> {
         let mut secret = Zeroizing::new(secret);
         secret[0] &= 248;
@@ -67,8 +113,19 @@ impl Identity {
         secret[31] |= 64;
         let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(secret.as_slice())
             .map_err(|_| CryptoError::Format)?;
-        let public = PublicKey(<Kem as hpke::Kem>::sk_to_pk(&sk).to_bytes().into());
-        Ok(Self { secret, public })
+        let mut seed = Zeroizing::new([0u8; 32]);
+        Hkdf::<Sha256>::new(None, secret.as_slice())
+            .expand(&ctx(&[SIGN_LABEL])?, seed.as_mut_slice())
+            .map_err(|_| CryptoError::Format)?;
+        let signing = SigningKey::from_bytes(&seed);
+        let mut public = [0u8; 64];
+        public[..32].copy_from_slice(&<Kem as hpke::Kem>::sk_to_pk(&sk).to_bytes());
+        public[32..].copy_from_slice(&signing.verifying_key().to_bytes());
+        Ok(Self {
+            secret,
+            signing,
+            public: PublicKey(public),
+        })
     }
 
     pub fn secret(&self) -> &[u8; 32] {
@@ -77,6 +134,10 @@ impl Identity {
 
     pub fn public(&self) -> &PublicKey {
         &self.public
+    }
+
+    pub(crate) fn sign(&self, message: &[u8]) -> [u8; 64] {
+        self.signing.sign(message).to_bytes()
     }
 
     pub(crate) fn to_hpke(
@@ -90,7 +151,7 @@ impl Identity {
     > {
         let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(self.secret.as_slice())
             .map_err(|_| CryptoError::Format)?;
-        let pk = self.public.to_hpke()?;
+        let pk = self.public.seal_key().to_hpke()?;
         Ok((sk, pk))
     }
 }
@@ -162,7 +223,24 @@ mod tests {
         let id = Identity::generate().unwrap();
         let text = id.public().to_text();
         assert_eq!(PublicKey::from_text(&text).unwrap(), *id.public());
+        assert_eq!(text.len(), 86);
         assert!(PublicKey::from_text("abc").is_err());
         assert!(PublicKey::from_text(&format!("{text}=")).is_err());
+        // The old 32-byte form is not a key any more.
+        assert!(PublicKey::from_text(&b64(&id.public().as_bytes()[..32])).is_err());
+    }
+
+    #[test]
+    fn the_signing_key_follows_from_the_secret() {
+        let a = Identity::from_secret([0x11; 32]).unwrap();
+        let again = Identity::from_secret(*a.secret()).unwrap();
+        assert_eq!(a.public(), again.public());
+        assert_ne!(a.public().as_bytes()[..32], a.public().as_bytes()[32..]);
+        let signature = ed25519_dalek::Signature::from_bytes(&a.sign(b"text"));
+        a.public()
+            .verifying_key()
+            .unwrap()
+            .verify_strict(b"text", &signature)
+            .unwrap();
     }
 }

@@ -9,7 +9,7 @@ use hpke::{Deserializable, OpModeR, OpModeS, Serializable, setup_receiver, setup
 use zeroize::Zeroizing;
 
 use crate::context::{NONCE, TAG, VERSION, box_open, box_seal, ctx, random};
-use crate::keys::Kem;
+use crate::keys::{Kem, SealKey};
 use crate::{CryptoError, Identity, PublicKey, VaultKey};
 
 /// The HPKE suite, named once so that the tests open the RFC's vectors
@@ -51,7 +51,7 @@ impl GrantPlace<'_> {
 /// the system is asked first.
 pub(crate) fn hpke_seal(
     mode: &OpModeS<Kem>,
-    to: &PublicKey,
+    to: &SealKey,
     info: &[u8],
     plain: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
@@ -95,7 +95,7 @@ pub fn seal_grant(
     plain.push(area);
     plain.extend_from_slice(key.as_bytes());
     let mode = OpModeS::Auth(sender.to_hpke()?);
-    let sealed = hpke_seal(&mode, to, &at.info()?, &plain)?;
+    let sealed = hpke_seal(&mode, &to.seal_key(), &at.info()?, &plain)?;
     let mut out = vec![VERSION];
     out.extend_from_slice(&sealed);
     Ok(out)
@@ -113,7 +113,7 @@ pub fn open_grant(
     if sealed[0] != VERSION {
         return Err(CryptoError::Version);
     }
-    let mode = OpModeR::Auth(sender.to_hpke()?);
+    let mode = OpModeR::Auth(sender.seal_key().to_hpke()?);
     let plain = hpke_open(&mode, me, &at.info()?, &sealed[1..])?;
     let (area, key) = plain.split_first().ok_or(CryptoError::Format)?;
     let key: [u8; 32] = key.try_into().map_err(|_| CryptoError::Format)?;

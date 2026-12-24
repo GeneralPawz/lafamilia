@@ -3,7 +3,7 @@
 //! A person has one public key and one box that their recovery key opens.
 //! The server keeps both as text and reads neither: everything here is sealed
 //! on the phones (docs/health-vaults.md, sections 2 and 4). The checks are of
-//! shape only: a key is 32 bytes, a box has the version and length of its
+//! shape only: a key is 64 bytes, a box has the version and length of its
 //! format. Nothing sealed is ever written to the log.
 
 use axum::Json;

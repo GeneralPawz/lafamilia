@@ -235,3 +235,50 @@ proptest! {
         prop_assert_eq!(read_all(&key, &slots), plain);
     }
 }
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    #[test]
+    fn a_signed_roster_reads_back_and_a_changed_one_does_not(
+        readers in 0..5usize,
+        subject in "[a-z]{1,12}",
+        flip in any::<prop::sample::Index>(),
+    ) {
+        let keeper = Identity::generate().unwrap();
+        let mut members = vec![RosterMember {
+            person: "keeper".to_owned(),
+            key: keeper.public().to_text(),
+            manages: true,
+            given: true,
+        }];
+        for i in 0..readers {
+            members.push(RosterMember {
+                person: format!("reader{i}"),
+                key: Identity::generate().unwrap().public().to_text(),
+                manages: false,
+                given: i % 2 == 0,
+            });
+        }
+        let vault = "00000000000000000000000000000001";
+        let roster = Roster {
+            v: 1,
+            vault: vault.to_owned(),
+            subject,
+            epoch: 1,
+            previous: String::new(),
+            key_check: key_check(&VaultKey::generate().unwrap(), 1, vault, 1).unwrap(),
+            signer: "keeper".to_owned(),
+            members,
+        };
+        let (text, signature) = roster.sign(&keeper).unwrap();
+        let chain = read_chain([(text.as_str(), signature.as_str())]).unwrap();
+        prop_assert_eq!(&chain.rosters, &[roster]);
+        let mut bytes = text.clone().into_bytes();
+        let at = flip.index(bytes.len());
+        bytes[at] ^= 1;
+        if let Ok(bad) = String::from_utf8(bytes) {
+            prop_assert!(read_chain([(bad.as_str(), signature.as_str())]).is_err());
+        }
+    }
+}

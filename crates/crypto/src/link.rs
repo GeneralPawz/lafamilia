@@ -11,6 +11,7 @@ use zeroize::Zeroizing;
 
 use crate::context::{VERSION, ctx, hex, is_padded_len, pad, unpad};
 use crate::grant::{hpke_open, hpke_seal};
+use crate::keys::SealKey;
 use crate::{CryptoError, Identity, PublicKey};
 
 const LINK_LABEL: &[u8] = b"lafamilia/link/1";
@@ -18,11 +19,11 @@ const LINK_ID_LABEL: &[u8] = b"lafamilia/link-id/1";
 const LINK_PREFIX: &str = "lafamilia-link:";
 const VERIFY_PREFIX: &str = "lafamilia-verify:";
 
-fn info(person: &str, pk: &PublicKey) -> Result<Vec<u8>, CryptoError> {
+fn info(person: &str, pk: &SealKey) -> Result<Vec<u8>, CryptoError> {
     ctx(&[LINK_LABEL, person.as_bytes(), pk.as_bytes()])
 }
 
-fn id_of(pk: &PublicKey) -> Result<String, CryptoError> {
+fn id_of(pk: &SealKey) -> Result<String, CryptoError> {
     Ok(hex(&Sha256::digest(ctx(&[LINK_ID_LABEL, pk.as_bytes()])?)))
 }
 
@@ -42,13 +43,13 @@ impl LinkOffer {
 
     /// What the QR shows.
     pub fn text(&self) -> String {
-        format!("{LINK_PREFIX}1:{}", self.0.public().to_text())
+        format!("{LINK_PREFIX}1:{}", self.0.public().seal_key().to_text())
     }
 
     /// Where the relay keeps the sealed payload: the hex of a hash, so the
     /// server never sees the ephemeral key.
     pub fn id(&self) -> Result<String, CryptoError> {
-        id_of(self.0.public())
+        id_of(&self.0.public().seal_key())
     }
 
     pub fn open(&self, person: &str, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>, CryptoError> {
@@ -61,7 +62,7 @@ impl LinkOffer {
         let padded = hpke_open(
             &OpModeR::Base,
             &self.0,
-            &info(person, self.0.public())?,
+            &info(person, &self.0.public().seal_key())?,
             &sealed[1..],
         )?;
         unpad(padded)
@@ -70,13 +71,13 @@ impl LinkOffer {
 
 /// The old phone's side: what it scanned.
 #[derive(Debug, Clone, Copy)]
-pub struct LinkTarget(PublicKey);
+pub struct LinkTarget(SealKey);
 
 impl LinkTarget {
     pub fn parse(text: &str) -> Result<Self, CryptoError> {
         let rest = text.strip_prefix(LINK_PREFIX).ok_or(CryptoError::Format)?;
         let key = rest.strip_prefix("1:").ok_or(CryptoError::Version)?;
-        Ok(Self(PublicKey::from_text(key)?))
+        Ok(Self(SealKey::from_text(key)?))
     }
 
     pub fn id(&self) -> Result<String, CryptoError> {

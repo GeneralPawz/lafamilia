@@ -19,6 +19,7 @@ mod grant;
 mod keys;
 mod link;
 mod recovery;
+mod roster;
 #[cfg(test)]
 mod vectors;
 
@@ -27,6 +28,7 @@ pub use grant::{GrantPlace, open_grant, open_previous, seal_grant, seal_previous
 pub use keys::{Identity, PublicKey, VaultKey};
 pub use link::{LinkOffer, LinkTarget, read_verify_text, verify_text};
 pub use recovery::{RecoveryKey, open_identity, seal_identity};
+pub use roster::{Chain, Roster, RosterMember, key_check, read_chain};
 pub use zeroize::Zeroizing;
 
 /// Why a seal, an open or a parse failed. Deliberately coarse: an attacker

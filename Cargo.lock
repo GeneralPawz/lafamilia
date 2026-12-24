@@ -1601,11 +1601,13 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "chacha20poly1305",
+ "ed25519-dalek",
  "getrandom 0.4.4",
  "hkdf",
  "hpke",
  "lafamilia-sync",
  "proptest",
+ "serde",
  "serde_json",
  "sha2 0.11.3",
  "subtle",

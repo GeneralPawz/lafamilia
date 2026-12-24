@@ -122,7 +122,11 @@ impl fmt::Debug for RecoveryKey {
 }
 
 fn identity_aad(person: &str, public: &PublicKey) -> Result<Vec<u8>, CryptoError> {
-    ctx(&[IDENTITY_LABEL, person.as_bytes(), public.as_bytes()])
+    ctx(&[
+        IDENTITY_LABEL,
+        person.as_bytes(),
+        public.seal_key().as_bytes(),
+    ])
 }
 
 pub fn seal_identity(r: &RecoveryKey, person: &str, id: &Identity) -> Result<Vec<u8>, CryptoError> {

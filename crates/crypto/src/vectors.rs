@@ -4,14 +4,14 @@
 use hpke::{Deserializable, OpModeR, setup_receiver};
 use sha2::{Digest, Sha256};
 
-use crate::context::hex;
+use crate::context::{b64, hex};
 use crate::entry::seal_entry_with;
 use crate::grant::{SuiteAead, SuiteKdf, seal_previous_with};
-use crate::keys::Kem;
+use crate::keys::{Kem, SealKey};
 use crate::recovery::seal_identity_with;
 use crate::{
-    EntryPlace, GrantPlace, Identity, LinkOffer, PublicKey, RecoveryKey, VaultKey, open_entry,
-    open_grant, open_identity, open_previous,
+    EntryPlace, GrantPlace, Identity, LinkOffer, RecoveryKey, VaultKey, open_entry, open_grant,
+    open_identity, open_previous,
 };
 
 const VAULT: &str = "00000000000000000000000000000001";
@@ -40,16 +40,17 @@ fn key(byte: u8) -> VaultKey {
 
 #[test]
 fn the_public_keys() {
+    // The X25519 half is what the keys were before the signing key.
     assert_eq!(
-        hex(id(0x11).public().as_bytes()),
+        hex(&id(0x11).public().as_bytes()[..32]),
         "7b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f13"
     );
     assert_eq!(
-        hex(id(0x22).public().as_bytes()),
+        hex(&id(0x22).public().as_bytes()[..32]),
         "0faa684ed28867b97f4a6a2dee5df8ce974e76b7018e3f22a1c4cf2678570f20"
     );
     assert_eq!(
-        hex(id(0x33).public().as_bytes()),
+        hex(&id(0x33).public().as_bytes()[..32]),
         "7b0d47d93427f8311160781c7c733fd89f88970aef490d8aa0ee19a4cb8a1b14"
     );
 }
@@ -174,11 +175,10 @@ fn rfc_9180_a_2_1_and_a_2_3() {
         "f7674cc8cd7baa5872d1f33dbaffe3314239f6197ddf5ded1746760bfc847e0e",
     ))
     .unwrap();
-    let sender = PublicKey::from_bytes(
-        unhex("f0f4f9e96c54aeed3f323de8534fffd7e0577e4ce269896716bcb95643c8712b")
-            .try_into()
-            .unwrap(),
-    );
+    let sender = SealKey::from_text(&b64(&unhex(
+        "f0f4f9e96c54aeed3f323de8534fffd7e0577e4ce269896716bcb95643c8712b",
+    )))
+    .unwrap();
     let mode = OpModeR::Auth(sender.to_hpke().unwrap());
     let mut ctx = setup_receiver::<SuiteAead, SuiteKdf, Kem>(&mode, &sk, &enc, &info).unwrap();
     let ct = unhex(
