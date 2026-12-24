@@ -227,7 +227,7 @@ private fun ShareSheet(
                     Text(stringResource(R.string.health_changed_text, member.name.substringBefore(' ')), style = MaterialTheme.typography.bodyMedium)
                     SideButton(stringResource(R.string.health_changed_accept), {
                         coroutines.launch {
-                            scope.model.read { core, _ -> core.healthAcceptKey(member.personId) }
+                            scope.model.read { core, _ -> member.key?.let { core.healthAcceptKey(member.personId, it) } }
                             onChange()
                         }
                     }, enabled = busy == null)
