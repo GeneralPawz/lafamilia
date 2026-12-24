@@ -269,6 +269,15 @@ pub enum CoreError {
     /// Something about the health records' keys, as the app should tell it.
     #[error("health: {problem}")]
     Health { problem: HealthProblem },
+    /// The phone holds the health records of somebody else than the person
+    /// who signed in, perhaps the only copy. Nothing was changed, and the
+    /// sign-in is dropped. Ask the person; if they agree, call
+    /// `allow_health_wipe` and sign in again.
+    #[error("this phone holds the health records of {name}")]
+    HealthOfOther {
+        /// Whose they are, as they last signed in; empty if not known.
+        name: String,
+    },
 }
 
 impl From<StoreError> for CoreError {
@@ -521,6 +530,7 @@ impl Core {
         if known.is_some_and(|known| known.url != server.url) {
             let mut tokens = self.tokens.lock().await;
             self.clear_session(&mut tokens, Ending::Involuntary)?;
+            self.local.forget_generation()?;
         }
         self.local.set(KEY_SERVER, &server)?;
         // A scanned invitation waits until somebody is signed in.
@@ -534,6 +544,7 @@ impl Core {
     pub async fn forget_server(&self) -> Result<(), CoreError> {
         let mut tokens = self.tokens.lock().await;
         self.clear_session(&mut tokens, Ending::Voluntary)?;
+        self.local.forget_generation()?;
         self.local.remove(KEY_SERVER)
     }
 
@@ -634,7 +645,15 @@ impl Core {
         self.keep(&mut tokens, answer)?;
         drop(tokens);
 
-        let account = self.refresh_account().await?;
+        let account = match self.refresh_account().await {
+            Err(error @ CoreError::HealthOfOther { .. }) => {
+                // The code is spent and cannot be used again: the new tokens
+                // are given up, and signing in starts afresh.
+                self.drop_new_sign_in().await;
+                return Err(error);
+            }
+            other => other?,
+        };
         self.use_pending_invitation().await;
         Ok(account)
     }
@@ -655,6 +674,7 @@ impl Core {
         // none of it.
         self.health_signed_in(&account)?;
         self.local.set(KEY_ACCOUNT, &account)?;
+        self.health_note_name(&account)?;
         Ok(account)
     }
 
@@ -681,6 +701,28 @@ impl Core {
 }
 
 impl Core {
+    /// Gives up a sign-in that just finished, without touching anything of
+    /// the family or the health records: its tokens are revoked as far as the
+    /// server can be reached, and forgotten either way.
+    async fn drop_new_sign_in(&self) {
+        let mut tokens = self.tokens.lock().await;
+        let refresh = match tokens.unsaved_refresh.clone() {
+            Some(token) => Some(token),
+            None => self.secrets.get(SECRET_REFRESH.to_owned()).ok().flatten(),
+        };
+        if let (Some(refresh), Ok(server)) = (refresh, self.server()) {
+            let form = [
+                ("token", refresh.as_str()),
+                ("client_id", self.config.client_id.as_str()),
+            ];
+            let _ = self
+                .send("POST", &server.revocation_endpoint, None, Some(&form))
+                .await;
+        }
+        *tokens = Tokens::default();
+        let _ = self.secrets.remove(SECRET_REFRESH.to_owned());
+    }
+
     pub(crate) fn server(&self) -> Result<StoredServer, CoreError> {
         self.local
             .get::<StoredServer>(KEY_SERVER)?

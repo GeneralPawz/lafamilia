@@ -173,6 +173,8 @@ pub struct Reminder {
     pub place: String,
     pub start_ms: i64,
     pub all_day: bool,
+    /// Whose medicine it is, for a medication; empty for everything else.
+    pub person: String,
 }
 
 /// A secret link to the calendar, for another calendar app.
@@ -477,6 +479,7 @@ impl Core {
                 place: String::new(),
                 start_ms: at_ms,
                 all_day: task.time.is_none(),
+                person: String::new(),
             });
         }
         Ok(reminders)
@@ -583,6 +586,7 @@ impl Core {
                     place: String::new(),
                     start_ms: ms_of(due.valid_until),
                     all_day: true,
+                    person: String::new(),
                 });
             }
         }
@@ -950,6 +954,7 @@ impl Core {
                 place: alarm.place,
                 start_ms: alarm.start_ms,
                 all_day: alarm.all_day,
+                person: String::new(),
             })
             .chain(self.outside_reminders(&space, &person, from_ms, to_ms, zone)?)
             .chain(self.task_reminders(&space, &person, from_ms, to_ms, zone)?)

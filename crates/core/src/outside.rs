@@ -393,6 +393,7 @@ impl Core {
                             place: occurrence.place.clone(),
                             start_ms: shown.start_ms,
                             all_day: shown.all_day,
+                            person: String::new(),
                         });
                     }
                 }

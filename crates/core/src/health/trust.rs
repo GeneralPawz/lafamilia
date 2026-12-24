@@ -79,41 +79,82 @@ pub(crate) fn signed_by(chain: &Chain, person: &str, key: &str) -> bool {
 ///    remembered with the digest remembered, else `WentBack`.
 /// 3. A roster was signed by this person's own key: accepted. That covers
 ///    one's own vaults after recovery.
-/// 4. The phone remembers other vaults of the same person: one of the
-///    chain's signers must be somebody (person and key) who kept one of
-///    them. The same person with another key is `KeyChanged`, anybody else
-///    `Untrusted`.
+/// 4. The phone remembers who kept the vaults of this subject, now or when
+///    it last let go of them: one of the chain's signers must be somebody
+///    (person and key) who kept one of them. The same person with another
+///    key is `KeyChanged`, anybody else `Untrusted`.
 /// 5. First contact, the accepted limit: the signer of the newest roster
 ///    must match the pin of that person; with no pin the key is pinned,
 ///    unverified.
+/// 6. Every roster the phone has not vetted (those after the remembered
+///    epoch, or after the last one this person signed) must be signed with
+///    the key pinned for its signer: a person who started over, or a key
+///    that was replaced, no longer signs (`KeyChanged`).
 ///
 /// On acceptance the memory of the vault is written, and members that a
 /// roster of this person's own signing lists, and that have no pin, are
 /// pinned unverified, newest roster first.
 pub(crate) fn judge(vault: &Vault, pins: &mut Pins) -> Result<Chain, HealthProblem> {
     let chain = read(vault)?;
-    if let Some(memory) = pins.vaults.get(&vault.id) {
+    let vetted = if let Some(memory) = pins.vaults.get(&vault.id) {
         let seen = (memory.epoch as usize)
             .checked_sub(1)
             .and_then(|at| chain.digests.get(at));
         if seen != Some(&memory.digest) {
             return Err(HealthProblem::WentBack);
         }
-    } else if !signed_by(&chain, &pins.person, &pins.key) {
-        known_signer(&chain, vault, pins)?;
-    }
+        memory.epoch as usize
+    } else {
+        if !signed_by(&chain, &pins.person, &pins.key) {
+            known_signer(&chain, vault, pins)?;
+        }
+        0
+    };
+    let mine = chain
+        .rosters
+        .iter()
+        .rposition(|roster| roster.signer == pins.person && signer_key(roster) == pins.key)
+        .map_or(0, |at| at + 1);
+    check_signers(&chain, vetted.max(mine), pins)?;
     remember(&chain, vault, pins);
     Ok(chain)
+}
+
+/// Rule 6 of [`judge`]: the rosters from index `from` on are signed with
+/// the keys pinned for their signers.
+fn check_signers(chain: &Chain, from: usize, pins: &Pins) -> Result<(), HealthProblem> {
+    for roster in chain.rosters.iter().skip(from) {
+        let key = signer_key(roster);
+        let pinned = if roster.signer == pins.person {
+            Some(pins.key.as_str())
+        } else {
+            pins.pins.get(&roster.signer).map(|pin| pin.key.as_str())
+        };
+        if pinned.is_some_and(|pinned| pinned != key) {
+            return Err(HealthProblem::KeyChanged);
+        }
+    }
+    Ok(())
+}
+
+/// Who kept the vaults of `subject` as far as the phone remembers: those of
+/// the vaults it remembers, else those it remembered when it let go of
+/// them.
+fn known_keepers(pins: &Pins, subject: &str) -> BTreeMap<String, String> {
+    let mut known = BTreeMap::new();
+    for memory in pins.vaults.values().filter(|m| m.subject == subject) {
+        known.extend(memory.keepers.clone());
+    }
+    if known.is_empty() {
+        known = pins.keepers_of.get(subject).cloned().unwrap_or_default();
+    }
+    known
 }
 
 /// Steps 4 and 5 of [`judge`], for a vault the phone has not seen and none
 /// of whose rosters it signed itself.
 fn known_signer(chain: &Chain, vault: &Vault, pins: &mut Pins) -> Result<(), HealthProblem> {
-    let others: Vec<&VaultMemory> = pins
-        .vaults
-        .values()
-        .filter(|memory| memory.subject == vault.person_id)
-        .collect();
+    let others = known_keepers(pins, &vault.person_id);
     let signers = || {
         chain
             .rosters
@@ -122,12 +163,9 @@ fn known_signer(chain: &Chain, vault: &Vault, pins: &mut Pins) -> Result<(), Hea
     };
     if !others.is_empty() {
         let kept = |person: &str, key: Option<&str>| {
-            others.iter().any(|memory| {
-                memory
-                    .keepers
-                    .get(person)
-                    .is_some_and(|known| key.is_none_or(|key| key == known))
-            })
+            others
+                .get(person)
+                .is_some_and(|known| key.is_none_or(|key| key == known))
         };
         return if signers().any(|(person, key)| kept(person, Some(key))) {
             Ok(())
@@ -174,6 +212,10 @@ fn remember(chain: &Chain, vault: &Vault, pins: &mut Pins) {
                 .collect(),
         },
     );
+    // What is known of the subject's keepers now is what stays when the
+    // vaults themselves are forgotten.
+    let keepers = known_keepers(pins, &vault.person_id);
+    pins.keepers_of.insert(vault.person_id.clone(), keepers);
     let (me, key) = (pins.person.clone(), pins.key.clone());
     for roster in chain.rosters.iter().rev() {
         if roster.signer != me || signer_key(roster) != key || key.is_empty() {
@@ -185,6 +227,21 @@ fn remember(chain: &Chain, vault: &Vault, pins: &mut Pins) {
             }
         }
     }
+}
+
+/// Whether this person has accepted a vault themself, not merely taken the
+/// server's word for it at first contact: it has a roster they signed, or one
+/// signed by somebody whose key they checked.
+pub(crate) fn accepted_by_self(pins: &Pins, vault: &Vault) -> bool {
+    let Ok(chain) = read(vault) else {
+        return false;
+    };
+    signed_by(&chain, &pins.person, &pins.key)
+        || chain.rosters.iter().any(|roster| {
+            pins.pins
+                .get(&roster.signer)
+                .is_some_and(|pin| pin.verified && pin.key == signer_key(roster))
+        })
 }
 
 /// How many rosters of `held` the listed vault shows, if it shows a true
@@ -208,51 +265,103 @@ fn kept_by_me(pins: &Pins, vault: &str) -> bool {
             .is_some_and(|memory| memory.keepers.get(&pins.person) == Some(&pins.key))
 }
 
+/// Whether the listed grant or box is there and could be one: base64url
+/// text. What it opens is another matter.
+fn shaped(text: &Option<String>) -> bool {
+    use base64::Engine;
+    text.as_ref().is_some_and(|text| {
+        !text.is_empty()
+            && base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(text)
+                .is_ok()
+    })
+}
+
+/// The listed vault, with the grant and the boxes of the one held when the
+/// listing has the same rosters and lacks them: the server hands them out,
+/// nobody signs them, and a listing that lost them must not take the key
+/// from the phone.
+fn with_held_parts(held: Option<&Kept>, mut listed: Vault) -> Vault {
+    let Some(held) = held.filter(|held| held.trusted) else {
+        return listed;
+    };
+    let same = held.vault.epochs.len() == listed.epochs.len()
+        && held
+            .vault
+            .epochs
+            .iter()
+            .zip(&listed.epochs)
+            .all(|(a, b)| a.roster == b.roster && a.signature == b.signature);
+    if !same {
+        return listed;
+    }
+    if !shaped(&listed.grant) {
+        listed.grant.clone_from(&held.vault.grant);
+    }
+    for (new, old) in listed.epochs.iter_mut().zip(&held.vault.epochs) {
+        if new.previous.is_some() && !shaped(&new.previous) {
+            new.previous.clone_from(&old.previous);
+        }
+    }
+    listed
+}
+
 /// Takes the server's listing in. An entry that is accepted replaces the
 /// one held. One that is refused never replaces a good one: the phone keeps
 /// it and notes the problem. A vault that left the listing is kept, as
 /// `Missing`, if this person keeps it; otherwise it is dropped, and the
 /// memory of it stays.
+///
+/// Vaults are judged with those this person signed first, so that a made-up
+/// vault listed before them cannot be the one that tells the phone who the
+/// keepers are. The order they are kept in is the order they were first
+/// accepted in: of two vaults of one person and area the earlier is the
+/// vault.
 pub(crate) fn take_listing(
     stored: &mut Stored,
     listed: Vec<Vault>,
     household_spaces: &HashSet<String>,
 ) -> Vec<Effect> {
     let mut effects = Vec::new();
+    let old_order: Vec<String> = stored.kept.iter().map(|k| k.vault.id.clone()).collect();
     let mut held: BTreeMap<String, Kept> = std::mem::take(&mut stored.kept)
         .into_iter()
         .map(|kept| (kept.vault.id.clone(), kept))
         .collect();
-    let mut order = Vec::new();
+    let mut seen = HashSet::new();
+    let mut vaults: Vec<Vault> = listed
+        .into_iter()
+        .filter(|vault| {
+            is_id(&vault.id)
+                && !household_spaces.contains(&vault.id)
+                && !stored.pins.gone.contains(&vault.id)
+                && seen.insert(vault.id.clone())
+        })
+        .collect();
+    let listed_ids: Vec<String> = vaults.iter().map(|v| v.id.clone()).collect();
+    let own = |vault: &Vault| {
+        read(vault).is_ok_and(|chain| signed_by(&chain, &stored.pins.person, &stored.pins.key))
+    };
+    // Stable: the server's order is kept within each group.
+    vaults.sort_by_key(|vault| !own(vault));
     let mut next = BTreeMap::new();
-    for vault in listed {
+    for vault in vaults {
         let id = vault.id.clone();
-        if !is_id(&id)
-            || household_spaces.contains(&id)
-            || stored.pins.gone.contains(&id)
-            || next.contains_key(&id)
-        {
-            continue;
-        }
-        order.push(id.clone());
         let before = held.remove(&id);
-        let kept = match before {
-            Some(kept) if kept.trusted && kept.problem.is_none() && kept.vault == vault => kept,
-            before => match judge(&vault, &mut stored.pins) {
-                Ok(_) => {
-                    if before.is_some_and(|kept| kept.problem.is_some()) {
-                        effects.push(Effect::ResetCursor(id.clone()));
-                    }
-                    Kept::accepted(vault)
+        let vault = with_held_parts(before.as_ref(), vault);
+        let kept = match judge(&vault, &mut stored.pins) {
+            Ok(_) => {
+                if before.is_some_and(|kept| kept.problem.is_some()) {
+                    effects.push(Effect::ResetCursor(id.clone()));
                 }
-                Err(problem) => refused(before, vault, problem),
-            },
+                Kept::accepted(vault)
+            }
+            Err(problem) => refused(before, vault, problem),
         };
         next.insert(id, kept);
     }
     for (id, kept) in held {
         if kept.trusted && kept_by_me(&stored.pins, &id) && !stored.pins.gone.contains(&id) {
-            order.push(id.clone());
             next.insert(
                 id,
                 Kept {
@@ -264,6 +373,8 @@ pub(crate) fn take_listing(
             effects.push(Effect::Forget(id));
         }
     }
+    // Those held come first, in the order they were, then the new ones.
+    let order: Vec<String> = old_order.into_iter().chain(listed_ids).collect();
     stored.kept = order
         .into_iter()
         .filter_map(|id| next.remove(&id))
@@ -327,9 +438,11 @@ pub(crate) fn rejudge(stored: &mut Stored) -> Vec<Effect> {
 /// Forgets what was remembered of a person's vaults whose only keeper was
 /// that person under another key: it cannot vouch for the new key.
 pub(crate) fn forget_old_key(pins: &mut Pins, person: &str, key: &str) {
-    pins.vaults.retain(|_, memory| {
-        !(memory.keepers.len() == 1 && memory.keepers.get(person).is_some_and(|known| known != key))
-    });
+    let only_old = |keepers: &BTreeMap<String, String>| {
+        keepers.len() == 1 && keepers.get(person).is_some_and(|known| known != key)
+    };
+    pins.vaults.retain(|_, memory| !only_old(&memory.keepers));
+    pins.keepers_of.retain(|_, keepers| !only_old(keepers));
 }
 
 #[cfg(test)]

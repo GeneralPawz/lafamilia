@@ -240,7 +240,12 @@ pub struct HealthMember {
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct VaultReader {
     pub person_id: String,
+    /// The name this phone pinned for them, else the server's, else the
+    /// first characters of their id.
     pub name: String,
+    /// They share a household with this person according to the server. If
+    /// not, the roster still lists them, and may hold the key.
+    pub known: bool,
     pub trust: KeyTrust,
     /// The roster lists them, but they hold no key of this epoch, or the
     /// key they hold now is not the one that was meant: share again.
@@ -259,8 +264,9 @@ pub struct HealthVault {
     /// `None` while no grant to this phone opens: the area is inside it.
     pub area: Option<HealthArea>,
     pub can_write: bool,
-    /// The members of the newest roster this phone accepted, without
-    /// oneself, and whether they keep the vault.
+    /// Every member of the newest roster this phone accepted, without
+    /// oneself, whether or not the server lists them in the household, and
+    /// whether they keep the vault.
     pub readers: Vec<VaultReader>,
     pub problem: Option<HealthProblem>,
     /// Entries of the vault that do not open here. They are skipped.
@@ -269,11 +275,15 @@ pub struct HealthVault {
 
 /// What this phone remembers: whose it is, its own public key, the keys of
 /// other people, how far it has seen each vault, and which vaults were
-/// erased.
+/// erased or let go of.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pins {
     /// Whose phone this is.
     pub person: String,
+    /// This person's name when they last signed in, to say whose health
+    /// records a phone holds when somebody else signs in.
+    #[serde(default)]
+    pub name: String,
     /// This person's own public key as text; empty until known.
     #[serde(default)]
     pub key: String,
@@ -281,15 +291,44 @@ pub(crate) struct Pins {
     pub pins: BTreeMap<String, Pin>,
     #[serde(default)]
     pub vaults: BTreeMap<String, VaultMemory>,
-    /// Vaults this person erased: a listing of them is not taken again.
+    /// Vaults this person erased or let go of: a listing of them is not
+    /// taken again.
     #[serde(default)]
     pub gone: BTreeSet<String>,
+    /// Who kept the vaults of each person last, and with which keys, also
+    /// when the vaults themselves are forgotten: so that forgetting never
+    /// leads back to a first contact. Only `health_forget_person` lets go.
+    #[serde(default)]
+    pub keepers_of: BTreeMap<String, BTreeMap<String, String>>,
+    /// How often a vault was repaired, to make a server that lies about it
+    /// use up its epochs no faster than a few a day.
+    #[serde(default)]
+    pub repairs: BTreeMap<String, Repairs>,
+    /// The names the server gives the people of the person's households
+    /// now. Not kept: read at the start of a step.
+    #[serde(skip)]
+    pub household: BTreeMap<String, String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Repairs {
+    /// The day, as days since 1970, of the count.
+    pub day: u64,
+    pub count: u8,
+}
+
+/// How often a vault is repaired in a day.
+pub(crate) const REPAIRS_PER_DAY: u8 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Pin {
     pub key: String,
     pub verified: bool,
+    /// The name the person had when the key was believed. Pinned people are
+    /// shown under it, and a server that gives their id another name, or
+    /// their name to another id, makes the key `Changed`.
+    #[serde(default)]
+    pub name: String,
 }
 
 /// How far this phone has seen one vault: the length of the chain, the
@@ -302,9 +341,42 @@ pub(crate) struct VaultMemory {
     pub keepers: BTreeMap<String, String>,
 }
 
+/// A name as it is compared: trimmed, spaces made one, lower case.
+fn normal(name: &str) -> String {
+    name.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// The first characters of an id, for somebody this phone knows no name of.
+pub(crate) fn short_id(id: &str) -> String {
+    id.chars().take(8).collect()
+}
+
 impl Pins {
+    /// Whether the server's names for the household's people do not fit
+    /// what was pinned: a pinned person has another name now, or is not in
+    /// the household any more, or somebody else carries the name of a
+    /// pinned person. Without any household nothing can be compared.
+    fn name_changed(&self, person: &str) -> bool {
+        if self.household.is_empty() {
+            return false;
+        }
+        let now = self.household.get(person).map(|name| normal(name));
+        match self.pins.get(person) {
+            Some(pin) if !pin.name.is_empty() => now.is_none_or(|now| now != normal(&pin.name)),
+            Some(_) => false,
+            None => now.is_some_and(|now| {
+                self.pins
+                    .iter()
+                    .any(|(other, pin)| other != person && normal(&pin.name) == now)
+            }),
+        }
+    }
+
     pub(crate) fn trust(&self, person: &str, server: Option<&str>) -> KeyTrust {
-        match (server, self.pins.get(person)) {
+        let by_key = match (server, self.pins.get(person)) {
             (None, _) => KeyTrust::NoKeys,
             (Some(_), None) => KeyTrust::New,
             (Some(server), Some(pin)) if pin.key == server => {
@@ -315,15 +387,34 @@ impl Pins {
                 }
             }
             (Some(_), Some(_)) => KeyTrust::Changed,
+        };
+        if by_key != KeyTrust::NoKeys && self.name_changed(person) {
+            KeyTrust::Changed
+        } else {
+            by_key
         }
     }
 
+    /// The name to show for somebody: the pinned one, else the server's,
+    /// else the start of their id.
+    pub(crate) fn display_name(&self, person: &str) -> String {
+        self.pins
+            .get(person)
+            .map(|pin| pin.name.as_str())
+            .filter(|name| !name.is_empty())
+            .or_else(|| self.household.get(person).map(String::as_str))
+            .map_or_else(|| short_id(person), str::to_owned)
+    }
+
+    /// Believes `key` for `person`, under the name the server gives them.
     pub(crate) fn pin(&mut self, person: &str, key: &str, verified: bool) {
+        let name = self.household.get(person).cloned().unwrap_or_default();
         self.pins.insert(
             person.to_owned(),
             Pin {
                 key: key.to_owned(),
                 verified,
+                name,
             },
         );
     }
@@ -344,6 +435,9 @@ impl Pins {
                     self.vaults.insert(vault, memory);
                 }
             }
+        }
+        for (person, keepers) in other.keepers_of {
+            self.keepers_of.entry(person).or_insert(keepers);
         }
         self.gone.extend(other.gone);
         for vault in &self.gone {
@@ -439,6 +533,20 @@ struct Loaded {
     from: Vault,
     trusted: bool,
     open: Result<Opened, HealthProblem>,
+    /// Another vault of the same person and area came before this one: the
+    /// first one accepted is the vault, a second one is not trusted. A
+    /// server that lists a made-up vault beside a true one gets nowhere.
+    duplicate: bool,
+}
+
+/// Whether two entries of a vault carry the same rosters: they can differ in
+/// the grant and the boxes, which the server hands out and nobody signs.
+fn same_rosters(a: &Vault, b: &Vault) -> bool {
+    a.epochs.len() == b.epochs.len()
+        && a.epochs
+            .iter()
+            .zip(&b.epochs)
+            .all(|(x, y)| x.roster == y.roster && x.signature == y.signature)
 }
 
 /// A record as read, with the versions of the outer record it was read at.
@@ -465,29 +573,56 @@ impl Session {
         }
     }
 
-    /// Opens the grants of the kept vaults that were not opened before.
-    pub(crate) fn load(&mut self, stored: &Stored) {
+    /// Opens the grants of the kept vaults that were not opened before. An
+    /// entry whose rosters are those of one already open, but whose grant or
+    /// boxes do not open, or open fewer epochs, is replaced by the one that
+    /// opened: a listing that only lost them must not cost the key.
+    pub(crate) fn load(&mut self, stored: &mut Stored) {
         self.loaded
             .retain(|id, _| stored.kept.iter().any(|kept| kept.vault.id == *id));
-        for kept in &stored.kept {
+        for kept in &mut stored.kept {
             let held = self.loaded.get(&kept.vault.id);
             if held.is_some_and(|l| l.from == kept.vault && l.trusted == kept.trusted) {
                 continue;
             }
-            self.cache.retain(|(id, _), _| *id != kept.vault.id);
             let open = if kept.trusted {
                 self.open_vault(&kept.vault, &stored.person)
             } else {
                 Err(kept.problem.unwrap_or(HealthProblem::Untrusted))
             };
+            let worse = |before: &Opened| match &open {
+                Err(_) => true,
+                Ok(now) => now.keys.len() < before.keys.len(),
+            };
+            if let Some(held) = held
+                && kept.trusted
+                && held.trusted
+                && same_rosters(&held.from, &kept.vault)
+                && let Ok(before) = &held.open
+                && worse(before)
+            {
+                kept.vault = held.from.clone();
+                continue;
+            }
+            self.cache.retain(|(id, _), _| *id != kept.vault.id);
             self.loaded.insert(
                 kept.vault.id.clone(),
                 Loaded {
                     from: kept.vault.clone(),
                     trusted: kept.trusted,
                     open,
+                    duplicate: false,
                 },
             );
+        }
+        let mut first = HashSet::new();
+        for kept in &stored.kept {
+            if let Some(loaded) = self.loaded.get_mut(&kept.vault.id) {
+                loaded.duplicate = match &loaded.open {
+                    Ok(open) => !first.insert((kept.vault.person_id.clone(), open.area)),
+                    Err(_) => false,
+                };
+            }
         }
     }
 
@@ -568,6 +703,9 @@ impl Session {
 
     pub(crate) fn opened(&self, vault: &str) -> Result<&Opened, HealthProblem> {
         match self.loaded.get(vault) {
+            Some(Loaded {
+                duplicate: true, ..
+            }) => Err(HealthProblem::Untrusted),
             Some(Loaded { open: Ok(open), .. }) => Ok(open),
             Some(Loaded { open: Err(p), .. }) => Err(*p),
             None => Err(HealthProblem::NotAllowed),
@@ -580,6 +718,9 @@ impl Session {
 pub(crate) struct Live {
     pub session: Option<Session>,
     pub link: Option<Link>,
+    /// The person agreed that the health records of somebody else may be
+    /// wiped by the next sign-in. Used once; memory only.
+    pub allow_wipe: bool,
 }
 
 pub(crate) struct Link {
@@ -654,7 +795,11 @@ impl Core {
     }
 
     /// Called when somebody has signed in: another person than the one the
-    /// health data on this phone belongs to must find none of it.
+    /// health data on this phone belongs to must find none of it. It is not
+    /// wiped unasked, though, as it may be the last copy and the only key (a
+    /// server built anew gives the same person another id):
+    /// [`CoreError::HealthOfOther`] is returned instead, until the person
+    /// has agreed ([`Core::allow_health_wipe`]).
     pub(crate) fn health_signed_in(&self, account: &Account) -> Result<(), CoreError> {
         let pins = self.local.get::<Pins>(KEY_PINS)?;
         let belongs = pins.as_ref().map(|pins| pins.person.as_str());
@@ -662,7 +807,27 @@ impl Core {
         let identity = keys::stored_person(self).ok().flatten();
         let others = |owner: Option<&str>| owner.is_some_and(|owner| owner != account.person_id);
         if others(belongs) || others(identity.as_deref()) {
+            let allowed = std::mem::take(&mut self.live().allow_wipe);
+            if !allowed {
+                return Err(CoreError::HealthOfOther {
+                    name: pins.map(|pins| pins.name).unwrap_or_default(),
+                });
+            }
             self.wipe_health()?;
+        }
+        Ok(())
+    }
+
+    /// Remembers the signed-in person's name with their health records, to
+    /// say whose they are if somebody else signs in on this phone later.
+    pub(crate) fn health_note_name(&self, account: &Account) -> Result<(), CoreError> {
+        let _live = self.live();
+        let Some(mut pins) = self.local.get::<Pins>(KEY_PINS)? else {
+            return Ok(());
+        };
+        if pins.person == account.person_id && pins.name != account.name {
+            pins.name.clone_from(&account.name);
+            self.local.set(KEY_PINS, &pins)?;
         }
         Ok(())
     }
@@ -676,7 +841,11 @@ impl Core {
     }
 
     pub(crate) fn stored(&self) -> Result<Stored, CoreError> {
-        let person = self.me()?;
+        let account = self
+            .local
+            .get::<Account>(crate::KEY_ACCOUNT)?
+            .ok_or(CoreError::SignInRequired)?;
+        let person = account.person_id;
         let mut pins = self.local.get::<Pins>(KEY_PINS)?.unwrap_or_default();
         if pins.person != person {
             // Not this person's: nothing remembered applies.
@@ -685,6 +854,13 @@ impl Core {
                 ..Pins::default()
             };
         }
+        pins.name = account.name;
+        pins.household = self
+            .households()?
+            .into_iter()
+            .flat_map(|household| household.members)
+            .map(|member| (member.person_id, member.name))
+            .collect();
         Ok(Stored {
             person,
             keys: self.local.get::<Keys>(KEY_KEYS)?,

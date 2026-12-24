@@ -16,7 +16,7 @@ use super::fields::{
     Fields, MAX_LIST, MAX_NOTE, day_at, day_of, day_or_none, ids, invalid, moment, name_of,
     no_such, of_kind, one_of, pairs, range, short, time_of, within,
 };
-use super::{HealthArea, HealthProblem, Session, Stored, VaultEntry, keys, problem};
+use super::{HealthArea, HealthProblem, Session, Stored, VaultEntry, keys, problem, trust};
 use crate::calendar::zone_of;
 use crate::calendar::{AgendaKind, Reminder};
 use crate::family::now_millis;
@@ -692,7 +692,7 @@ impl Core {
             return Err(problem(HealthProblem::KeyChanged));
         }
         let mut session = Session::new(identity);
-        session.load(&stored);
+        session.load(&mut stored);
         f(&mut session, &mut stored)
     }
 
@@ -718,13 +718,24 @@ impl Core {
         let found = self.with_keys(|session, stored| {
             let mut found = Vec::new();
             for listed in stored.kept.clone() {
-                let id = listed.vault.id;
+                let id = listed.vault.id.clone();
                 match session.opened(&id) {
                     Ok(opened) if opened.area == HealthArea::Illness => {}
                     _ => continue,
                 }
+                // Only a vault this person accepted themself may ring: a
+                // server's made-up one, taken at first contact, may not.
+                if !listed.trusted || !trust::accepted_by_self(&stored.pins, &listed.vault) {
+                    continue;
+                }
                 let read = self.read_all(session, &id)?;
-                found.extend(due_doses(&id, &read.records, person, first, last));
+                found.extend(
+                    due_doses(&id, &read.records, person, first, last)
+                        .into_iter()
+                        .map(|(vault, med, day, time)| {
+                            (vault, med, day, time, listed.vault.person_id.clone())
+                        }),
+                );
             }
             Ok(found)
         });
@@ -734,7 +745,7 @@ impl Core {
         };
         let discreet = self.health_prefs()?.discreet;
         let mut reminders = Vec::new();
-        for (vault, med, day, time) in found {
+        for (vault, med, day, time, whose) in found {
             let Some(at_ms) = time
                 .parse::<Time>()
                 .ok()
@@ -759,6 +770,7 @@ impl Core {
                 place: String::new(),
                 start_ms: at_ms,
                 all_day: false,
+                person: whose,
             });
         }
         Ok(reminders)

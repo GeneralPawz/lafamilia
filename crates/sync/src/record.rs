@@ -165,6 +165,31 @@ impl Record {
         }
     }
 
+    /// The operations of `device` that the record is made of, by stamp: its
+    /// fields (also emptied ones) and its deletion. Sending them again to
+    /// somebody who has them changes nothing.
+    pub fn ops_of(&self, device: u64) -> Vec<(Stamp, Change)> {
+        let mut ops: Vec<(Stamp, Change)> = self
+            .fields
+            .iter()
+            .filter(|(_, field)| field.stamp.device == device)
+            .map(|(name, field)| {
+                (
+                    field.stamp,
+                    Change::Set {
+                        field: name.clone(),
+                        value: field.value.clone(),
+                    },
+                )
+            })
+            .collect();
+        if let Some(stamp) = self.deleted.filter(|stamp| stamp.device == device) {
+            ops.push((stamp, Change::Delete));
+        }
+        ops.sort_by_key(|(stamp, _)| *stamp);
+        ops
+    }
+
     /// The latest stamp the record has seen.
     pub fn latest(&self) -> Option<Stamp> {
         self.fields
@@ -180,6 +205,36 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_record_gives_the_operations_of_one_device() {
+        let (one, two) = (at(10, 1), at(20, 2));
+        let mut record = Record::default();
+        let set = |field: &str, value: Value| Change::Set {
+            field: field.to_owned(),
+            value,
+        };
+        record.apply(one, &set("a", json!("x")));
+        record.apply(at(15, 1), &set("b", Value::Null));
+        record.apply(two, &set("c", json!("y")));
+        record.apply(at(30, 1), &Change::Delete);
+        let own = record.ops_of(1);
+        assert_eq!(
+            own,
+            vec![
+                (one, set("a", json!("x"))),
+                (at(15, 1), set("b", Value::Null)),
+                (at(30, 1), Change::Delete),
+            ]
+        );
+        // Applying them to an empty record gives the same record for them.
+        let mut again = Record::default();
+        for (stamp, change) in &own {
+            again.apply(*stamp, change);
+        }
+        assert_eq!(again.ops_of(1), own);
+        assert_eq!(record.ops_of(2), vec![(two, set("c", json!("y")))]);
+    }
 
     fn at(millis: u64, device: u64) -> Stamp {
         Stamp {

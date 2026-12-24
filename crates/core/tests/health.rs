@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::Phone;
-use lafamilia_api::{ErrorBody, Keys, SyncRequest, SyncResponse, Vaults};
+use lafamilia_api::{
+    ErrorBody, Households, Keys, SyncRequest, SyncResponse, Vault, VaultEpoch, Vaults,
+};
 use lafamilia_core::{
     Core, CoreError, HealthArea, HealthProblem, HealthState, HttpRequest, HttpResponse, KeyTrust,
     MemberRole, Transport, TransportError, VaultHandle,
@@ -51,10 +53,33 @@ impl Family {
     }
 
     async fn sign_in(&self, core: &Core, subject: &str, name: &str) {
+        self.try_sign_in(core, subject, name).await.unwrap();
+    }
+
+    async fn try_sign_in(
+        &self,
+        core: &Core,
+        subject: &str,
+        name: &str,
+    ) -> Result<lafamilia_core::Account, CoreError> {
         self.provider.set_user(TestUser::new(subject, name));
         let url = core.begin_sign_in(None).unwrap();
         let callback = Browser::new().open(&url).await.app();
-        core.finish_sign_in(callback).await.unwrap();
+        core.finish_sign_in(callback).await
+    }
+
+    /// Signs in as somebody else on a phone that holds health records of
+    /// another person: refused, nothing changed, until the person agrees.
+    async fn sign_in_over(&self, core: &Core, subject: &str, name: &str, whose: &str) {
+        let error = self.try_sign_in(core, subject, name).await.unwrap_err();
+        assert_eq!(
+            error,
+            CoreError::HealthOfOther {
+                name: whose.to_owned()
+            }
+        );
+        core.allow_health_wipe();
+        self.sign_in(core, subject, name).await;
     }
 
     async fn member(&self, subject: &str, name: &str, invitation: Option<&str>) -> Member {
@@ -1053,7 +1078,7 @@ async fn an_involuntary_end_keeps_identity_and_pins_and_a_voluntary_one_removes_
 
     // Somebody else signs in on this phone: nothing of Rosa's is left.
     rosa.core.connect(family.server.url.clone()).await.unwrap();
-    family.sign_in(&rosa.core, "ben", "Ben").await;
+    family.sign_in_over(&rosa.core, "ben", "Ben", "Rosa").await;
     assert!(!identity_kept(&rosa));
     assert_eq!(rosa.core.health_state().unwrap(), HealthState::NotSetUp);
 
@@ -1581,7 +1606,7 @@ async fn only_ciphertext_arrives() {
 
 use lafamilia_crypto::{
     EntryPlace, GrantPlace, PublicKey, Roster, RosterMember, VaultKey, entry_epoch, key_check,
-    open_entry, seal_grant,
+    open_entry, open_grant, roster_digest, seal_grant, seal_previous,
 };
 
 /// The identity a phone keeps in its secure store.
@@ -1918,8 +1943,24 @@ async fn another_person_signing_in_finds_no_vault_records_and_no_waiting_edits()
     rosa.phone.http.honest();
     assert_eq!(rosa.core.records(vault.id.clone()).unwrap().len(), 2);
     assert_eq!(rosa.core.waiting_edits().unwrap(), 1);
-    // Somebody else signs in: nothing of Rosa's is left.
-    family.sign_in(&rosa.core, "ben", "Ben").await;
+    // Somebody else signs in: refused, and all of it stays (N10) ...
+    let refused = family.try_sign_in(&rosa.core, "ben", "Ben").await;
+    assert_eq!(
+        refused.unwrap_err(),
+        CoreError::HealthOfOther {
+            name: "Rosa".to_owned()
+        }
+    );
+    assert_eq!(rosa.core.records(vault.id.clone()).unwrap().len(), 2);
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 1);
+    assert!(identity_kept(&rosa));
+    // ... and the refused sign-in left nobody signed in and no token behind.
+    assert!(matches!(
+        rosa.core.status().unwrap(),
+        lafamilia_core::Status::SignedOut { .. }
+    ));
+    // ... until the person agrees: then nothing of Rosa's is left.
+    family.sign_in_over(&rosa.core, "ben", "Ben", "Rosa").await;
     assert!(rosa.core.records(vault.id.clone()).unwrap().is_empty());
     assert_eq!(rosa.core.waiting_edits().unwrap(), 0);
     assert!(!identity_kept(&rosa));
@@ -1956,7 +1997,9 @@ async fn restore(server: &TestServer) {
                  DELETE FROM vault_holders; INSERT INTO vault_holders SELECT * FROM snap_holders;
                  UPDATE vaults SET epoch = (SELECT epoch FROM snap_vaults s WHERE s.id = vaults.id)
                   WHERE id IN (SELECT id FROM snap_vaults);",
-            )
+            )?;
+            // A real restore gives the data another name.
+            lafamilia_server::store::renew_generation(conn).map(drop)
         })
         .await
         .unwrap();
@@ -2368,7 +2411,7 @@ async fn a_change_whose_answer_was_lost_ends_well() {
 }
 
 #[tokio::test]
-async fn a_server_that_swaps_a_box_or_a_roster_costs_older_entries_at_most() {
+async fn a_server_that_swaps_a_box_or_a_roster_costs_nothing_the_phone_already_opened() {
     let (_family, rosa, ben) = rosa_and_ben().await;
     let me = rosa.id();
     let vault = rosa.vault(&me, HealthArea::Illness);
@@ -2408,8 +2451,10 @@ async fn a_server_that_swaps_a_box_or_a_roster_costs_older_entries_at_most() {
         });
     }
     rosa.core.health_refresh().await.unwrap();
-    assert_eq!(rosa.notes(&vault), set(&["epoch three"]));
-    assert_eq!(rosa.core.vault_records(&vault).unwrap().unreadable, 1);
+    // A box that does not open is not taken over the one that did (N8): the
+    // phone loses nothing.
+    assert_eq!(rosa.notes(&vault), set(&["epoch one", "epoch three"]));
+    assert_eq!(rosa.core.vault_records(&vault).unwrap().unreadable, 0);
     // A swapped roster is not believed at all: the phone keeps what it had.
     garble.store(false, Ordering::Relaxed);
     rosa.core.health_refresh().await.unwrap();
@@ -3060,4 +3105,1226 @@ async fn a_listing_that_arrives_after_a_newer_one_does_not_cause_a_step_back() {
     sharing.await.unwrap().unwrap();
     assert_eq!(shown(&rosa, HealthArea::Fitness, &me).problem, None);
     assert_eq!(rosa.vault(&me, HealthArea::Fitness).epoch, 2);
+}
+
+// --- the second review (issue #29) ---------------------------------------------------
+//
+// Each test is the proof of a finding turned round: what the review showed
+// to happen must not happen now.
+
+type Seat<'a> = (&'a str, &'a PublicKey, bool);
+
+/// One more epoch on `vault`, signed by `signer`, for `area`; the grant is
+/// the one of `to`. `old` is the key of the epoch before.
+fn extend(
+    vault: &mut Vault,
+    area: u8,
+    (signer_id, signer): (&str, &Identity),
+    seats: &[Seat],
+    key: &VaultKey,
+    old: Option<&VaultKey>,
+    to: &str,
+) {
+    let epoch = vault.epochs.len() as u32 + 1;
+    let previous = vault
+        .epochs
+        .last()
+        .map_or(String::new(), |e| roster_digest(&e.roster).unwrap());
+    let roster = Roster {
+        v: 1,
+        vault: vault.id.clone(),
+        subject: vault.person_id.clone(),
+        epoch,
+        previous,
+        key_check: key_check(key, area, &vault.id, epoch).unwrap(),
+        signer: signer_id.to_owned(),
+        members: seats
+            .iter()
+            .map(|(person, key, manages)| RosterMember {
+                person: (*person).to_owned(),
+                key: key.to_text(),
+                manages: *manages,
+                given: true,
+            })
+            .collect(),
+    };
+    let (text, signature) = roster.sign(signer).unwrap();
+    let boxed = (epoch > 1).then(|| {
+        let nothing = VaultKey::from_bytes([1; 32]);
+        URL_SAFE_NO_PAD
+            .encode(seal_previous(key, old.unwrap_or(&nothing), &vault.id, epoch).unwrap())
+    });
+    let place = GrantPlace {
+        vault: &vault.id,
+        epoch,
+        recipient: to,
+    };
+    let seat = seats.iter().find(|(person, _, _)| *person == to).unwrap();
+    vault.grant = Some(URL_SAFE_NO_PAD.encode(seal_grant(key, area, &place, seat.1).unwrap()));
+    vault.epochs.push(VaultEpoch {
+        roster: text,
+        signature,
+        previous: boxed,
+    });
+}
+
+fn empty(id: &str, subject: &str) -> Vault {
+    Vault {
+        id: id.to_owned(),
+        person_id: subject.to_owned(),
+        epochs: Vec::new(),
+        grant: None,
+    }
+}
+
+/// The server's listing of vaults passes through `change`.
+fn listing(member: &Member, change: impl Fn(&mut Vec<Vault>) + Send + Sync + 'static) {
+    member.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/vaults") && request.method == "GET" {
+            let mut listing: Vaults = serde_json::from_slice(&response.body).unwrap();
+            change(&mut listing.vaults);
+            response.body = serde_json::to_vec(&listing).unwrap();
+        }
+        response
+    });
+}
+
+/// What the server lists for somebody, now.
+async fn listed(family: &Family, who: &Member) -> Vec<Vault> {
+    family
+        .provider
+        .set_user(TestUser::new(&who.subject, &who.name));
+    let token = family.server.access_token().await;
+    let body = reqwest::Client::new()
+        .get(format!("{}/v1/vaults", family.server.url))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    serde_json::from_str::<Vaults>(&body).unwrap().vaults
+}
+
+/// Whether an entry this phone sent opens with a key that somebody else holds.
+fn opened_with(key: &VaultKey, vault: &str, op: &Op) -> bool {
+    let Change::Set { field, value } = &op.change else {
+        return false;
+    };
+    let bytes = URL_SAFE_NO_PAD.decode(value.as_str().unwrap()).unwrap();
+    let place = EntryPlace {
+        vault,
+        record: &op.record,
+        slot: field,
+        epoch: entry_epoch(&bytes).unwrap(),
+    };
+    open_entry(key, &place, &bytes).is_ok()
+}
+
+fn op_of(member: &Member, vault: &str, record: &str) -> Op {
+    sent_ops(member, vault)
+        .into_iter()
+        .find(|op| op.record == record)
+        .expect("the entry was sent")
+}
+
+fn text<T: serde::Serialize>(value: &T) -> Vec<u8> {
+    serde_json::to_vec(value).unwrap()
+}
+
+/// The server leaves somebody out of the household and the keys.
+fn without(member: &Member, person: String) {
+    member.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/households") && request.method == "GET" {
+            let mut all: Households = serde_json::from_slice(&response.body).unwrap();
+            for household in &mut all.households {
+                household.members.retain(|m| m.person_id != person);
+            }
+            response.body = text(&all);
+        } else if request.url.ends_with("/v1/keys") && request.method == "GET" {
+            let mut keys: Keys = serde_json::from_slice(&response.body).unwrap();
+            keys.members.retain(|m| m.person_id != person);
+            response.body = text(&keys);
+        }
+        response
+    });
+}
+
+/// A vault of `subject` made up by `x`, listing `me` as keeper and giving
+/// the key `key`.
+fn made_up_for(subject: &str, me: &Member, key: &VaultKey) -> Vault {
+    let nobody = Identity::generate().unwrap();
+    let mine = identity_of(me);
+    let mut made_up = empty(FORGED, subject);
+    extend(
+        &mut made_up,
+        2,
+        ("x", &nobody),
+        &[
+            ("x", nobody.public(), true),
+            (&me.id(), mine.public(), true),
+        ],
+        key,
+        None,
+        &me.id(),
+    );
+    made_up
+}
+
+/// N1: the server swaps the person instead of the key: "Ben", checked, is
+/// now another id of the same name with a key of the server's. That is a
+/// changed key, and nothing is shared with it.
+#[tokio::test]
+async fn another_id_under_a_checked_name_is_a_changed_key_and_gets_nothing() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let (me, ben_id) = (rosa.id(), ben.id());
+    rosa.core
+        .health_verify(ben.core.health_verify_code().unwrap())
+        .unwrap();
+    let evil = Identity::generate().unwrap();
+    let evil_key = evil.public().to_text();
+    let (real, key) = (ben_id.clone(), evil_key.clone());
+    rosa.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/households") && request.method == "GET" {
+            let mut all: Households = serde_json::from_slice(&response.body).unwrap();
+            for member in all.households.iter_mut().flat_map(|h| &mut h.members) {
+                if member.person_id == real {
+                    member.person_id = "someone-else".to_owned();
+                }
+            }
+            response.body = text(&all);
+        } else if request.url.ends_with("/v1/keys") && request.method == "GET" {
+            let mut keys: Keys = serde_json::from_slice(&response.body).unwrap();
+            for member in &mut keys.members {
+                if member.person_id == real {
+                    member.person_id = "someone-else".to_owned();
+                    member.public_key = key.clone();
+                }
+            }
+            response.body = text(&keys);
+        }
+        response
+    });
+    rosa.core.refresh_households().await.unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    let members = rosa.core.health_members().unwrap();
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].name, "Ben");
+    assert_ne!(members[0].person_id, ben_id);
+    assert_eq!(members[0].trust, KeyTrust::Changed);
+    assert_eq!(
+        problem_of(
+            rosa.core
+                .health_share(me.clone(), HealthArea::Cycle, members[0].person_id.clone())
+                .await
+        ),
+        HealthProblem::KeyChanged
+    );
+    assert_eq!(rosa.vault(&me, HealthArea::Cycle).epoch, 1);
+    // The person may still confirm it, which stores the new person's name.
+    rosa.core
+        .health_accept_key(members[0].person_id.clone(), evil_key)
+        .unwrap();
+    assert_eq!(
+        rosa.core.health_members().unwrap()[0].trust,
+        KeyTrust::Unverified
+    );
+}
+
+/// N1: a pinned person is shown under the pinned name, and a rename by the
+/// server is a changed key until the person confirms it; a checked key stays
+/// checked.
+#[tokio::test]
+async fn a_rename_by_the_server_is_a_changed_key_until_confirmed() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let (me, ben_id) = (rosa.id(), ben.id());
+    rosa.core
+        .health_verify(ben.core.health_verify_code().unwrap())
+        .unwrap();
+    let real = ben_id.clone();
+    rosa.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/households") && request.method == "GET" {
+            let mut all: Households = serde_json::from_slice(&response.body).unwrap();
+            for member in all.households.iter_mut().flat_map(|h| &mut h.members) {
+                if member.person_id == real {
+                    member.name = "Benjamin".to_owned();
+                }
+            }
+            response.body = text(&all);
+        }
+        response
+    });
+    rosa.core.refresh_households().await.unwrap();
+    let members = rosa.core.health_members().unwrap();
+    assert_eq!(
+        (members[0].name.as_str(), members[0].trust),
+        ("Ben", KeyTrust::Changed)
+    );
+    assert_eq!(
+        problem_of(
+            rosa.core
+                .health_share(me.clone(), HealthArea::Cycle, ben_id.clone())
+                .await
+        ),
+        HealthProblem::KeyChanged
+    );
+    let key = members[0].key.clone().unwrap();
+    rosa.core.health_accept_key(ben_id.clone(), key).unwrap();
+    let members = rosa.core.health_members().unwrap();
+    assert_eq!(
+        (members[0].name.as_str(), members[0].trust),
+        ("Benjamin", KeyTrust::Verified)
+    );
+    rosa.core
+        .health_share(me, HealthArea::Cycle, ben_id)
+        .await
+        .unwrap();
+}
+
+/// N2: somebody the server leaves out of the household is still a reader of
+/// the vault, is listed as one that is not known, and can be taken out.
+#[tokio::test]
+async fn a_reader_the_server_leaves_out_of_the_household_is_listed_and_can_be_taken_out() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    let paper = rosa.core.health_new_recovery_key().await.unwrap();
+    rosa.core
+        .health_share(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    back_up(&family.server).await;
+    rosa.core
+        .health_unshare(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    // The server goes back to before that, and leaves Ben out of the
+    // household on Rosa's new phone.
+    restore(&family.server).await;
+    let two = family.another_phone(&rosa).await;
+    without(&two, ben.id());
+    two.core.health_refresh().await.unwrap();
+    two.core.refresh_households().await.unwrap();
+    assert!(matches!(
+        two.core.health_recover(paper).await.unwrap(),
+        HealthState::Unlocked {
+            readers_checked: false,
+            ..
+        }
+    ));
+    let vault = shown(&two, HealthArea::Cycle, &me);
+    assert_eq!(vault.readers.len(), 1);
+    assert_eq!(vault.readers[0].person_id, ben.id());
+    assert!(!vault.readers[0].known);
+    assert_eq!(vault.readers[0].name, ben.id()[..8]);
+    // He can be taken out all the same, and reads nothing written after.
+    two.core
+        .health_unshare(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    let handle = two.vault(&me, HealthArea::Cycle);
+    two.write(&handle, "cycle_day", "only me");
+    two.sync().await;
+    ben.sync().await;
+    ben.core.health_refresh().await.unwrap();
+    assert!(ben.core.vault_of(&me, HealthArea::Cycle).is_err());
+    assert!(shown(&two, HealthArea::Cycle, &me).readers.is_empty());
+}
+
+/// N2: somebody who was removed from the household loses the key at the next
+/// refresh of a keeper's phone, once.
+#[tokio::test]
+async fn a_reader_removed_from_the_household_gets_no_key_of_the_next_epoch() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    rosa.core
+        .health_share(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    ben.core.health_refresh().await.unwrap();
+    let before = rosa.vault(&me, HealthArea::Cycle).epoch;
+    let household = rosa.core.households().unwrap().remove(0);
+    rosa.core
+        .remove_member(household.id, ben.id(), false)
+        .await
+        .unwrap();
+    rosa.sync().await;
+    rosa.core.health_refresh().await.unwrap();
+    assert_eq!(rosa.vault(&me, HealthArea::Cycle).epoch, before + 1);
+    let readers = shown(&rosa, HealthArea::Cycle, &me).readers;
+    assert_eq!(readers.len(), 1);
+    assert!(!readers[0].known && readers[0].needs_reshare);
+    // Once for each roster: the next refresh makes no other.
+    rosa.core.health_refresh().await.unwrap();
+    assert_eq!(rosa.vault(&me, HealthArea::Cycle).epoch, before + 1);
+    // And he can be taken out of the roster.
+    rosa.core
+        .health_unshare(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    assert!(shown(&rosa, HealthArea::Cycle, &me).readers.is_empty());
+}
+
+/// N6: a keeper of another area cannot put a second vault of an area he was
+/// removed from beside the true one: the first one accepted is the vault.
+#[tokio::test]
+async fn a_second_vault_of_the_same_area_is_not_trusted_and_the_first_stays_the_vault() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    rosa.core
+        .health_unshare(tom.clone(), HealthArea::Illness, ben.id())
+        .await
+        .unwrap();
+    let true_one = rosa.vault(&tom, HealthArea::Illness);
+    let key = VaultKey::from_bytes([0x99; 32]);
+    let (ben_identity, rosa_identity) = (identity_of(&ben), identity_of(&rosa));
+    let (ben_id, me) = (ben.id(), rosa.id());
+    let mut second = empty(FORGED, &tom);
+    extend(
+        &mut second,
+        2,
+        (&ben_id, &ben_identity),
+        &[
+            (&ben_id, ben_identity.public(), true),
+            (&me, rosa_identity.public(), true),
+        ],
+        &key,
+        None,
+        &me,
+    );
+    listing(&rosa, move |vaults| vaults.push(second.clone()));
+    rosa.core.sync().await.unwrap_err(); // the honest server knows no such vault
+    let now = rosa.vault(&tom, HealthArea::Illness);
+    assert_eq!(now.id, true_one.id);
+    assert!(now.can_write);
+    rosa.write(&now, "symptom", "fever");
+    let _ = rosa.core.sync().await;
+    // Nothing of the child goes out under the made-up key, and the made-up
+    // vault is shown as one that is not believed.
+    assert!(
+        !sent_ops(&rosa, &now.id)
+            .iter()
+            .any(|op| opened_with(&key, &now.id, op))
+    );
+    let others: Vec<_> = rosa
+        .core
+        .health_vaults()
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.person_id == tom && v.area.is_none())
+        .collect();
+    assert_eq!(others.len(), 1);
+    assert_eq!(others[0].problem, Some(HealthProblem::Untrusted));
+}
+
+/// N7: after recovery a made-up vault of a child, listed before the one the
+/// person signed, is not the one that counts, now or when the order changes.
+#[tokio::test]
+async fn after_recovery_ones_own_signature_beats_the_order_of_the_listing() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    let paper = rosa.core.health_new_recovery_key().await.unwrap();
+    let true_one = rosa.vault(&tom, HealthArea::Illness).id;
+    let key = VaultKey::from_bytes([0x99; 32]);
+    let made_up = made_up_for(&tom, &rosa, &key);
+    let two = family.another_phone(&rosa).await;
+    two.core.health_refresh().await.unwrap();
+    two.core.refresh_households().await.unwrap();
+    let first = made_up.clone();
+    listing(&two, move |vaults| vaults.insert(0, first.clone()));
+    two.core.health_recover(paper).await.unwrap();
+    assert_eq!(two.vault(&tom, HealthArea::Illness).id, true_one);
+    listing(&two, move |vaults| vaults.push(made_up.clone()));
+    two.core.health_refresh().await.unwrap();
+    let now = two.vault(&tom, HealthArea::Illness);
+    assert_eq!(now.id, true_one);
+    assert!(now.can_write);
+}
+
+/// N3: letting go of a vault that went back to a fork does not let the
+/// removed guardian in again.
+#[tokio::test]
+async fn forgetting_a_forked_vault_does_not_let_the_removed_guardian_back_in() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    let me = rosa.id();
+    let ben_id = ben.id();
+    let vault = rosa.vault(&tom, HealthArea::Illness).id;
+    let mut fork = listed(&family, &ben)
+        .await
+        .into_iter()
+        .find(|v| v.id == vault)
+        .unwrap();
+    let ben_identity = identity_of(&ben);
+    let old = open_grant(
+        &URL_SAFE_NO_PAD
+            .decode(fork.grant.as_ref().unwrap())
+            .unwrap(),
+        &GrantPlace {
+            vault: &vault,
+            epoch: 1,
+            recipient: &ben_id,
+        },
+        &ben_identity,
+    )
+    .unwrap()
+    .1;
+    for area in [
+        HealthArea::Illness,
+        HealthArea::Fitness,
+        HealthArea::Cycle,
+        HealthArea::CycleForecast,
+    ] {
+        rosa.core
+            .health_unshare(tom.clone(), area, ben_id.clone())
+            .await
+            .unwrap();
+    }
+    let key = VaultKey::from_bytes([0x99; 32]);
+    let mine = identity_of(&rosa);
+    extend(
+        &mut fork,
+        2,
+        (&ben_id, &ben_identity),
+        &[
+            (&ben_id, ben_identity.public(), true),
+            (&me, mine.public(), true),
+        ],
+        &key,
+        Some(&old),
+        &me,
+    );
+    let id = vault.clone();
+    listing(&rosa, move |vaults| {
+        for held in vaults.iter_mut().filter(|v| v.id == id) {
+            *held = fork.clone();
+        }
+    });
+    rosa.core.health_refresh().await.unwrap();
+    assert_eq!(
+        shown(&rosa, HealthArea::Illness, &tom).problem,
+        Some(HealthProblem::WentBack)
+    );
+    rosa.core.health_forget_vaults(tom.clone()).await.unwrap();
+    // The vault is gone from this phone and does not come back.
+    assert_eq!(
+        problem_of(rosa.core.vault_of(&tom, HealthArea::Illness)),
+        HealthProblem::NotAllowed
+    );
+    rosa.core.health_refresh().await.unwrap();
+    assert!(
+        rosa.core
+            .health_vaults()
+            .unwrap()
+            .iter()
+            .all(|v| !(v.person_id == tom && v.area == Some(HealthArea::Illness)))
+    );
+    // Not even after the memory of who kept the child's vaults is let go
+    // of: that is another call, and the forked id stays forgotten.
+    rosa.core.health_forget_person(tom.clone()).await.unwrap();
+    assert_eq!(
+        problem_of(rosa.core.vault_of(&tom, HealthArea::Illness)),
+        HealthProblem::NotAllowed
+    );
+}
+
+/// N3: every vault of a child hidden by the server and forgotten does not
+/// make the next listing a first contact: a stranger's vault is not
+/// believed, until the person lets go of the memory on purpose.
+#[tokio::test]
+async fn forgetting_missing_vaults_does_not_make_a_new_first_contact() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    let child = tom.clone();
+    listing(&rosa, move |vaults| vaults.retain(|v| v.person_id != child));
+    rosa.core.health_refresh().await.unwrap();
+    assert_eq!(
+        shown(&rosa, HealthArea::Illness, &tom).problem,
+        Some(HealthProblem::Missing)
+    );
+    let key = VaultKey::from_bytes([0x99; 32]);
+    let made_up = made_up_for(&tom, &rosa, &key);
+    rosa.core.health_forget_vaults(tom.clone()).await.unwrap();
+    let (child, other) = (tom.clone(), made_up.clone());
+    listing(&rosa, move |vaults| {
+        vaults.retain(|v| v.person_id != child);
+        vaults.push(other.clone());
+    });
+    rosa.core.health_refresh().await.unwrap();
+    assert_eq!(
+        problem_of(rosa.core.vault_of(&tom, HealthArea::Illness)),
+        HealthProblem::NotAllowed
+    );
+    // The person lets go of the memory: now it is a first contact again.
+    rosa.core.health_forget_person(tom.clone()).await.unwrap();
+    assert_eq!(rosa.vault(&tom, HealthArea::Illness).id, FORGED);
+}
+
+/// N8: a listing that lost the grant does not take the key from the phone,
+/// not even one that starts afresh and has no server to ask.
+#[tokio::test]
+async fn a_listing_without_the_grant_does_not_take_the_key_from_the_phone() {
+    let (_family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let vault = rosa.vault(&me, HealthArea::Illness);
+    rosa.write(&vault, "episode", "years of notes");
+    rosa.sync().await;
+    listing(&rosa, |vaults| {
+        for vault in vaults {
+            vault.grant = None;
+        }
+    });
+    let _ = rosa.core.sync().await;
+    rosa.phone.http.honest();
+    rosa.offline(true);
+    assert_eq!(rosa.vault(&me, HealthArea::Illness).id, vault.id);
+    let again = rosa.phone.start();
+    again.health_unlock().unwrap();
+    assert_eq!(
+        again.vault_of(&me, HealthArea::Illness).unwrap().id,
+        vault.id
+    );
+    assert_eq!(again.records(vault.id).unwrap().len(), 1);
+}
+
+/// N4: Ben starts over, and his old key still signs nothing: the roster
+/// that follows Rosa's lists him without the right to keep, and a chain the
+/// old key signs is not believed.
+#[tokio::test]
+async fn the_old_key_of_a_guardian_who_started_over_signs_nothing() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    let (me, ben_id) = (rosa.id(), ben.id());
+    let stolen = identity_of(&ben);
+    ben.core.health_start_over().await.unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    rosa.core
+        .health_verify(ben.core.health_verify_code().unwrap())
+        .unwrap();
+    // Rosa even takes somebody out, which makes a new roster and key.
+    rosa.core
+        .health_unshare(tom.clone(), HealthArea::Illness, "nobody".to_owned())
+        .await
+        .unwrap();
+    let handle = rosa.vault(&tom, HealthArea::Illness);
+    assert_eq!(handle.epoch, 2);
+    let readers = shown(&rosa, HealthArea::Illness, &tom).readers;
+    let old = readers.iter().find(|r| r.person_id == ben_id).unwrap();
+    assert!(!old.manages && old.needs_reshare);
+    let mut chain = listed(&family, &rosa)
+        .await
+        .into_iter()
+        .find(|v| v.id == handle.id)
+        .unwrap();
+    let key = VaultKey::from_bytes([0x99; 32]);
+    let mine = identity_of(&rosa);
+    extend(
+        &mut chain,
+        2,
+        (&ben_id, &stolen),
+        &[(&ben_id, stolen.public(), true), (&me, mine.public(), true)],
+        &key,
+        None,
+        &me,
+    );
+    let id = handle.id.clone();
+    listing(&rosa, move |vaults| {
+        for held in vaults.iter_mut().filter(|v| v.id == id) {
+            *held = chain.clone();
+        }
+    });
+    rosa.core.sync().await.unwrap();
+    assert!(shown(&rosa, HealthArea::Illness, &tom).problem.is_some());
+    let now = rosa.vault(&tom, HealthArea::Illness);
+    assert_eq!(now.epoch, 2);
+    rosa.write(&now, "symptom", "fever");
+    let _ = rosa.core.sync().await;
+    assert!(
+        !sent_ops(&rosa, &now.id)
+            .iter()
+            .any(|op| opened_with(&key, &now.id, op))
+    );
+}
+
+/// N12 and N11 first: see below. N9: a vault the server lost (a backup from
+/// before set-up) is not made a second time; the person's command makes it
+/// again with the old entries.
+#[tokio::test]
+async fn setting_up_again_after_a_restore_leads_to_the_old_vaults_and_restoring_them_brings_the_entries_back()
+ {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let vault = rosa.vault(&me, HealthArea::Illness);
+    rosa.write(&vault, "episode", "years of notes");
+    rosa.sync().await;
+    family
+        .server
+        .state
+        .db
+        .call(|conn| {
+            conn.execute_batch("DELETE FROM vaults; DELETE FROM identity_keys;")?;
+            lafamilia_server::store::renew_generation(conn).map(drop)
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        rosa.core.health_refresh().await.unwrap(),
+        HealthState::NotSetUp
+    );
+    rosa.core.health_set_up().await.unwrap();
+    // No second set of vaults: the old ones are there, missing on the server.
+    let now = rosa.vault(&me, HealthArea::Illness);
+    assert_eq!(now.id, vault.id);
+    assert_eq!(
+        shown(&rosa, HealthArea::Illness, &me).problem,
+        Some(HealthProblem::Missing)
+    );
+    assert!(listed(&family, &rosa).await.is_empty());
+    assert_eq!(rosa.notes(&vault), set(&["years of notes"]));
+    // On the person's command they are made again, with the same ids.
+    rosa.core.health_restore_vaults(me.clone()).await.unwrap();
+    assert_eq!(
+        listed(&family, &rosa).await.len(),
+        4,
+        "all four are there again"
+    );
+    assert_eq!(shown(&rosa, HealthArea::Illness, &me).problem, None);
+    rosa.sync().await;
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 0);
+    // Another phone gets the entries from the server.
+    let two = linked(&family, &rosa).await;
+    two.sync().await;
+    assert_eq!(
+        two.notes(&two.vault(&me, HealthArea::Illness)),
+        set(&["years of notes"])
+    );
+    // A vault that was let go of is not made again.
+    assert!(rosa.core.health_restore_vaults(me).await.is_ok());
+}
+
+/// N9: a vault with several epochs, made again, keeps the older entries
+/// readable, and a vault the person erased is not made again.
+#[tokio::test]
+async fn a_restored_vault_keeps_its_chain_and_an_erased_one_is_not_made_again() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    let vault = rosa.vault(&me, HealthArea::Illness);
+    rosa.write(&vault, "episode", "epoch one");
+    rosa.core
+        .health_share(me.clone(), HealthArea::Illness, ben.id())
+        .await
+        .unwrap();
+    let vault = rosa.vault(&me, HealthArea::Illness);
+    rosa.write(&vault, "episode", "epoch two");
+    rosa.sync().await;
+    let erased = rosa.vault(&me, HealthArea::Fitness).id;
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Fitness)
+        .await
+        .unwrap();
+    family
+        .server
+        .state
+        .db
+        .call(|conn| {
+            conn.execute_batch("DELETE FROM vaults;")?;
+            lafamilia_server::store::renew_generation(conn).map(drop)
+        })
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    rosa.core.health_restore_vaults(me.clone()).await.unwrap();
+    let back = listed(&family, &rosa).await;
+    // The erased vault itself is not made again; its area gets a new one.
+    assert!(back.iter().all(|v| v.id != erased));
+    assert!(back.iter().any(|v| v.id == vault.id && v.epochs.len() == 2));
+    rosa.sync().await;
+    let two = linked(&family, &rosa).await;
+    two.sync().await;
+    assert_eq!(
+        two.notes(&two.vault(&me, HealthArea::Illness)),
+        set(&["epoch one", "epoch two"])
+    );
+    // Ben reads the newest epoch with the grant made for him again.
+    ben.core.health_refresh().await.unwrap();
+    ben.sync().await;
+    assert_eq!(
+        ben.notes(&ben.vault(&me, HealthArea::Illness)),
+        set(&["epoch one", "epoch two"])
+    );
+}
+
+/// N10: a server built anew gives the same person another id; signing in
+/// does not delete the last copy unasked.
+#[tokio::test]
+async fn signing_in_to_a_server_built_anew_does_not_delete_the_last_copy_unasked() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let vault = rosa.vault(&me, HealthArea::Illness);
+    rosa.write(&vault, "episode", "years of notes");
+    let new = TestServer::start(&[("test", &family.provider)]).await;
+    family.provider.set_user(TestUser::new("rosa", "Rosa"));
+    new.claim().await;
+    rosa.core.connect(new.url.clone()).await.unwrap();
+    let error = family
+        .try_sign_in(&rosa.core, "rosa", "Rosa")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        CoreError::HealthOfOther {
+            name: "Rosa".to_owned()
+        }
+    );
+    assert!(identity_kept(&rosa));
+    assert_eq!(rosa.core.records(vault.id.clone()).unwrap().len(), 1);
+    assert!(matches!(
+        rosa.core.status().unwrap(),
+        lafamilia_core::Status::SignedOut { .. }
+    ));
+    // The agreement is for one sign-in: it is used up, and so a second
+    // person signing in is asked again.
+    rosa.core.allow_health_wipe();
+    family.sign_in(&rosa.core, "rosa", "Rosa").await;
+    assert!(!identity_kept(&rosa));
+    assert!(rosa.core.records(vault.id).unwrap().is_empty());
+}
+
+/// N15: recovering a new identity on a phone that remembers the vaults of
+/// the old one asks who reads: it knows nothing of the new vaults.
+#[tokio::test]
+async fn recovering_a_new_identity_asks_who_reads() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    let two = linked(&family, &rosa).await;
+    let paper = rosa.core.health_start_over().await.unwrap();
+    rosa.core
+        .health_share(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    back_up(&family.server).await;
+    rosa.core
+        .health_unshare(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    restore(&family.server).await;
+    let state = two.core.health_recover(paper).await.unwrap();
+    assert!(matches!(
+        state,
+        HealthState::Unlocked {
+            readers_checked: false,
+            ..
+        }
+    ));
+    let cycle = shown(&two, HealthArea::Cycle, &me);
+    assert!(cycle.readers.iter().any(|r| r.person_id == ben.id()));
+}
+
+/// The held entry is judged against what a link brought: an old listing for
+/// a vault the phone already knows to be newer is a step back.
+#[tokio::test]
+async fn what_the_old_phone_remembers_is_applied_to_an_entry_already_held() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    rosa.core
+        .health_share(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    let two = linked(&family, &rosa).await;
+    two.sync().await;
+    two.phone
+        .secrets
+        .values
+        .lock()
+        .unwrap()
+        .remove("health_identity");
+    two.core.health_lock();
+    let old = listed(&family, &rosa).await;
+    listing(&two, move |vaults| *vaults = old.clone());
+    rosa.core
+        .health_unshare(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    let HealthState::WaitingForLink { qr, .. } = two.core.health_begin_link().unwrap() else {
+        panic!("not waiting")
+    };
+    rosa.core.health_approve_link(qr).await.unwrap();
+    two.core.health_poll_link().await.unwrap();
+    assert_eq!(
+        shown(&two, HealthArea::Cycle, &me).problem,
+        Some(HealthProblem::WentBack)
+    );
+}
+
+/// The server's clock was an hour ahead once: one record stamped then waits,
+/// the others go on.
+#[tokio::test]
+async fn a_record_stamped_by_a_server_clock_that_was_ahead_waits_and_the_others_go_on() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let vault = rosa.vault(&me, HealthArea::Illness);
+    family.server.state.clock.advance(3600);
+    rosa.sync().await;
+    let first = rosa.write(&vault, "episode", "flu");
+    rosa.sync().await;
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 0);
+    family.server.state.clock.advance(-3600);
+    rosa.sync().await;
+    rosa.put(&vault, &first, &[("note", "flu, over")]);
+    let other = rosa.write(&vault, "episode", "another");
+    rosa.write(&vault, "episode", "and another");
+    let summary = rosa.core.sync().await.unwrap();
+    assert_eq!((summary.sent, summary.rejected), (2, 0));
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 1);
+    assert_eq!(op_of(&rosa, &vault.id, &other).record, other);
+    // It waits, also locked and unlocked again, and the next sync is calm.
+    rosa.core.health_lock();
+    rosa.core.health_unlock().unwrap();
+    let summary = rosa.core.sync().await.unwrap();
+    assert_eq!((summary.sent, summary.rejected), (0, 0));
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 1);
+}
+
+/// N11: a restore that no epoch shows: the phones send again what the
+/// restored server lacks, and read it from the start.
+#[tokio::test]
+async fn after_a_restore_without_a_new_epoch_entries_of_others_are_read_and_own_ones_sent_again() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    let vault = rosa.vault(&tom, HealthArea::Illness);
+    let his = ben.vault(&tom, HealthArea::Illness);
+    let id = vault.id.clone();
+    for n in 0..3 {
+        rosa.write(&vault, "intake", &format!("dose {n}"));
+    }
+    rosa.sync().await;
+    // Back to the backup of last night, before those three.
+    family
+        .server
+        .state
+        .db
+        .call(move |conn| {
+            conn.execute("DELETE FROM vault_ops WHERE vault_id = ?1", [&id])?;
+            conn.execute(
+                "UPDATE vaults SET next_seq = 1, bytes = 0 WHERE id = ?1",
+                [&id],
+            )?;
+            lafamilia_server::store::renew_generation(conn).map(drop)
+        })
+        .await
+        .unwrap();
+    ben.write(&his, "intake", "given by Ben");
+    ben.sync().await;
+    rosa.sync().await;
+    rosa.sync().await;
+    assert!(rosa.notes(&vault).contains("given by Ben"));
+    assert_eq!(shown(&rosa, HealthArea::Illness, &tom).problem, None);
+    // And the three that Rosa had are on the server again.
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 0);
+    ben.sync().await;
+    assert_eq!(
+        ben.notes(&his),
+        set(&["dose 0", "dose 1", "dose 2", "given by Ben"])
+    );
+}
+
+/// N11 for the household's spaces too.
+#[tokio::test]
+async fn after_a_restore_the_household_spaces_get_what_they_lost_too() {
+    let (family, rosa) = Family::start().await;
+    let ben = family.join(&rosa, "Ben", MemberRole::Adult).await;
+    rosa.core.refresh_households().await.unwrap();
+    ben.core.refresh_households().await.unwrap();
+    let space = rosa.core.households().unwrap().remove(0).shared_space;
+    let record = rosa.core.new_record_id().unwrap();
+    rosa.core
+        .set_field(
+            space.clone(),
+            record.clone(),
+            "name".to_owned(),
+            "\"milk\"".to_owned(),
+        )
+        .unwrap();
+    rosa.sync().await;
+    family
+        .server
+        .state
+        .db
+        .call(|conn| {
+            conn.execute_batch("DELETE FROM changes;")?;
+            lafamilia_server::store::renew_generation(conn).map(drop)
+        })
+        .await
+        .unwrap();
+    rosa.sync().await;
+    ben.sync().await;
+    ben.sync().await;
+    assert_eq!(ben.core.records(space).unwrap().len(), 1);
+}
+
+/// N13 (core): an adult whom an admin made a child for a moment can have
+/// their own vaults.
+#[tokio::test]
+async fn an_adult_who_was_made_a_child_for_a_moment_can_have_vaults_of_their_own() {
+    let (family, rosa) = Family::start().await;
+    let ben = family.join(&rosa, "Ben", MemberRole::Adult).await;
+    rosa.set_up().await;
+    rosa.core.refresh_households().await.unwrap();
+    let household = rosa.core.households().unwrap().remove(0).id;
+    rosa.core
+        .set_role(household.clone(), ben.id(), MemberRole::Child)
+        .await
+        .unwrap();
+    rosa.core
+        .health_set_up_child(ben.id(), Vec::new())
+        .await
+        .unwrap();
+    rosa.core
+        .set_role(household, ben.id(), MemberRole::Adult)
+        .await
+        .unwrap();
+    ben.core.refresh_households().await.unwrap();
+    ben.set_up().await;
+    ben.core.health_refresh().await.unwrap();
+    let own = ben.vault(&ben.id(), HealthArea::Illness);
+    assert!(own.can_write);
+    let record = ben.write(&own, "episode", "mine");
+    ben.sync().await;
+    assert_eq!(ben.notes(&own), set(&["mine"]));
+    assert!(!record.is_empty());
+}
+
+/// N14 (core): an admin may remove the only keeper of a child's vaults.
+#[tokio::test]
+async fn an_admin_may_remove_the_only_keeper_of_a_childs_vaults() {
+    let (family, rosa) = Family::start().await;
+    let ben = family.join(&rosa, "Ben", MemberRole::Adult).await;
+    rosa.core.refresh_households().await.unwrap();
+    ben.core.refresh_households().await.unwrap();
+    rosa.set_up().await;
+    ben.set_up().await;
+    let household = rosa.core.households().unwrap().remove(0).id;
+    rosa.core
+        .add_managed_member(household.clone(), "Max".to_owned())
+        .await
+        .unwrap();
+    let max = rosa
+        .core
+        .households()
+        .unwrap()
+        .remove(0)
+        .members
+        .into_iter()
+        .find(|member| member.name == "Max")
+        .unwrap()
+        .person_id;
+    ben.core.refresh_households().await.unwrap();
+    ben.core
+        .health_set_up_child(max.clone(), Vec::new())
+        .await
+        .unwrap();
+    let refused = rosa
+        .core
+        .remove_member(household.clone(), ben.id(), false)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        refused,
+        CoreError::Server { status: 409, ref code, .. } if code == "vaults_left_behind"
+    ));
+    // Ben may not decide that himself.
+    assert!(matches!(
+        ben.core
+            .remove_member(household.clone(), ben.id(), true)
+            .await,
+        Err(CoreError::Server { status: 403, .. })
+    ));
+    rosa.core
+        .remove_member(household, ben.id(), true)
+        .await
+        .unwrap();
+}
+
+/// A repair is made at most three times a day for a vault, whatever the
+/// server shows.
+#[tokio::test]
+async fn a_server_cannot_use_up_a_vaults_epochs_by_always_showing_the_same_old_state() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    rosa.core
+        .health_share(me.clone(), HealthArea::Cycle, ben.id())
+        .await
+        .unwrap();
+    let start = rosa.vault(&me, HealthArea::Cycle).epoch;
+    rosa.phone.http.tamper(|request, mut response| {
+        if request.url.ends_with("/epochs") {
+            response.status = 204;
+            response.body = Vec::new();
+        } else if request.url.ends_with("/v1/vaults") && request.method == "GET" {
+            let mut all: Vaults = serde_json::from_slice(&response.body).unwrap();
+            for vault in &mut all.vaults {
+                vault.epochs.truncate(1);
+            }
+            response.body = text(&all);
+        }
+        response
+    });
+    for _ in 0..6 {
+        rosa.core.health_refresh().await.unwrap();
+    }
+    assert_eq!(rosa.vault(&me, HealthArea::Cycle).epoch, start + 3);
+}
+
+/// The request for a new recovery key that arrives late: the sheet that was
+/// written down is not counted as written down any more.
+struct Late {
+    inner: Arc<common::Http>,
+    hold: AtomicBool,
+    held: Mutex<Option<HttpRequest>>,
+}
+
+#[async_trait::async_trait]
+impl Transport for Late {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
+        if request.method == "POST"
+            && request.url.ends_with("/v1/keys")
+            && self.hold.swap(false, Ordering::Relaxed)
+        {
+            *self.held.lock().unwrap() = Some(request);
+            return Err(TransportError::Failed {
+                reason: "timed out".to_owned(),
+            });
+        }
+        self.inner.send(request).await
+    }
+}
+
+#[tokio::test]
+async fn a_new_recovery_box_that_arrives_late_makes_the_old_sheet_unconfirmed() {
+    let late: Arc<Mutex<Option<Arc<Late>>>> = Arc::default();
+    let keep = late.clone();
+    let (family, rosa) = Family::start_through(move |http| {
+        let made = Arc::new(Late {
+            inner: http,
+            hold: AtomicBool::new(false),
+            held: Mutex::default(),
+        });
+        *keep.lock().unwrap() = Some(made.clone());
+        made
+    })
+    .await;
+    let late = late.lock().unwrap().clone().unwrap();
+    let paper = rosa.set_up().await;
+    rosa.core.health_recovery_confirmed().unwrap();
+    late.hold.store(true, Ordering::Relaxed);
+    rosa.core.health_new_recovery_key().await.unwrap_err();
+    let request = late.held.lock().unwrap().take().unwrap();
+    assert_eq!(late.inner.send(request).await.unwrap().status, 200);
+    rosa.core.health_refresh().await.unwrap();
+    assert!(matches!(
+        rosa.core.health_state().unwrap(),
+        HealthState::Unlocked {
+            recovery_confirmed: false,
+            ..
+        }
+    ));
+    let two = family.another_phone(&rosa).await;
+    two.core.health_refresh().await.unwrap();
+    assert_eq!(
+        problem_of(two.core.health_recover(paper).await),
+        HealthProblem::WrongRecoveryKey
+    );
+}
+
+/// N17: an area that was erased can be made again, without erasing the rest.
+#[tokio::test]
+async fn an_erased_area_is_made_again() {
+    let (_family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let old = rosa.vault(&me, HealthArea::Fitness);
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Fitness)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    rosa.sync().await;
+    rosa.core.health_refresh().await.unwrap();
+    let new = rosa.vault(&me, HealthArea::Fitness);
+    assert_ne!(new.id, old.id);
+    assert!(new.can_write);
+    // The others were left alone.
+    assert_eq!(
+        rosa.core
+            .health_vaults()
+            .unwrap()
+            .iter()
+            .filter(|v| v.person_id == me)
+            .count(),
+        4
+    );
+}
+
+/// Deleted imported entries stay deleted, and a higher count of a day
+/// updates the one record.
+#[tokio::test]
+async fn nothing_is_made_twice_of_what_a_health_service_delivers() {
+    use lafamilia_core::{ImportedData, ImportedEntry};
+    let (_family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let weight = |source: &str| ImportedEntry {
+        source: source.to_owned(),
+        data: ImportedData::Weight {
+            at: 1_700_000_000_000,
+            grams: 70_000,
+        },
+    };
+    let steps = |count: u32| ImportedEntry {
+        source: "steps-2026-12-24".to_owned(),
+        data: ImportedData::Steps {
+            day: "2026-12-24".to_owned(),
+            count,
+        },
+    };
+    assert_eq!(
+        rosa.core
+            .fitness_import(me.clone(), vec![weight("w1"), steps(100)])
+            .unwrap(),
+        2
+    );
+    for count in [300, 900] {
+        rosa.core
+            .fitness_import(me.clone(), vec![steps(count)])
+            .unwrap();
+    }
+    let records = |kind: &str| {
+        let vault = rosa.vault(&me, HealthArea::Fitness);
+        rosa.core
+            .vault_records(&vault)
+            .unwrap()
+            .records
+            .into_iter()
+            .filter(|r| r.fields.get("kind").and_then(Value::as_str) == Some(kind))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(records("steps").len(), 1);
+    assert_eq!(records("steps")[0].fields["count"], json!(900));
+    // The person deletes the weight; the next import does not bring it back.
+    let id = records("weight")[0].id.clone();
+    rosa.core.delete_weight(me.clone(), id).unwrap();
+    assert!(records("weight").is_empty());
+    assert_eq!(
+        rosa.core
+            .fitness_import(me.clone(), vec![weight("w1")])
+            .unwrap(),
+        0
+    );
+    assert!(records("weight").is_empty());
+    // Another source is another entry.
+    assert_eq!(rosa.core.fitness_import(me, vec![weight("w2")]).unwrap(), 1);
 }

@@ -5,6 +5,7 @@
 //! [`Core::sync`] sends what waits and takes in what others have done; it
 //! may fail or be cut off at any point and is simply run again.
 
+use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use lafamilia_api::{
@@ -641,7 +642,19 @@ impl Core {
                     more_waits = true;
                 }
             }
-            if let Some(early) = early.filter(|early| *early <= rows.len()) {
+            let early = early.filter(|early| *early <= rows.len());
+            if early.is_some() && batch.sealed {
+                // A sealed record stamped in the future cannot be mended (the
+                // stamp is inside what is sealed): it waits, and so do the
+                // other edits of that record. Those of other records go on;
+                // where the look at the outbox ends stays as it is.
+                let blocked: HashSet<String> = rows
+                    .iter()
+                    .filter(|(_, op)| op.stamp.millis > latest)
+                    .map(|(_, op)| op.record.clone())
+                    .collect();
+                rows.retain(|(_, op)| !blocked.contains(&op.record));
+            } else if let Some(early) = early {
                 rows.truncate(early);
                 last = rows.last().map_or(0, |(n, _)| *n);
                 more_waits = false;
@@ -657,7 +670,12 @@ impl Core {
                 .await
             {
                 Ok(answer) => {
-                    self.local.learn_time(answer.now_ms, now_millis())?;
+                    // The server was restored: what was sent is queued again
+                    // and every space read afresh, so this answer, which
+                    // goes by the old cursor, is not taken.
+                    if self.learned(&answer)? {
+                        continue;
+                    }
                     // The answer repeats this phone's own operations; merging
                     // them again changes nothing, so only what others did is
                     // counted.
@@ -735,8 +753,17 @@ impl Core {
         let answer: SyncResponse = self
             .call("POST", family_paths::SYNC, Some(&request))
             .await?;
-        self.local.learn_time(answer.now_ms, now_millis())?;
+        self.learned(&answer)?;
         self.local.mend_clock(now_millis())
+    }
+
+    /// Takes note of what an answer says of the server: its time, and the
+    /// name of its data. True: that name is another one than before, and
+    /// the cursors and the outbox have been put right (see
+    /// [`Local::note_generation`]); the answer itself is for the old state.
+    fn learned(&self, answer: &SyncResponse) -> Result<bool, CoreError> {
+        self.local.learn_time(answer.now_ms, now_millis())?;
+        self.local.note_generation(&answer.generation)
     }
 
     /// Sends the deletions that wait in a vault's outbox, and nothing else.
@@ -761,7 +788,9 @@ impl Core {
             let answer: SyncResponse = self
                 .call("POST", family_paths::SYNC, Some(&request))
                 .await?;
-            self.local.learn_time(answer.now_ms, now_millis())?;
+            if self.learned(&answer)? {
+                return Ok(false);
+            }
             let numbers: Vec<i64> = chunk.iter().map(|(n, _)| *n).collect();
             summary.received += self.local.receive_rows(
                 space,
@@ -786,7 +815,9 @@ impl Core {
             let answer: SyncResponse = self
                 .call("POST", family_paths::SYNC, Some(&request))
                 .await?;
-            self.local.learn_time(answer.now_ms, now_millis())?;
+            if self.learned(&answer)? {
+                continue;
+            }
             summary.received += self.local.receive_rows(
                 space,
                 &answer.changes,

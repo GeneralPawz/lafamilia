@@ -417,9 +417,16 @@ async fn both_guardians_intakes_show_and_one_person_answering_twice_adds_nothing
     rosa.sync().await;
     ben.sync().await;
     ben.core.health_lock();
-    // Both phones are asked, Ben's although it is locked.
+    // Rosa's phone rings, Ben's does not yet: the vault is Rosa's word
+    // until Ben has checked her key (N-low: a first contact does not ring).
     assert_eq!(reminders(&rosa).len(), 2);
+    assert!(reminders(&ben).is_empty());
+    ben.core
+        .health_verify(rosa.core.health_verify_code().unwrap())
+        .unwrap();
+    // Both phones are asked then, Ben's although it is locked.
     assert_eq!(reminders(&ben).len(), 2);
+    assert!(reminders(&ben).iter().all(|r| r.person == tom));
 
     let vault = rosa.core.vault_of(&tom, HealthArea::Illness).unwrap();
     let key = format!("med|{}|{med}|{TODAY}|08:00", vault.id);

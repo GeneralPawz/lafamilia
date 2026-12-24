@@ -203,6 +203,9 @@ impl Local {
 /// Where the last listing of vaults is kept (see `health`): what `open`
 /// reads to know which spaces are vaults.
 const KEY_VAULTS: &str = crate::health::KEY_VAULTS;
+/// The name of the server's data as of the last exchange (see
+/// `SyncResponse::generation`).
+const KEY_GENERATION: &str = "server_generation";
 const KEY_DEVICE: &str = "device";
 const KEY_CLOCK: &str = "clock";
 /// How far the server's clock is ahead of this phone's, in milliseconds, as
@@ -318,6 +321,62 @@ fn queue(
         [space, &body],
     )?;
     Ok(())
+}
+
+/// Puts the operations of this device that the records of `space` (every
+/// space if none) are made of in the outbox again, with their old stamps,
+/// unless they wait there already. A server that lost what the device sent
+/// gets it back; one that has it takes it again and changes nothing.
+fn requeue_own_in(conn: &Connection, space: Option<&str>) -> rusqlite::Result<u32> {
+    let device = clock(conn)?.device();
+    let rows = conn
+        .prepare(
+            "SELECT space, id, body FROM records WHERE ?1 IS NULL OR space = ?1 ORDER BY space, id",
+        )?
+        .query_map([space], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut waiting: HashSet<(String, String, String)> = HashSet::new();
+    for (space, body) in conn
+        .prepare("SELECT space, body FROM outbox WHERE ?1 IS NULL OR space = ?1")?
+        .query_map([space], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+    {
+        if let Ok(op) = serde_json::from_str::<Op>(&body) {
+            waiting.insert((space, op.record, op.stamp.to_string()));
+        }
+    }
+    let mut queued = 0;
+    for (space, id, body) in rows {
+        let Ok(record) = serde_json::from_str::<Record>(&body) else {
+            continue;
+        };
+        for (stamp, change) in record.ops_of(device) {
+            if !waiting.insert((space.clone(), id.clone(), stamp.to_string())) {
+                continue;
+            }
+            let op = Op {
+                record: id.clone(),
+                stamp,
+                change,
+            };
+            let text = serde_json::to_string(&op)
+                .map_err(|e| rusqlite::Error::ToSqlConversionFailure(e.into()))?;
+            conn.execute(
+                "INSERT INTO outbox (space, body) VALUES (?1, ?2)",
+                [&space, &text],
+            )?;
+            queued += 1;
+        }
+    }
+    Ok(queued)
 }
 
 /// The record as the phone holds it, deleted or not.
@@ -977,6 +1036,51 @@ impl Local {
                 tx.execute(&format!("DELETE FROM {table} WHERE space = ?1"), [space])?;
             }
             tx.commit()
+        })
+    }
+
+    /// Takes note of the name of the server's data. When it is another one
+    /// than the phone has seen, the server was restored from a backup: it
+    /// may have lost what this phone sent, and may use sequence numbers
+    /// again. Every space is read from its start, and every operation of
+    /// this device that the records are made of waits in the outbox again,
+    /// with its old stamp; merging makes repeats harmless. Says whether
+    /// that happened. The first name ever seen changes nothing, and neither
+    /// does none (an older server).
+    pub fn note_generation(&self, generation: &str) -> Result<bool, CoreError> {
+        if generation.is_empty() {
+            return Ok(false);
+        }
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let known = kv_get(&tx, KEY_GENERATION)?;
+            if known.as_deref() == Some(generation) {
+                return Ok(false);
+            }
+            kv_set(&tx, KEY_GENERATION, generation)?;
+            if known.is_some() {
+                tx.execute("DELETE FROM cursors", [])?;
+                requeue_own_in(&tx, None)?;
+            }
+            tx.commit()?;
+            Ok(known.is_some())
+        })
+    }
+
+    /// Forgets the name of the server's data: for another server.
+    pub fn forget_generation(&self) -> Result<(), CoreError> {
+        self.remove(KEY_GENERATION)
+    }
+
+    /// Puts what this device wrote in one space in the outbox again (see
+    /// [`Local::note_generation`]): for a vault that was made on the server
+    /// anew. Returns how many operations were queued.
+    pub fn requeue_own(&self, space: &str) -> Result<u32, CoreError> {
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let queued = requeue_own_in(&tx, Some(space))?;
+            tx.commit()?;
+            Ok(queued)
         })
     }
 
