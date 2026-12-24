@@ -382,6 +382,18 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (vault_id, person_id)
     ) STRICT;
     ",
+    // 11: where to wake a phone whose app is closed (ADR 0010). One per
+    // sign-in, so it goes when the sign-in does.
+    "
+    CREATE TABLE push_targets (
+        grant_id TEXT PRIMARY KEY REFERENCES grants(id) ON DELETE CASCADE,
+        endpoint TEXT NOT NULL,
+        public_key TEXT NOT NULL,
+        auth TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        failures INTEGER NOT NULL DEFAULT 0
+    ) STRICT;
+    ",
 ];
 
 /// The schema version this server writes and understands.

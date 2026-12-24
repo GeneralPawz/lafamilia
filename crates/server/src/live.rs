@@ -12,6 +12,8 @@
 //! (docs/health-vaults.md) is told as a space is, to those who hold a grant
 //! to it; for that reason a vault's deletion reaches nobody, as its grants
 //! are gone by then.
+//!
+//! The same notices wake phones whose app is closed, by Web Push (`push`).
 
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -43,14 +45,14 @@ const BACKLOG: usize = 256;
 
 /// What happened, and who caused it.
 #[derive(Debug, Clone)]
-struct Notice {
-    what: What,
+pub(crate) struct Notice {
+    pub(crate) what: What,
     /// The grant of the device that caused it: it knows already.
-    origin: Option<String>,
+    pub(crate) origin: Option<String>,
 }
 
 #[derive(Debug, Clone)]
-enum What {
+pub(crate) enum What {
     Changed {
         space: String,
     },
@@ -61,8 +63,9 @@ enum What {
     },
 }
 
-/// A person's open streams, oldest first, each with how to close it.
-type Streams = VecDeque<(u64, Arc<Notify>)>;
+/// A person's open streams, oldest first, each with the sign-in it belongs to
+/// and how to close it.
+type Streams = VecDeque<(u64, String, Arc<Notify>)>;
 
 /// The open streams and what is sent into them. Lives in
 /// [`AppState`](crate::AppState).
@@ -142,14 +145,29 @@ impl Live {
             .map_or(0, VecDeque::len)
     }
 
-    fn register(self: &Arc<Self>, person: &str) -> Registration {
+    /// Whether the sign-in has a stream open: its device is in the app and
+    /// needs no push.
+    pub(crate) fn has_stream(&self, grant: &str) -> bool {
+        self.open
+            .lock()
+            .unwrap()
+            .values()
+            .any(|streams| streams.iter().any(|(_, g, _)| g == grant))
+    }
+
+    /// Every notice from now on, for the push that wakes closed apps.
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Notice> {
+        self.sender.subscribe()
+    }
+
+    fn register(self: &Arc<Self>, person: &str, grant: &str) -> Registration {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let closed = Arc::new(Notify::new());
         let mut open = self.open.lock().unwrap();
         let streams = open.entry(person.to_owned()).or_default();
-        streams.push_back((id, closed.clone()));
+        streams.push_back((id, grant.to_owned(), closed.clone()));
         while streams.len() > MAX_STREAMS {
-            if let Some((_, oldest)) = streams.pop_front() {
+            if let Some((_, _, oldest)) = streams.pop_front() {
                 // A permit is kept, so this works before the stream waits.
                 oldest.notify_one();
             }
@@ -175,7 +193,7 @@ impl Drop for Registration {
     fn drop(&mut self) {
         let mut open = self.live.open.lock().unwrap();
         if let Some(streams) = open.get_mut(&self.person) {
-            streams.retain(|(id, _)| *id != self.id);
+            streams.retain(|(id, _, _)| *id != self.id);
             if streams.is_empty() {
                 open.remove(&self.person);
             }
@@ -196,6 +214,23 @@ struct Listener {
     registration: Registration,
 }
 
+/// Whether a person belongs to what a notice is about. Open streams and the
+/// push for closed apps ask the same question of the database.
+pub(crate) fn hears(
+    conn: &rusqlite::Connection,
+    person: &str,
+    what: &What,
+) -> rusqlite::Result<bool> {
+    match what {
+        What::Changed { space } => Ok(family::access(conn, space, person)?.is_some()
+            || vaults::access(conn, space, person)?.is_some()),
+        What::Household { household, left } => {
+            Ok(left.as_deref() == Some(person)
+                || family::role_of(conn, household, person)?.is_some())
+        }
+    }
+}
+
 fn event(name: &str, data: &impl serde::Serialize) -> Event {
     Event::default()
         .event(name)
@@ -211,12 +246,7 @@ impl Listener {
         let found = self
             .state
             .db
-            .call(move |conn| match what {
-                What::Changed { space } => Ok(family::access(conn, &space, &person)?.is_some()
-                    || vaults::access(conn, &space, &person)?.is_some()),
-                What::Household { household, left } => Ok(left.as_deref() == Some(person.as_str())
-                    || family::role_of(conn, &household, &person)?.is_some()),
-            })
+            .call(move |conn| hears(conn, &person, &what))
             .await;
         match found {
             Ok(hears) => hears,
@@ -326,7 +356,7 @@ pub async fn stream(
     // Subscribing comes before anything is read, so that nothing between
     // the two is missed.
     let received = state.live.sender.subscribe();
-    let registration = state.live.register(&caller.person.id);
+    let registration = state.live.register(&caller.person.id, &caller.grant_id);
     let every = Duration::from_millis(state.live.keep_alive_millis.load(Ordering::Relaxed));
     let mut check_in = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     check_in.set_missed_tick_behavior(MissedTickBehavior::Delay);

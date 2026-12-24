@@ -18,6 +18,7 @@ pub mod live;
 pub mod lock;
 pub mod oidc;
 mod pages;
+pub mod push;
 pub mod secrets;
 pub mod setup;
 mod source;
@@ -25,6 +26,7 @@ pub mod store;
 #[cfg(feature = "test-support")]
 pub mod testing;
 pub mod vaults;
+pub mod webpush;
 pub mod wishes;
 
 use std::ops::Deref;
@@ -32,10 +34,11 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use lafamilia_api::{
-    API_VERSION, ServerMeta, blob_paths, family_paths, feed_paths, health_paths, paths, wish_paths,
+    API_VERSION, ServerMeta, blob_paths, family_paths, feed_paths, health_paths, paths, push_paths,
+    wish_paths,
 };
 
 use crate::config::{Config, ProviderConfig};
@@ -54,6 +57,8 @@ pub enum StartError {
     Key(#[from] secrets::KeyError),
     #[error(transparent)]
     Oidc(#[from] oidc::OidcError),
+    #[error("push: {0}")]
+    Push(String),
 }
 
 /// How often what ran out is deleted.
@@ -66,6 +71,7 @@ pub struct Inner {
     pub oidc: Oidc,
     pub clock: Clock,
     pub live: Arc<live::Live>,
+    pub push: push::Push,
 }
 
 /// What every route works with. Cheap to clone.
@@ -105,6 +111,13 @@ impl AppState {
             None => None,
         };
         let oidc = Oidc::new(extra_ca.as_deref())?;
+        let push = push::Push::new(
+            &config.push_hosts,
+            config.allow_http,
+            &config.public_url,
+            extra_ca.as_deref(),
+        )
+        .map_err(StartError::Push)?;
         Ok(Self(Arc::new(Inner {
             config,
             db,
@@ -112,6 +125,7 @@ impl AppState {
             oidc,
             clock: Clock::default(),
             live: Arc::default(),
+            push,
         })))
     }
 
@@ -178,6 +192,12 @@ impl AppState {
                 }
             }
         })
+    }
+
+    /// Starts what wakes closed apps: it reads the live notices and sends
+    /// the pushes. Without it nothing is pushed.
+    pub fn spawn_push(&self) {
+        push::Push::spawn(self);
     }
 
     pub async fn provider(&self, id: &str) -> Result<Option<ProviderConfig>, DbError> {
@@ -303,6 +323,8 @@ pub fn router(state: AppState) -> Router {
             get(blobs::get).head(blobs::head).put(blobs::put),
         )
         .route(family_paths::LIVE, get(live::stream))
+        .route(push_paths::PUSH, put(push::put).delete(push::remove))
+        .route(push_paths::KEY, get(push::key))
         .route(
             &format!(
                 "{}/{{space}}{}",

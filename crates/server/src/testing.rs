@@ -334,13 +334,19 @@ impl TestServer {
         trusted_proxies: Option<&[&str]>,
         clients: &[RawClient],
     ) -> Self {
-        Self::start_with(providers, trusted_proxies, clients, None).await
+        Self::start_with(providers, trusted_proxies, clients, None, &[]).await
     }
 
     /// Like [`TestServer::start`], with `blob_quota_mb` given: the room a
     /// household has for photos.
     pub async fn start_with_quota(providers: &[(&str, &TestProvider)], quota_mb: u64) -> Self {
-        Self::start_with(providers, None, &[], Some(quota_mb)).await
+        Self::start_with(providers, None, &[], Some(quota_mb), &[]).await
+    }
+
+    /// Like [`TestServer::start`], with `push_hosts` given: the push
+    /// services that may be on this machine. The pushes are sent.
+    pub async fn start_pushing(providers: &[(&str, &TestProvider)], push_hosts: &[&str]) -> Self {
+        Self::start_with(providers, None, &[], None, push_hosts).await
     }
 
     /// The server's data folder.
@@ -353,6 +359,7 @@ impl TestServer {
         trusted_proxies: Option<&[&str]>,
         clients: &[RawClient],
         quota_mb: Option<u64>,
+        push_hosts: &[&str],
     ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -373,12 +380,14 @@ impl TestServer {
                 .collect(),
             oauth_clients: clients.to_vec(),
             blob_quota_mb: quota_mb,
+            push_hosts: Some(push_hosts.iter().map(|host| (*host).to_owned()).collect()),
             ..RawConfig::default()
         };
         let config = Config::from_raw(raw, &|_| None).expect("a configuration");
         let url = config.public_url.clone();
         let state = AppState::open(config).expect("a server");
         let setup_link = crate::setup::prepare(&state).await.expect("a setup link");
+        state.spawn_push();
         let app = router(state.clone());
         tokio::spawn(async move {
             let _ = axum::serve(
@@ -622,5 +631,110 @@ impl TestServer {
         let claim = link.replacen("/setup?", "/setup/claim?provider=test&", 1);
         let (status, text) = Browser::new().open(&claim).await.page();
         assert_eq!(status, 200, "{text}");
+    }
+}
+
+/// What a [`FakePush`] was sent.
+#[derive(Debug, Clone)]
+pub struct PushReceived {
+    pub path: String,
+    pub headers: axum::http::HeaderMap,
+    pub body: Vec<u8>,
+}
+
+struct FakePushInner {
+    received: Mutex<Vec<PushReceived>>,
+    status: std::sync::atomic::AtomicU16,
+    hang: std::sync::atomic::AtomicBool,
+    arrived: tokio::sync::Notify,
+}
+
+/// A push service on this machine, plain http, that keeps what it is sent.
+/// A server reaches it only when its address is in `push_hosts`.
+pub struct FakePush {
+    port: u16,
+    inner: Arc<FakePushInner>,
+}
+
+impl FakePush {
+    pub async fn start() -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a free port");
+        let port = listener.local_addr().expect("an address").port();
+        let inner = Arc::new(FakePushInner {
+            received: Mutex::default(),
+            status: std::sync::atomic::AtomicU16::new(201),
+            hang: std::sync::atomic::AtomicBool::new(false),
+            arrived: tokio::sync::Notify::new(),
+        });
+        let app = Router::new()
+            .fallback(
+                |State(inner): State<Arc<FakePushInner>>, request: axum::extract::Request| async move {
+                    let (parts, body) = request.into_parts();
+                    let body = axum::body::to_bytes(body, 1 << 20).await.unwrap_or_default();
+                    inner.received.lock().unwrap().push(PushReceived {
+                        path: parts.uri.path().to_owned(),
+                        headers: parts.headers,
+                        body: body.to_vec(),
+                    });
+                    inner.arrived.notify_waiters();
+                    if inner.hang.load(std::sync::atomic::Ordering::SeqCst) {
+                        std::future::pending::<()>().await;
+                    }
+                    StatusCode::from_u16(inner.status.load(std::sync::atomic::Ordering::SeqCst))
+                        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+                },
+            )
+            .with_state(inner.clone());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        Self { port, inner }
+    }
+
+    /// An address to push to, by the number of this machine.
+    pub fn endpoint(&self, name: &str) -> String {
+        format!("http://127.0.0.1:{}/{name}", self.port)
+    }
+
+    /// The same, by the name `localhost`.
+    pub fn named_endpoint(&self, name: &str) -> String {
+        format!("http://localhost:{}/{name}", self.port)
+    }
+
+    /// What to answer from now on.
+    pub fn answer_with(&self, status: u16) {
+        self.inner
+            .status
+            .store(status, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether to take requests and never answer them.
+    pub fn hang(&self, hang: bool) {
+        self.inner
+            .hang
+            .store(hang, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub fn received(&self) -> Vec<PushReceived> {
+        self.inner.received.lock().unwrap().clone()
+    }
+
+    /// Waits until `count` requests arrived in all, or the time is up.
+    pub async fn wait_for(&self, count: usize, within: std::time::Duration) -> bool {
+        let end = tokio::time::Instant::now() + within;
+        loop {
+            let arrived = self.inner.arrived.notified();
+            tokio::pin!(arrived);
+            // Registered before the count is read, so that none is missed.
+            arrived.as_mut().enable();
+            if self.received().len() >= count {
+                return true;
+            }
+            if tokio::time::timeout_at(end, arrived).await.is_err() {
+                return self.received().len() >= count;
+            }
+        }
     }
 }

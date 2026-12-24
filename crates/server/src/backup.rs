@@ -897,6 +897,24 @@ mod tests {
     }
 
     #[test]
+    fn the_push_key_is_in_the_backup_so_that_the_phones_endpoints_stay_good() {
+        let source = data_folder("hunter2");
+        let key = ServerKey::load(source.path()).unwrap();
+        let conn = db::open_existing(&source.path().join(DB_FILE)).unwrap();
+        let before = crate::push::load_or_make_vapid(&conn, &key).unwrap();
+        drop(conn);
+        let archive = archive_of(source.path());
+
+        let target = tempfile::tempdir().unwrap();
+        restore(target.path(), &archive[..], false, 1_700_000_100).unwrap();
+        let key = ServerKey::load(target.path()).unwrap();
+        let conn = db::open_existing(&target.path().join(DB_FILE)).unwrap();
+        // The restored server finds its key and makes no new one.
+        let after = crate::push::load_or_make_vapid(&conn, &key).unwrap();
+        assert_eq!(after.public_key(), before.public_key());
+    }
+
+    #[test]
     fn a_changed_file_is_refused_and_leaves_the_folder_alone() {
         let source = data_folder("hunter2");
         let archive = archive_of(source.path());

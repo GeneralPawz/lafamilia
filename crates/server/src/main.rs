@@ -424,6 +424,7 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
     let _in_use = DataLock::acquire(&config.data_dir)?;
     let state = AppState::open(config)?;
     let _clean_up = state.spawn_clean_up();
+    state.spawn_push();
     if let Some(link) = setup::prepare(&state).await? {
         // The link is the key to the server until somebody has claimed it,
         // so it goes to the log of whoever runs the server and nowhere else.

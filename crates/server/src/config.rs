@@ -64,6 +64,10 @@ pub struct RawConfig {
     pub trusted_proxies: Option<Vec<String>>,
     /// What a household may keep in photos, in megabytes. Without it, 2048.
     pub blob_quota_mb: Option<u64>,
+    /// Names of push services that may be at an address of this machine or
+    /// its network, for a family's own ntfy. Every other push service must
+    /// be on the internet.
+    pub push_hosts: Option<Vec<String>>,
     #[serde(default)]
     pub sessions: RawSessions,
     #[serde(default)]
@@ -114,6 +118,9 @@ pub struct Config {
     pub trusted_proxies: Vec<Cidr>,
     /// What a household may keep in photos, in bytes.
     pub blob_quota_bytes: u64,
+    /// Lowercase host names that a push endpoint may have although they
+    /// stand for a private address.
+    pub push_hosts: Vec<String>,
     pub sessions: Sessions,
     pub providers: Vec<ProviderConfig>,
     pub clients: Vec<ClientConfig>,
@@ -222,6 +229,9 @@ impl Config {
         if let Some(v) = env("LAFAMILIA_TRUSTED_PROXIES") {
             raw.trusted_proxies = Some(v.split(',').map(|part| part.trim().to_owned()).collect());
         }
+        if let Some(v) = env("LAFAMILIA_PUSH_HOSTS") {
+            raw.push_hosts = Some(v.split(',').map(|part| part.trim().to_owned()).collect());
+        }
         Self::from_raw(raw, &|name| std::env::var(name).ok())
     }
 
@@ -253,6 +263,13 @@ impl Config {
 
         let blob_quota_mb = within("blob_quota_mb", raw.blob_quota_mb, 1, 100_000_000)?
             .map_or(lafamilia_api::DEFAULT_BLOB_QUOTA_MB, |mb| mb as u64);
+
+        let push_hosts = raw
+            .push_hosts
+            .iter()
+            .flatten()
+            .map(|host| checked_push_host(host))
+            .collect::<Result<Vec<_>, _>>()?;
 
         let defaults = Sessions::default();
         let sessions = Sessions {
@@ -374,6 +391,7 @@ impl Config {
             extra_ca_file: raw.extra_ca_file,
             trusted_proxies,
             blob_quota_bytes: blob_quota_mb * 1024 * 1024,
+            push_hosts,
             sessions,
             providers,
             clients,
@@ -386,6 +404,26 @@ impl Config {
 
     pub fn client(&self, client_id: &str) -> Option<&ClientConfig> {
         self.clients.iter().find(|c| c.client_id == client_id)
+    }
+}
+
+/// A host name as the configuration lists it: letters, digits, hyphens and
+/// dots, without a scheme, port or path. Returned in lowercase.
+fn checked_push_host(host: &str) -> Result<String, ConfigError> {
+    let host = host.trim().to_ascii_lowercase();
+    let plain = !host.is_empty()
+        && host.len() <= 253
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    if plain {
+        Ok(host)
+    } else {
+        invalid(format!(
+            "push_hosts: {host:?} is not a host name (no https://, port or path)"
+        ))
     }
 }
 
@@ -566,6 +604,27 @@ mod tests {
         assert_eq!(config.blob_quota_bytes, 10 * 1024 * 1024);
         let zero = format!("{BASE}blob_quota_mb = 0\n");
         assert!(Config::from_raw(raw(&zero), &no_env).is_err());
+    }
+
+    #[test]
+    fn push_hosts_are_plain_host_names_in_lowercase() {
+        let config = Config::from_raw(raw(BASE), &no_env).unwrap();
+        assert!(config.push_hosts.is_empty());
+        let set = format!("{BASE}push_hosts = [\"Ntfy.Home.Example\", \"192.168.1.5\"]\n");
+        let config = Config::from_raw(raw(&set), &no_env).unwrap();
+        assert_eq!(config.push_hosts, ["ntfy.home.example", "192.168.1.5"]);
+        for bad in [
+            "https://ntfy.home",
+            "ntfy.home:8443",
+            "ntfy.home/up",
+            "",
+            ".home",
+            "a b",
+        ] {
+            let set = format!("{BASE}push_hosts = [{bad:?}]\n");
+            let error = Config::from_raw(raw(&set), &no_env).unwrap_err();
+            assert!(error.to_string().contains("push_hosts"), "{bad}: {error}");
+        }
     }
 
     #[test]
