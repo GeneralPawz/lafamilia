@@ -442,7 +442,7 @@ impl Core {
         Ok(inventory)
     }
 
-    fn book(&self, space: &str, item: &str, change: f64) -> Result<(), CoreError> {
+    pub(crate) fn book(&self, space: &str, item: &str, change: f64) -> Result<(), CoreError> {
         if change == 0.0 {
             return Ok(());
         }
@@ -456,6 +456,11 @@ impl Core {
             ],
         )?;
         Ok(())
+    }
+
+    /// Every thing in the inventory, with what there is of it.
+    pub(crate) fn stock_items(&self, space: &str, today: &str) -> Result<Vec<ItemInfo>, CoreError> {
+        Ok(self.inventory(space, today)?.items)
     }
 
     /// The room or piece of furniture that a place is, or is in: what the

@@ -19,6 +19,7 @@ uniffi::setup_scaffolding!();
 mod calendar;
 mod family;
 mod home;
+mod kitchen;
 mod local;
 mod nav;
 mod platform;
@@ -52,6 +53,10 @@ pub use crate::home::{
     DraggedOutline, FurnitureInfo, HomePlan, OpeningInfo, OpeningSpot, OpeningType, PlanHit,
     PlanPoint, RoomInfo, SizePreset, furniture_shapes, plan_drag_corner, plan_drag_room,
     plan_drag_wall, plan_hit, plan_opening_spot, room_presets,
+};
+pub use crate::kitchen::{
+    AmountView, IngredientDraft, IngredientView, MealDraft, MealInfo, MealSlot, MissingInfo, Need,
+    RecipeCard, RecipeDraft, RecipeView, StepView, StockState, Take, TakeInfo, TimerView,
 };
 use crate::local::Local;
 pub use crate::nav::{NavModule, navigation};
