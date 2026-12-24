@@ -117,7 +117,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.wishlists(scope: Scop
         )
     }
 
-/** A wishlist. Its owner writes it; the others share it and see what is taken, the owner does neither (the page shows what is taken). */
+/** A wishlist. Its owner writes it and shares it; the others see what is taken, the owner does not. */
 @Composable
 private fun Wishlist(scope: Scope, id: String) {
     val view = scope.loaded(id) { core, space -> core.list(space, id) } ?: return
@@ -137,7 +137,7 @@ private fun Wishlist(scope: Scope, id: String) {
         list.name,
         subtitle = if (mine) stringResource(R.string.lists_wishes_mine) else stringResource(R.string.lists_wishes_of, scope.member(list.owner)?.name.orEmpty()),
         actions = {
-            if (scope.canEdit && !mine) RoundButton(Icons.Filled.Share, stringResource(R.string.lists_share), { sharing = true })
+            if (scope.canEdit) RoundButton(Icons.Filled.Share, stringResource(R.string.lists_share), { sharing = true })
             if (scope.canEdit && mine) RoundButton(Icons.Filled.Edit, stringResource(R.string.shell_edit), { editingList = true })
         },
     ) {
@@ -168,7 +168,7 @@ private fun Wishlist(scope: Scope, id: String) {
     }
     editing?.let { WishSheet(scope, id, it, above = null, onDismiss = { editing = null }) }
     if (editingList) ListSheet(scope, list, ListKind.WISHES, onDismiss = { editingList = false })
-    if (sharing) ShareSheet(scope, id, onDismiss = { sharing = false })
+    if (sharing) ShareSheet(scope, id, mine, onDismiss = { sharing = false })
 }
 
 @Composable
@@ -286,7 +286,7 @@ fun WishSheet(scope: Scope, list: String, wish: EntryInfo?, above: (@Composable 
 
 /** Links for relatives without the app. */
 @Composable
-private fun ShareSheet(scope: Scope, list: String, onDismiss: () -> Unit) {
+private fun ShareSheet(scope: Scope, list: String, mine: Boolean, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val coroutines = rememberCoroutineScope()
     var shares by remember { mutableStateOf<List<ShareInfo>>(emptyList()) }
@@ -297,6 +297,7 @@ private fun ShareSheet(scope: Scope, list: String, onDismiss: () -> Unit) {
     val young = scope.household.role == MemberRole.CHILD || scope.household.role == MemberRole.GUEST
     Sheet(stringResource(R.string.lists_share), onDismiss) {
         Text(stringResource(if (young) R.string.lists_share_ask else R.string.lists_share_text), style = MaterialTheme.typography.bodyLarge)
+        if (mine && !young) Text(stringResource(R.string.lists_share_own), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
         if (url != null) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CodePicture(url) }
             SelectionContainer { Text(url, style = MaterialTheme.typography.bodySmall, color = Look.tones.inkSoft) }

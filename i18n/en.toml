@@ -630,6 +630,7 @@ feed_once = "Whoever has this link can read the calendar. It is shown only now; 
 feed_share = "Send the link"
 feed_open = "Subscribe on this phone"
 [wish]
+spoiler = "{name}: stop here! Further down it says what somebody gives already."
 title = "Wishlist of {name}"
 intro = "Pick a wish and say that you will give it, so that nobody gives the same thing twice. {name} will not see who has chosen what."
 give = "I'll give this"
@@ -651,6 +652,7 @@ error_busy = "That was a lot of tries from here. Please wait a while."
 error_request = "The request could not be understood. Please go back and try again."
 
 [lists]
+share_own = "Do not open the link yourself: it shows what somebody gives already."
 section_produce = "Fruit & vegetables"
 section_bakery = "Bakery"
 section_meat = "Meat & fish"

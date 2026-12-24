@@ -379,9 +379,12 @@ folder. Delete it yourself when you are sure. On a new machine the folder is
 empty and `--force` is not needed. A restore does not touch the identity
 provider; restore that too, or keep its address the same.
 
-What was true when the backup was made is true again: look at `people`,
-`admin list` and the members and links in the app if you have removed
-somebody or ended a link since.
+A restore ends every sign-in and every unused invitation, so that a phone
+you have signed out does not come back with it: everybody signs in once
+more. If you are only moving the server to another machine, add
+`--keep-sign-ins`. What else was true when the backup was made is true
+again: look at `people`, `admin list` and the members and links in the app
+if you have removed somebody or ended a link since.
 
 `check` reads the configuration and the data: whether the database is whole
 (`integrity_check`), its foreign keys hold, the server's key opens the sealed
@@ -416,7 +419,8 @@ sudo install target/release/lafamilia-server /usr/local/bin/
 
 Settings come from environment variables (`LAFAMILIA_PUBLIC_URL`,
 `LAFAMILIA_DATA_DIR`, `LAFAMILIA_LISTEN`, `LAFAMILIA_TRUSTED_PROXIES`,
-`LAFAMILIA_NAME`, `LAFAMILIA_PUSH_HOSTS`) or from a configuration file given with `--config`
+`LAFAMILIA_NAME`, `LAFAMILIA_PUSH_HOSTS`, `LAFAMILIA_SPACE_QUOTA_MB`: how
+much a household's records may add up to, 256 by default) or from a configuration file given with `--config`
 (`public_url`, `data_dir`, `listen`, `trusted_proxies`, `name`, and
 `[[oidc]]` entries for providers fixed in the file). Then
 `lafamilia-server serve`; a systemd unit:

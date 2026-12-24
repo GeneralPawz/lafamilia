@@ -126,11 +126,6 @@ impl Wishes {
 #[tokio::test]
 async fn a_wishlist_is_shared_shown_and_ended_from_the_phone() {
     let w = Wishes::start().await;
-    // The owner makes no link of their own list: another adult does.
-    assert!(matches!(
-        w.rosa.share_wishlist(w.space.clone(), w.list.clone()).await,
-        Err(CoreError::Server { status: 403, .. })
-    ));
     let (_opa_phone, opa) = w.opa().await;
     let share = opa
         .share_wishlist(w.space.clone(), w.list.clone())

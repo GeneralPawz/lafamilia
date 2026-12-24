@@ -261,13 +261,6 @@ pub async fn share(
                 if !may_share(standing.role) {
                     return Ok(Err(forbidden("guests and children do not make links")));
                 }
-                // The page shows which wishes are taken, which the owner
-                // must not learn, so another adult makes the link.
-                if owners_ever(&tx, &space, &list)?.contains(&person) {
-                    return Ok(Err(forbidden(
-                        "the owner of a wishlist does not make links to it",
-                    )));
-                }
                 let have: i64 = tx.query_row(
                     "SELECT count(*) FROM wish_shares WHERE space_id = ?1 AND list_id = ?2",
                     [&space, &list],
@@ -616,6 +609,9 @@ fn wishlist_page(lang: Lang, token: &str, opened: &Opened, mine: Option<&[u8]>) 
     let title = fill(t.wish_title, &[("name", owner)]);
     let body = html! {
         p.intro { (fill(t.wish_intro, &[("name", owner)])) }
+        // The owner may send this link, and so may open it. What is taken
+        // stands below: whoever wants a surprise stops here.
+        p.hint { (fill(t.wish_spoiler, &[("name", owner)])) }
         @if opened.wishlist.wishes.is_empty() {
             p { (t.wish_empty) }
         }

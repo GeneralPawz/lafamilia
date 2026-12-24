@@ -27,7 +27,7 @@ run it whom you would also hand your family calendar to.
 | A stolen token | Access tokens last 15 minutes. A refresh token works once; using it twice ends the sign-in. The database holds digests only, the phone keeps tokens under a Keystore key. |
 | A lost phone | Whoever unlocks it sees what the person sees. An administrator ends its sign-ins with `lafamilia-server sign-out`. |
 | Plain http by mistake | The app refuses it, except to its own device in development builds. |
-| A calendar or wishlist link that gets around | It opens one calendar or one list, read only. It can be ended at any time, and ends by itself when its maker leaves. The owner of a wishlist makes no link to it, because the page shows what is taken. |
+| A calendar or wishlist link that gets around | It opens one calendar or one list, read only. It can be ended at any time, and ends by itself when its maker leaves. The owner of a wishlist can open their own link and see what is taken, not by whom; the page asks them not to look. |
 | Guessing such links | 256 random bits, one answer for every link that does not work. |
 | Pages of the server misused by other sites | No scripts, a strict content policy, no framing, forms accepted from the page itself only. |
 | Swamping the server with sign-ins | A limit per source (20), per IPv6 /48 (60) and one overall; when the table is full, the network with the most waiting sign-ins loses its oldest one, so nobody else is shut out. |

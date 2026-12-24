@@ -1456,19 +1456,14 @@ async fn the_owner_stays_the_owner_after_writing_the_field_away() {
 }
 
 #[tokio::test]
-async fn the_owner_makes_no_link_to_their_own_list_but_another_adult_does() {
-    let mut w = Wishes::start().await;
-    let refused = w.share(&w.rosa).await.unwrap_err();
-    assert_eq!(refused.0, 403);
-    assert!(w.share(&w.opa).await.is_ok());
-    // Not by emptying the field either.
-    let now = w.family.now();
-    let space = w.space.clone();
-    w.rosa
-        .write(&space, now, "list1", &[("owner", json!(""))])
-        .await;
-    assert_eq!(w.share(&w.rosa).await.unwrap_err().0, 403);
-    // The owner still sees and ends the shares there are.
-    let shares: WishShares = w.rosa.get(&w.shares_path()).await.unwrap();
-    assert_eq!(shares.shares.len(), 1);
+async fn the_owner_may_share_their_own_list_and_the_page_warns_them_off() {
+    let w = Wishes::start().await;
+    let share = w.share(&w.rosa).await.unwrap();
+    let page = reqwest::get(share.url.unwrap())
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(page.contains("Rosa: stop here"), "{page}");
 }

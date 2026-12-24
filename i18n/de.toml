@@ -629,6 +629,7 @@ feed_once = "Wer diesen Link hat, kann den Kalender lesen. Er wird nur jetzt gez
 feed_share = "Link senden"
 feed_open = "Auf diesem Handy abonnieren"
 [wish]
+spoiler = "{name}: Hier aufhören! Weiter unten steht, was schon jemand schenkt."
 title = "Wunschliste von {name}"
 intro = "Such dir einen Wunsch aus und sag, dass du ihn schenkst, damit nichts doppelt geschenkt wird. {name} sieht nicht, wer was ausgesucht hat."
 give = "Das schenke ich"
@@ -650,6 +651,7 @@ error_busy = "Das waren sehr viele Versuche von hier. Bitte warte eine Weile."
 error_request = "Die Anfrage war nicht verständlich. Bitte geh zurück und versuch es noch einmal."
 
 [lists]
+share_own = "Öffne den Link nicht selbst: Dort steht, was schon jemand schenkt."
 section_produce = "Obst & Gemüse"
 section_bakery = "Brot & Backwaren"
 section_meat = "Fleisch & Fisch"

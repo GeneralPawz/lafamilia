@@ -31,9 +31,10 @@ idea what they mean.
   from the list's own record (`owner`), the one piece of the list it has to
   read, and it reads every stored operation on that field, not the merged
   value: whoever any operation has named as owner stays refused, so writing
-  the field empty for a while gains nothing. An owner makes no share link of
-  their own list either, since the page shows what is taken; another adult
-  makes it. Everybody else in the household, guests included, may read and
+  the field empty for a while gains nothing. An owner may still send a link
+  to their own list to a grandmother: that is what the page is for. They
+  could open it themselves and see what is taken, though not by whom, so the
+  page and the app ask them not to. Everybody else in the household, guests included, may read and
   make promises; only who made a promise takes it back, and any of them may
   take back one that was made on the public page, whose browser may be gone.
 - A promise is made by a member under their name, or on the public page
