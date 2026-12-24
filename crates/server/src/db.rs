@@ -177,6 +177,24 @@ const MIGRATIONS: &[&str] = &[
         expires_at INTEGER NOT NULL
     ) STRICT;
     ",
+    // N+1: secret calendar feeds.
+    "
+    -- A link to a space's calendar that needs no sign-in. Only the digest of
+    -- the token; the link is shown once, when the feed is made. It works for
+    -- as long as its creator still belongs to the space's household.
+    CREATE TABLE feeds (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        filter_person TEXT,
+        tasks INTEGER NOT NULL DEFAULT 0,
+        digest BLOB NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        last_read INTEGER
+    ) STRICT;
+    CREATE INDEX feeds_by_space ON feeds(space_id, person_id);
+    ",
 ];
 
 /// A handle on the one connection. Queries are short, so they take turns.

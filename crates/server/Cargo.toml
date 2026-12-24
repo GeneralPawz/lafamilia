@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 lafamilia-api.workspace = true
 lafamilia-i18n.workspace = true
+lafamilia-model.workspace = true
 lafamilia-sync.workspace = true
 axum.workspace = true
 base64.workspace = true

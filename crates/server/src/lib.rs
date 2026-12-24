@@ -9,6 +9,7 @@ pub mod config;
 pub mod db;
 mod error;
 pub mod family;
+pub mod feeds;
 pub mod oidc;
 mod pages;
 pub mod secrets;
@@ -23,9 +24,9 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use lafamilia_api::{API_VERSION, ServerMeta, family_paths, paths};
+use lafamilia_api::{API_VERSION, ServerMeta, family_paths, feed_paths, paths};
 
 use crate::config::{Config, ProviderConfig};
 use crate::db::{Clock, Db, DbError};
@@ -226,6 +227,23 @@ pub fn router(state: AppState) -> Router {
         )
         .route(family_paths::ACCEPT_INVITATION, post(family::accept))
         .route(family_paths::SYNC, post(family::sync))
+        .route(
+            &format!(
+                "{}/{{space}}{}",
+                feed_paths::SPACES,
+                feed_paths::FEEDS_SUFFIX
+            ),
+            get(feeds::list).post(feeds::create),
+        )
+        .route(
+            &format!(
+                "{}/{{space}}{}/{{id}}",
+                feed_paths::SPACES,
+                feed_paths::FEEDS_SUFFIX
+            ),
+            delete(feeds::remove),
+        )
+        .route(&format!("{}/{{file}}", feed_paths::FEEDS), get(feeds::file))
         .route("/setup", get(setup::show))
         .route("/setup/provider", post(setup::add_provider))
         .route("/setup/claim", get(setup::claim))

@@ -28,16 +28,16 @@ pub const MAX_OPS: usize = 500;
 pub const MAX_OP_BYTES: usize = 64 * 1024;
 const MAX_NAME_CHARS: usize = 80;
 
-fn bad_request(code: &'static str, reason: &str) -> ApiError {
+pub(crate) fn bad_request(code: &'static str, reason: &str) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, code, reason)
 }
 
-fn forbidden(reason: &str) -> ApiError {
+pub(crate) fn forbidden(reason: &str) -> ApiError {
     ApiError::new(StatusCode::FORBIDDEN, "forbidden", reason)
 }
 
 /// Unknown and not-yours get the same answer, so that asking tells nothing.
-fn not_found(what: &str) -> ApiError {
+pub(crate) fn not_found(what: &str) -> ApiError {
     ApiError::new(
         StatusCode::NOT_FOUND,
         "not_found",
@@ -47,7 +47,11 @@ fn not_found(what: &str) -> ApiError {
 
 // --- queries ----------------------------------------------------------------
 
-fn role_of(conn: &Connection, household: &str, person: &str) -> rusqlite::Result<Option<Role>> {
+pub(crate) fn role_of(
+    conn: &Connection,
+    household: &str,
+    person: &str,
+) -> rusqlite::Result<Option<Role>> {
     let role: Option<String> = conn
         .query_row(
             "SELECT role FROM members WHERE household_id = ?1 AND person_id = ?2",
@@ -153,7 +157,7 @@ fn access(conn: &Connection, space: &str, person: &str) -> rusqlite::Result<Opti
 
 // --- handlers ---------------------------------------------------------------
 
-fn checked_name(name: &str) -> Result<String, ApiError> {
+pub(crate) fn checked_name(name: &str) -> Result<String, ApiError> {
     let name = name.trim();
     if name.is_empty()
         || name.chars().count() > MAX_NAME_CHARS
