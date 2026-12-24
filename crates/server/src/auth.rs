@@ -453,16 +453,7 @@ pub async fn consent(
     };
 
     // A form on another site must not be able to answer for the person.
-    // Browsers send these headers; a client that sends neither is no browser
-    // with a page of ours open, and the token and cookie still decide.
-    let same_origin = match (headers.get("sec-fetch-site"), headers.get(header::ORIGIN)) {
-        (Some(site), _) if site != "same-origin" => false,
-        (_, Some(origin)) => Url::parse(&state.config.public_url).is_ok_and(|own| {
-            origin.to_str().ok() == Some(own.origin().ascii_serialization().as_str())
-        }),
-        _ => true,
-    };
-    if !same_origin {
+    if !crate::source::same_origin(&state.config.public_url, &headers) {
         return problem(lang, Problem::Request);
     }
     let (Some(token), Some(decision)) = (form.token.as_deref(), form.decision.as_deref()) else {

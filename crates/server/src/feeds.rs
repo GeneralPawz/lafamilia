@@ -42,12 +42,16 @@ const MAX_AGE: u32 = 900;
 
 /// Where a person stands in a space: the household it belongs to and the
 /// role in it. `None`: they cannot see the space at all.
-struct Standing {
-    household: String,
-    role: Role,
+pub(crate) struct Standing {
+    pub(crate) household: String,
+    pub(crate) role: Role,
 }
 
-fn standing(conn: &Connection, space: &str, person: &str) -> rusqlite::Result<Option<Standing>> {
+pub(crate) fn standing(
+    conn: &Connection,
+    space: &str,
+    person: &str,
+) -> rusqlite::Result<Option<Standing>> {
     let found: Option<(String, String, Option<String>)> = conn
         .query_row(
             "SELECT household_id, kind, owner_id FROM spaces WHERE id = ?1",
@@ -71,7 +75,7 @@ fn standing(conn: &Connection, space: &str, person: &str) -> rusqlite::Result<Op
 
 /// Guests read what the household shares and children are not given links
 /// that leave the app.
-fn may_share(role: Role) -> bool {
+pub(crate) fn may_share(role: Role) -> bool {
     !matches!(role, Role::Guest | Role::Child)
 }
 

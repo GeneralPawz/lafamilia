@@ -112,6 +112,21 @@ pub fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[Cidr]) -> IpAddr 
         .unwrap_or(peer)
 }
 
+/// Whether a request that changes something comes from a page of this
+/// server, so that a form on another site cannot send it for a person.
+/// Browsers send `Sec-Fetch-Site` and `Origin`; a client that sends neither
+/// is no browser with a page of ours open, and whatever else the request
+/// has to carry (a token, a cookie) still decides.
+pub fn same_origin(public_url: &str, headers: &HeaderMap) -> bool {
+    match (headers.get("sec-fetch-site"), headers.get("origin")) {
+        (Some(site), _) if site != "same-origin" => false,
+        (_, Some(origin)) => url::Url::parse(public_url).is_ok_and(|own| {
+            origin.to_str().ok() == Some(own.origin().ascii_serialization().as_str())
+        }),
+        _ => true,
+    }
+}
+
 /// What one source is counted under: an IPv4 address as it is, an IPv6 one
 /// by its /64, since a household or an attacker holds a whole /64 at least.
 pub fn source_of(address: IpAddr) -> IpAddr {
@@ -133,6 +148,41 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", value.parse().unwrap());
         headers
+    }
+
+    #[test]
+    fn only_our_own_pages_may_send_a_form() {
+        let own = "https://familie.example.org";
+        let with = |pairs: &[(&'static str, &'static str)]| {
+            let mut map = HeaderMap::new();
+            for (name, value) in pairs {
+                map.insert(*name, value.parse().unwrap());
+            }
+            map
+        };
+        assert!(same_origin(own, &with(&[])));
+        assert!(same_origin(
+            own,
+            &with(&[("sec-fetch-site", "same-origin")])
+        ));
+        assert!(same_origin(own, &with(&[("origin", own)])));
+        assert!(!same_origin(
+            own,
+            &with(&[("sec-fetch-site", "cross-site")])
+        ));
+        assert!(!same_origin(own, &with(&[("sec-fetch-site", "same-site")])));
+        assert!(!same_origin(
+            own,
+            &with(&[("origin", "https://evil.example")])
+        ));
+        assert!(!same_origin(own, &with(&[("origin", "null")])));
+        assert!(!same_origin(
+            own,
+            &with(&[
+                ("sec-fetch-site", "same-origin"),
+                ("origin", "http://familie.example.org")
+            ])
+        ));
     }
 
     #[test]

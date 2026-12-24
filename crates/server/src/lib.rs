@@ -19,6 +19,7 @@ mod source;
 pub mod store;
 #[cfg(feature = "test-support")]
 pub mod testing;
+pub mod wishes;
 
 use std::ops::Deref;
 use std::sync::Arc;
@@ -27,7 +28,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use lafamilia_api::{API_VERSION, ServerMeta, family_paths, feed_paths, paths};
+use lafamilia_api::{API_VERSION, ServerMeta, family_paths, feed_paths, paths, wish_paths};
 
 use crate::config::{Config, ProviderConfig};
 use crate::db::{Clock, Db, DbError};
@@ -248,6 +249,45 @@ pub fn router(state: AppState) -> Router {
             delete(feeds::remove),
         )
         .route(&format!("{}/{{file}}", feed_paths::FEEDS), get(feeds::file))
+        .route(
+            &format!(
+                "{}/{{space}}{}/{{list}}{}",
+                wish_paths::SPACES,
+                wish_paths::WISHLISTS,
+                wish_paths::SHARES
+            ),
+            get(wishes::shares).post(wishes::share),
+        )
+        .route(
+            &format!(
+                "{}/{{space}}{}/{{list}}{}/{{id}}",
+                wish_paths::SPACES,
+                wish_paths::WISHLISTS,
+                wish_paths::SHARES
+            ),
+            delete(wishes::unshare),
+        )
+        .route(
+            &format!(
+                "{}/{{space}}{}/{{list}}{}",
+                wish_paths::SPACES,
+                wish_paths::WISHLISTS,
+                wish_paths::RESERVATIONS
+            ),
+            get(wishes::reservations).post(wishes::reserve_as_member),
+        )
+        .route(
+            &format!("{}/{{token}}", wish_paths::PAGE),
+            get(wishes::show),
+        )
+        .route(
+            &format!("{}/{{token}}{}", wish_paths::PAGE, wish_paths::RESERVE),
+            post(wishes::reserve),
+        )
+        .route(
+            &format!("{}/{{token}}{}", wish_paths::PAGE, wish_paths::UNDO),
+            post(wishes::undo),
+        )
         .route("/setup", get(setup::show))
         .route("/setup/provider", post(setup::add_provider))
         .route("/setup/claim", get(setup::claim))

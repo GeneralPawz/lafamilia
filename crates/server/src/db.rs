@@ -195,6 +195,47 @@ const MIGRATIONS: &[&str] = &[
     ) STRICT;
     CREATE INDEX feeds_by_space ON feeds(space_id, person_id);
     ",
+    // N+2: shared wishlists and who gives what.
+    "
+    -- A link to a wishlist's page that needs no sign-in. Only the digest of
+    -- the token. The list itself is a record of the space; it is looked up
+    -- when the link is read, so a list that is gone ends its links.
+    CREATE TABLE wish_shares (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        list_id TEXT NOT NULL,
+        person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
+        digest BLOB NOT NULL UNIQUE,
+        created_at INTEGER NOT NULL,
+        last_read INTEGER
+    ) STRICT;
+    CREATE INDEX wish_shares_by_list ON wish_shares(space_id, list_id);
+
+    -- Who has promised a wish. Kept here and in no record, so that the
+    -- phones of the list's owner never receive it. One giver per wish. A
+    -- member gives under their person; somebody on the page gives under a
+    -- name and is known again by the digest of a cookie.
+    CREATE TABLE wish_reservations (
+        space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+        list_id TEXT NOT NULL,
+        entry_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        person_id TEXT REFERENCES people(id) ON DELETE SET NULL,
+        cookie_digest BLOB,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (space_id, entry_id)
+    ) STRICT;
+    CREATE INDEX wish_reservations_by_list ON wish_reservations(space_id, list_id);
+
+    -- Tries to promise a wish from the page, by keyed digest of the source,
+    -- for the limit per hour.
+    CREATE TABLE wish_attempts (
+        source BLOB NOT NULL,
+        at INTEGER NOT NULL
+    ) STRICT;
+    CREATE INDEX wish_attempts_by_source ON wish_attempts(source, at);
+    CREATE INDEX wish_attempts_by_time ON wish_attempts(at);
+    ",
 ];
 
 /// A handle on the one connection. Queries are short, so they take turns.

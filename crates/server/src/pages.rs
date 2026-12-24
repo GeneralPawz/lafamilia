@@ -22,6 +22,18 @@ code { word-break: break-all; }
 .note { padding: 0.8rem 1rem; border-radius: 0.5rem; background: #f3d9d9; color: #5a1010; }
 .qr { background: #fff; padding: 1rem; display: inline-block; border-radius: 0.5rem; }
 ul { padding-left: 1.2rem; }
+.intro { opacity: 0.8; }
+ul.cards { list-style: none; padding: 0; display: grid; gap: 0.9rem; }
+.card { border: 1px solid rgba(128, 128, 128, 0.4); border-radius: 0.9rem; padding: 0.9rem 1.1rem 1.1rem; }
+.card.taken { opacity: 0.7; }
+.card h2 { margin: 0 0 0.3rem; font-size: 1.15rem; }
+.card p { margin: 0.35rem 0; }
+.card .note { white-space: pre-line; overflow-wrap: anywhere; }
+.card .stars { color: #c88a00; letter-spacing: 0.1em; }
+.card .price { font-weight: 600; }
+.card .hint { font-size: 0.85rem; opacity: 0.75; }
+.card button { width: 100%; margin-top: 0.4rem; }
+.tag { display: inline-block; padding: 0.15rem 0.7rem; border-radius: 999px; background: rgba(128, 128, 128, 0.22); font-size: 0.9rem; }
 ";
 
 /// The language a browser asked for.
