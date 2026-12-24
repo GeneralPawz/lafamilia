@@ -85,6 +85,9 @@ pub struct Local {
     /// The spaces that are health vaults. Their records are sealed, so only
     /// [`Local::edit_with`] may write to them, and nothing else may.
     vaults: Mutex<HashSet<String>>,
+    /// Those of them this person keeps, so may write: of the others a phone
+    /// queues nothing again (see [`Local::note_generation`]).
+    keeping: Mutex<HashSet<String>>,
     /// The calendars of others, parsed, by space and id; dropped when their
     /// row in `outside_cache` changes.
     parsed: outside::Parsed,
@@ -143,15 +146,19 @@ impl Local {
                 .map_err(storage)?;
             tx.commit().map_err(storage)?;
         }
-        let known = kv_get(&conn, KEY_VAULTS)
+        let kept = kv_get(&conn, KEY_VAULTS)
             .map_err(storage)?
             .and_then(|text| serde_json::from_str::<Vec<crate::health::Kept>>(&text).ok())
-            .map(|kept| kept.into_iter().map(|kept| kept.vault.id).collect())
+            .unwrap_or_default();
+        let pins = kv_get(&conn, crate::health::KEY_PINS)
+            .map_err(storage)?
+            .and_then(|text| serde_json::from_str::<crate::health::Pins>(&text).ok())
             .unwrap_or_default();
         Ok(Self {
             conn: Mutex::new(conn),
             journal: Mutex::default(),
-            vaults: Mutex::new(known),
+            keeping: Mutex::new(crate::health::keeping(&kept, &pins)),
+            vaults: Mutex::new(kept.into_iter().map(|kept| kept.vault.id).collect()),
             parsed: outside::Parsed::default(),
         })
     }
@@ -326,14 +333,17 @@ fn queue(
 /// Puts the operations that the records of `space` (every space if none)
 /// are made of in the outbox again, with their old stamps, unless they wait
 /// there already. Of a household's space those of this device: a server that
-/// lost what the device sent gets it back. Of a vault, those of every device:
-/// a phone that took over the person's keys holds what the replaced phones
-/// wrote, and the server that lost it has no other source. One that has an
-/// operation takes it again and changes nothing.
+/// lost what the device sent gets it back. Of a vault this person keeps,
+/// those of every device: a phone that took over the person's keys holds
+/// what the replaced phones wrote, and the server that lost it has no other
+/// source. Of a vault they only read, nothing: the server would refuse it
+/// at every sync. One that has an operation takes it again and changes
+/// nothing.
 fn requeue_own_in(
     conn: &Connection,
     space: Option<&str>,
     vaults: &HashSet<String>,
+    keeping: &HashSet<String>,
 ) -> rusqlite::Result<u32> {
     let device = clock(conn)?.device();
     let rows = conn
@@ -365,8 +375,10 @@ fn requeue_own_in(
         let Ok(record) = serde_json::from_str::<Record>(&body) else {
             continue;
         };
-        let ops = if vaults.contains(&space) {
+        let ops = if keeping.contains(&space) {
             record.all_ops()
+        } else if vaults.contains(&space) {
+            continue;
         } else {
             record.ops_of(device)
         };
@@ -577,12 +589,24 @@ impl Local {
         refused.map_or(Ok(()), Err)
     }
 
-    /// Says which spaces are vaults: the ones of the latest listing.
-    pub fn set_vaults(&self, spaces: HashSet<String>) {
+    /// Says which spaces are vaults: the ones of the latest listing, and
+    /// which of them this person keeps.
+    pub fn set_vaults(&self, spaces: HashSet<String>, keeping: HashSet<String>) {
         *self
             .vaults
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = spaces;
+        *self
+            .keeping
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = keeping;
+    }
+
+    fn keeping(&self) -> HashSet<String> {
+        self.keeping
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// The spaces that are vaults.
@@ -1103,6 +1127,7 @@ impl Local {
             return Ok(false);
         }
         let vaults: HashSet<String> = self.vault_spaces().into_iter().collect();
+        let keeping = self.keeping();
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
             let known = kv_get(&tx, KEY_GENERATION)?;
@@ -1112,7 +1137,7 @@ impl Local {
             kv_set(&tx, KEY_GENERATION, generation)?;
             if known.is_some() {
                 tx.execute("DELETE FROM cursors", [])?;
-                requeue_own_in(&tx, None, &vaults)?;
+                requeue_own_in(&tx, None, &vaults, &keeping)?;
             }
             tx.commit()?;
             Ok(known.is_some())
@@ -1124,14 +1149,18 @@ impl Local {
         self.remove(KEY_GENERATION)
     }
 
-    /// Puts what this device wrote in one space in the outbox again (see
-    /// [`Local::note_generation`]): for a vault that was made on the server
-    /// anew. Returns how many operations were queued.
-    pub fn requeue_own(&self, space: &str) -> Result<u32, CoreError> {
+    /// Puts what the records of a vault are made of in the outbox again (see
+    /// [`Local::note_generation`]) and starts reading it from its start, in
+    /// one step: for a vault that is about to be made on the server anew. A
+    /// request that is lost afterwards leaves both done, and doing it again
+    /// changes nothing. Returns how many operations were queued.
+    pub fn restart_vault(&self, space: &str) -> Result<u32, CoreError> {
         let vaults: HashSet<String> = self.vault_spaces().into_iter().collect();
+        let keeping = self.keeping();
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let queued = requeue_own_in(&tx, Some(space), &vaults)?;
+            let queued = requeue_own_in(&tx, Some(space), &vaults, &keeping)?;
+            tx.execute("DELETE FROM cursors WHERE space = ?1", [space])?;
             tx.commit()?;
             Ok(queued)
         })
@@ -1457,7 +1486,7 @@ mod tests {
                 .edit_with("vault", "r", 1_000, |_, _| Ok(set("a")))
                 .is_err()
         );
-        local.set_vaults(vault());
+        local.set_vaults(vault(), HashSet::new());
         assert!(matches!(
             local.edit("vault", "r", set("a"), 1_000),
             Err(CoreError::Invalid { .. })
@@ -1496,5 +1525,31 @@ mod tests {
                 Ok(set("slot"))
             })
             .unwrap();
+    }
+
+    #[test]
+    fn restarting_a_vault_queues_what_it_holds_only_if_this_person_keeps_it() {
+        let local = Local::open(":memory:").unwrap();
+        let spaces: HashSet<String> = ["kept".to_owned(), "read".to_owned()].into();
+        local.set_vaults(spaces, ["kept".to_owned()].into());
+        let slot = || Change::Set {
+            field: "slot".to_owned(),
+            value: "x".into(),
+        };
+        for space in ["kept", "read"] {
+            local
+                .edit_with(space, "r", 1_000, |_, _| Ok(slot()))
+                .unwrap();
+            // The server took it: the outbox is empty, the cursor moved.
+            local.receive(space, &[], 9, i64::MAX, 2_000).unwrap();
+            assert_eq!(local.cursor(space).unwrap(), 9);
+        }
+        assert_eq!(local.waiting().unwrap(), 0);
+        assert_eq!(local.restart_vault("read").unwrap(), 0);
+        assert_eq!(local.restart_vault("kept").unwrap(), 1);
+        assert_eq!(local.waiting().unwrap(), 1);
+        // The cursor goes back with it, and doing it again adds nothing.
+        assert_eq!(local.cursor("kept").unwrap(), 0);
+        assert_eq!(local.restart_vault("kept").unwrap(), 0);
     }
 }

@@ -841,7 +841,11 @@ impl Core {
     }
 
     /// Takes in what others did in a space, without sending anything.
-    async fn take_in_only(&self, space: &str, summary: &mut SyncSummary) -> Result<(), CoreError> {
+    pub(crate) async fn take_in_only(
+        &self,
+        space: &str,
+        summary: &mut SyncSummary,
+    ) -> Result<(), CoreError> {
         loop {
             let request = SyncRequest {
                 space: space.to_owned(),

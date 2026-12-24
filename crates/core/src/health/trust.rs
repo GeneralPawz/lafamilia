@@ -119,14 +119,26 @@ pub(crate) fn judge(vault: &Vault, pins: &mut Pins) -> Result<Chain, HealthProbl
     // A roster signed with a key that is pinned now vouches for the ones
     // before it: whoever was added by that key's owner was checked by them.
     // Otherwise a guardian who started over could never be added again,
-    // since the first roster carries the key she had.
+    // since the first roster carries the key she had. Only somebody the
+    // phone remembers as a keeper of this vault vouches, or, for a vault
+    // that is new to it, a known keeper of that person's others; a pin that
+    // a stranger got by some other vault must not lend its weight.
+    let keepers = match pins.vaults.get(&vault.id) {
+        Some(memory) => Some(memory.keepers.clone()),
+        None => Some(known_keepers(pins, &vault.person_id)).filter(|known| !known.is_empty()),
+    };
     let vouched = chain
         .rosters
         .iter()
         .rposition(|roster| {
-            pins.pins
-                .get(&roster.signer)
-                .is_some_and(|pin| pin.key == signer_key(roster))
+            let key = signer_key(roster);
+            keepers
+                .as_ref()
+                .is_none_or(|keepers| keepers.get(&roster.signer).map(String::as_str) == Some(key))
+                && pins
+                    .pins
+                    .get(&roster.signer)
+                    .is_some_and(|pin| pin.key == key)
         })
         .map_or(0, |at| at + 1);
     check_signers(&chain, vetted.max(mine).max(vouched), pins)?;
@@ -196,13 +208,18 @@ fn known_signer(chain: &Chain, vault: &Vault, pins: &mut Pins) -> Result<(), Hea
     if person == pins.person {
         return Err(HealthProblem::Untrusted);
     }
-    match pins.pins.get(person) {
-        Some(pin) if pin.key == key => Ok(()),
-        Some(_) => Err(HealthProblem::KeyChanged),
-        None => {
-            pins.pin(person, key, false);
-            Ok(())
-        }
+    // What the person would have to accept first is not taken here: the
+    // same refusal as for sharing with them.
+    if pins.name_changed(person) {
+        return Err(HealthProblem::KeyChanged);
+    }
+    match pins.pins.get(person).map(|pin| pin.key == key) {
+        Some(true) => Ok(()),
+        Some(false) => Err(HealthProblem::KeyChanged),
+        None if pins.newcomer(person) => Err(HealthProblem::KeyChanged),
+        // Nobody the household does not list is believed.
+        None if pins.pin(person, key, false) => Ok(()),
+        None => Err(HealthProblem::Untrusted),
     }
 }
 
@@ -256,6 +273,25 @@ pub(crate) fn accepted_by_self(pins: &Pins, vault: &Vault) -> bool {
                 .get(&roster.signer)
                 .is_some_and(|pin| pin.verified && pin.key == signer_key(roster))
         })
+}
+
+/// Whether the vault `target` may take in what the lost vault `lost` holds:
+/// the newest roster of `target` was signed by somebody who keeps `lost` in
+/// its last roster, with the key that roster lists for them. A vault of
+/// one's own (`own`) takes in only what this person signed themself.
+pub(crate) fn vouches(target: &Vault, lost: &Vault, pins: &Pins, own: bool) -> bool {
+    let (Ok(theirs), Ok(mine)) = (read(target), read(lost)) else {
+        return false;
+    };
+    let (Some(newest), Some(last)) = (theirs.rosters.last(), mine.rosters.last()) else {
+        return false;
+    };
+    let key = signer_key(newest);
+    if key.is_empty() || (own && !(newest.signer == pins.person && key == pins.key)) {
+        return false;
+    }
+    last.member(&newest.signer)
+        .is_some_and(|member| member.manages && member.key == key)
 }
 
 /// How many rosters of `held` the listed vault shows, if it shows a true
@@ -380,7 +416,6 @@ pub(crate) fn take_listing(
                 id,
                 Kept {
                     problem: Some(HealthProblem::Missing),
-                    listed: None,
                     ..kept
                 },
             );
@@ -402,13 +437,22 @@ pub(crate) fn take_listing(
 /// `Kept::listed`); the same state again clears what was wrong.
 fn accepted(before: Option<Kept>, vault: Vault) -> Kept {
     match before {
-        Some(held) if held.trusted && held.area.is_some() => Kept {
-            listed: (held.vault != vault).then_some(vault),
-            problem: None,
-            behind: None,
-            tried: None,
-            ..held
-        },
+        Some(held) if held.trusted && held.area.is_some() => {
+            let listed = (held.vault != vault).then_some(vault);
+            // The same listing, which did not open before, still does not.
+            let problem = held.problem.filter(|found| {
+                matches!(found, HealthProblem::NotAllowed | HealthProblem::Unreadable)
+                    && listed.is_some()
+                    && held.listed == listed
+            });
+            Kept {
+                listed,
+                problem,
+                behind: None,
+                tried: None,
+                ..held
+            }
+        }
         _ => Kept::accepted(vault),
     }
 }
@@ -418,8 +462,9 @@ fn accepted(before: Option<Kept>, vault: Vault) -> Kept {
 fn refused(before: Option<Kept>, vault: Vault, problem: HealthProblem) -> Kept {
     match before {
         Some(kept) if kept.trusted => {
+            // Against the newest chain the phone accepted, opened or not.
             let behind = if problem == HealthProblem::WentBack {
-                prefix_of(&vault, &kept.vault)
+                prefix_of(&vault, kept.listed.as_ref().unwrap_or(&kept.vault))
             } else {
                 None
             };
@@ -432,7 +477,6 @@ fn refused(before: Option<Kept>, vault: Vault, problem: HealthProblem) -> Kept {
                 problem: Some(problem),
                 behind,
                 tried,
-                listed: None,
                 ..kept
             }
         }
@@ -512,13 +556,14 @@ mod tests {
         let mut previous = String::new();
         for (at, (signer, identity)) in signers.iter().enumerate() {
             let epoch = at as u32 + 1;
-            // Every signer so far keeps the vault, so that each may sign
-            // the next roster.
-            let mut members: Vec<RosterMember> = signers[..=at]
+            // Every signer so far keeps the vault, and so does the next
+            // one, so that each may sign the next roster.
+            let mut members: Vec<RosterMember> = signers[..signers.len().min(at + 2)]
                 .iter()
                 .map(|(person, identity)| member(person, identity, true))
                 .collect();
-            members.dedup_by(|a, b| a.person == b.person);
+            let mut seen = HashSet::new();
+            members.retain(|member| seen.insert(member.person.clone()));
             for (person, identity) in others {
                 members.push(member(person, identity, false));
             }
@@ -551,10 +596,15 @@ mod tests {
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
+    /// The household lists ada, bea, cy and eve; nobody else is believed.
     fn pins_of(me: &str, identity: &Identity) -> Pins {
         Pins {
             person: me.to_owned(),
             key: identity.public().to_text(),
+            household: ["ada", "bea", "cy", "eve"]
+                .into_iter()
+                .map(|person| (person.to_owned(), person.to_uppercase()))
+                .collect(),
             ..Pins::default()
         }
     }
@@ -662,7 +712,7 @@ mod tests {
             &vault(B, "bea", &[("bea", &bea), ("eve", &eve)], &[]),
             &mut pins,
         )
-        .unwrap_err();
+        .unwrap();
     }
 
     #[test]
@@ -686,6 +736,86 @@ mod tests {
             judge(&vault(A, "bea", &[("ada", &other)], &[]), &mut fresh).unwrap_err(),
             HealthProblem::Untrusted
         );
+    }
+
+    #[test]
+    fn somebody_the_household_does_not_list_is_never_pinned_and_a_swapped_name_is_a_changed_key() {
+        let (me, bea, stranger) = (who(1), who(2), who(3));
+        let mut pins = pins_of("ada", &me);
+        // Not in the household: not believed, and no pin made.
+        assert_eq!(
+            judge(&vault(A, "dan", &[("dan", &stranger)], &[]), &mut pins).unwrap_err(),
+            HealthProblem::Untrusted
+        );
+        assert!(pins.pins.is_empty() && pins.vaults.is_empty());
+        assert!(!pins.pin("dan", "k", false));
+        // Listed, but under the name of somebody pinned: changed, not pinned.
+        pins.pin("bea", &bea.public().to_text(), true);
+        pins.household.insert("cy".to_owned(), "Bea".to_owned());
+        assert_eq!(
+            judge(&vault(B, "cy", &[("cy", &stranger)], &[]), &mut pins).unwrap_err(),
+            HealthProblem::KeyChanged
+        );
+        assert!(!pins.pins.contains_key("cy"));
+        // A new id while a pinned person has left the household: a newcomer.
+        pins.household.insert("cy".to_owned(), "Cy".to_owned());
+        pins.household.remove("bea");
+        assert_eq!(
+            judge(&vault(B, "cy", &[("cy", &stranger)], &[]), &mut pins).unwrap_err(),
+            HealthProblem::KeyChanged
+        );
+        assert!(!pins.pins.contains_key("cy"));
+        // Every pin has the name the household gives.
+        pins.household.insert("bea".to_owned(), "Bea".to_owned());
+        pins.pin("cy", "k", false);
+        assert!(pins.pins.values().all(|pin| !pin.name.is_empty()));
+    }
+
+    #[test]
+    fn a_pinned_stranger_does_not_vouch_for_a_key_that_signs_after_a_keeper_started_over() {
+        let (me, bea, bea_old, eve) = (who(1), who(2), who(3), who(4));
+        let mut pins = pins_of("ada", &me);
+        // Bea kept the vault with her old key; the phone remembers that.
+        judge(&vault(A, "bea", &[("bea", &bea_old)], &[]), &mut pins).unwrap();
+        // She started over, was checked, and eve was pinned some other way.
+        pins.pin("bea", &bea.public().to_text(), true);
+        pins.pin("eve", &eve.public().to_text(), false);
+        // A chain that goes on under her old key, with eve signing the next
+        // roster: nobody who kept the vault vouches for the old key.
+        let forged = vault(
+            A,
+            "bea",
+            &[("bea", &bea_old), ("bea", &bea_old), ("eve", &eve)],
+            &[],
+        );
+        assert_eq!(
+            judge(&forged, &mut pins).unwrap_err(),
+            HealthProblem::KeyChanged
+        );
+        assert_eq!(pins.vaults[A].epoch, 1);
+    }
+
+    #[test]
+    fn a_vault_may_take_in_a_lost_one_only_if_somebody_who_keeps_it_signed_the_newest_roster() {
+        let (ada, bea, eve) = (who(1), who(2), who(3));
+        let pins = pins_of("ada", &ada);
+        let lost = vault(A, "dan", &[("ada", &ada)], &[("bea", &bea)]);
+        // Signed by me, who keep the lost one: for a child, and for my own.
+        let mine = vault(B, "dan", &[("ada", &ada)], &[]);
+        assert!(vouches(&mine, &lost, &pins, false) && vouches(&mine, &lost, &pins, true));
+        // Signed by a reader of the lost one, or by a stranger: not.
+        let by_reader = vault(B, "dan", &[("bea", &bea)], &[]);
+        let by_stranger = vault(B, "dan", &[("eve", &eve)], &[]);
+        assert!(!vouches(&by_reader, &lost, &pins, false));
+        assert!(!vouches(&by_stranger, &lost, &pins, false));
+        // A keeper of the lost one, with another key than the roster lists.
+        let other_key = vault(B, "dan", &[("ada", &eve)], &[]);
+        assert!(!vouches(&other_key, &lost, &pins, false));
+        // For one's own vault only this person's own signature counts.
+        let also = vault(A, "dan", &[("ada", &ada), ("bea", &bea)], &[]);
+        let bea_signed = vault(B, "dan", &[("ada", &ada), ("bea", &bea)], &[]);
+        assert!(vouches(&bea_signed, &also, &pins, false));
+        assert!(!vouches(&bea_signed, &also, &pins, true));
     }
 
     #[test]
@@ -715,6 +845,35 @@ mod tests {
         let effects = take_listing(&mut stored, vec![good.clone()], &HashSet::new());
         assert_eq!(effects, vec![Effect::ResetCursor(A.to_owned())]);
         assert_eq!(stored.kept[0].problem, None);
+    }
+
+    #[test]
+    fn a_listing_that_waits_to_open_is_kept_when_the_vault_goes_missing_or_falls_back() {
+        let ada = who(1);
+        let mut stored = Stored {
+            person: "ada".to_owned(),
+            keys: None,
+            kept: Vec::new(),
+            pins: pins_of("ada", &ada),
+        };
+        let one = vault(A, "ada", &[("ada", &ada)], &[]);
+        let two = vault(A, "ada", &[("ada", &ada), ("ada", &ada)], &[]);
+        take_listing(&mut stored, vec![one.clone()], &HashSet::new());
+        stored.kept[0].area = Some(super::super::HealthArea::Illness);
+        // A newer state waits beside the one that opened.
+        take_listing(&mut stored, vec![two.clone()], &HashSet::new());
+        assert_eq!(stored.kept[0].vault, one);
+        assert_eq!(stored.kept[0].listed, Some(two.clone()));
+        // The server falls back to the first: a prefix of the newest chain
+        // that was accepted, opened or not; the newer one stays.
+        take_listing(&mut stored, vec![one.clone()], &HashSet::new());
+        assert_eq!(stored.kept[0].problem, Some(HealthProblem::WentBack));
+        assert_eq!(stored.kept[0].behind, Some(1));
+        assert_eq!(stored.kept[0].listed, Some(two.clone()));
+        // It loses the vault: still kept, as missing, with the newer one.
+        take_listing(&mut stored, Vec::new(), &HashSet::new());
+        assert_eq!(stored.kept[0].problem, Some(HealthProblem::Missing));
+        assert_eq!(stored.kept[0].listed, Some(two));
     }
 
     #[test]

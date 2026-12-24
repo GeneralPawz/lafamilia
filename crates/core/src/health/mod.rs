@@ -489,8 +489,13 @@ impl Pins {
     }
 
     /// Believes `key` for `person`, under the name the server gives them.
-    pub(crate) fn pin(&mut self, person: &str, key: &str, verified: bool) {
-        let name = self.household.get(person).cloned().unwrap_or_default();
+    /// Nobody the household does not list is believed, so a pin never has
+    /// an empty name, which the name check would skip. Says whether it did.
+    pub(crate) fn pin(&mut self, person: &str, key: &str, verified: bool) -> bool {
+        let Some(name) = self.household.get(person).filter(|name| !name.is_empty()) else {
+            return false;
+        };
+        let name = name.clone();
         self.pins.insert(
             person.to_owned(),
             Pin {
@@ -499,6 +504,7 @@ impl Pins {
                 name,
             },
         );
+        true
     }
 
     /// Takes in what a phone that already has the keys remembered: its pins
@@ -526,6 +532,23 @@ impl Pins {
             self.vaults.remove(vault);
         }
     }
+}
+
+/// The vaults of `kept` that this person keeps: the phone's own key is a
+/// keeper in the roster it holds.
+pub(crate) fn keeping(kept: &[Kept], pins: &Pins) -> HashSet<String> {
+    kept.iter()
+        .filter(|kept| kept.trusted && !pins.key.is_empty())
+        .filter(|kept| {
+            trust::read(&kept.vault).is_ok_and(|chain| {
+                chain.rosters.last().is_some_and(|last| {
+                    last.member(&pins.person)
+                        .is_some_and(|member| member.manages && member.key == pins.key)
+                })
+            })
+        })
+        .map(|kept| kept.vault.id.clone())
+        .collect()
 }
 
 /// The server's key of a person, as it last said.
@@ -719,8 +742,10 @@ impl Session {
                 .and_then(|l| l.failed.as_ref())
                 .filter(|(vault, _)| *vault == listed)
                 .map(|(_, found)| *found);
+            // What the server shows now (a step back, a lost vault) stays
+            // shown beside it.
             if let Some(found) = failed {
-                kept.problem = Some(found);
+                kept.problem = kept.problem.or(Some(found));
                 continue;
             }
             match self.open_vault(&listed, &me) {
@@ -735,9 +760,14 @@ impl Session {
                     self.cache.retain(|(vault, _), _| *vault != id);
                     kept.vault = listed.clone();
                     kept.listed = None;
-                    kept.problem = None;
-                    kept.behind = None;
-                    kept.tried = None;
+                    // The listing opened: what kept it from opening is over,
+                    // what the server shows now is not.
+                    if matches!(
+                        kept.problem,
+                        Some(HealthProblem::NotAllowed | HealthProblem::Unreadable)
+                    ) {
+                        kept.problem = None;
+                    }
                     self.loaded.insert(
                         id,
                         Loaded {
@@ -752,7 +782,7 @@ impl Session {
                     );
                 }
                 Err(found) => {
-                    kept.problem = Some(found);
+                    kept.problem = kept.problem.or(Some(found));
                     if let Some(loaded) = self.loaded.get_mut(&id) {
                         loaded.failed = Some((listed, found));
                     }
@@ -763,8 +793,9 @@ impl Session {
         // this person signed comes first, so that a made-up vault listed
         // earlier cannot be it; then the order they were accepted in. The
         // area of one that does not open now is the one it had.
-        // For their own vaults one the server still lists beats one it lost:
-        // another phone made it anew, and this one has to write into it.
+        // Of those this person signed, one the server still lists beats one
+        // it lost: another phone, or this one, made it anew, and this one
+        // has to write into it.
         let mut order: Vec<usize> = (0..stored.kept.len()).collect();
         order.sort_by_key(|at| {
             let kept = &stored.kept[*at];
@@ -774,7 +805,7 @@ impl Session {
                 .is_some_and(|loaded| loaded.own);
             (
                 !own,
-                kept.vault.person_id == me && kept.problem == Some(HealthProblem::Missing),
+                (own || kept.vault.person_id == me) && kept.problem == Some(HealthProblem::Missing),
             )
         });
         let mut first = HashSet::new();
@@ -947,7 +978,7 @@ impl Core {
             for space in self.local.vault_spaces() {
                 self.local.forget_space(&space)?;
             }
-            self.local.set_vaults(HashSet::new());
+            self.local.set_vaults(HashSet::new(), HashSet::new());
             for key in [
                 KEY_KEYS,
                 KEY_VAULTS,
@@ -1094,8 +1125,10 @@ impl Core {
         }
         if stored.kept != before.1 {
             self.local.set(KEY_VAULTS, &stored.kept)?;
-            self.local
-                .set_vaults(stored.kept.iter().map(|k| k.vault.id.clone()).collect());
+            self.local.set_vaults(
+                stored.kept.iter().map(|k| k.vault.id.clone()).collect(),
+                keeping(&stored.kept, &stored.pins),
+            );
         }
         if stored.keys != before.2 {
             match &stored.keys {

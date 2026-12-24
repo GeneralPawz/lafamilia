@@ -371,7 +371,7 @@ impl Core {
         own: bool,
     ) -> Result<(NewVaults, Vec<(Vault, HealthArea)>), CoreError> {
         let me = stored.person.clone();
-        let known = known_count(stored, subject, own);
+        let known = known_count(self, stored, subject, own);
         let mut keepers = vec![(me.clone(), *session.identity.public())];
         for guardian in guardians {
             if keepers.iter().all(|(person, _)| person != guardian) {
@@ -551,9 +551,26 @@ impl Core {
             Some(HealthProblem::Missing) => {}
             Some(found) => return Err(problem(found)),
         }
-        let opened = session.opened(id).map_err(problem)?;
+        // Taking somebody out is safe also in a second vault of an area.
+        let opened = if matches!(change, Members::Unshare(_)) {
+            session.opened_raw(id)
+        } else {
+            session.opened(id)
+        }
+        .map_err(problem)?;
         if !opened.can_write {
             return Err(problem(HealthProblem::NotAllowed));
+        }
+        // Never sign on from an older state than the phone has seen: a newer
+        // one waits to open, or the memory is ahead of what opened.
+        if kept.listed.is_some()
+            || stored
+                .pins
+                .vaults
+                .get(id)
+                .is_some_and(|memory| memory.epoch != opened.epoch)
+        {
+            return Err(problem(kept.problem.unwrap_or(HealthProblem::WentBack)));
         }
         let chain = trust::read(&kept.vault).map_err(problem)?;
         let (Some(last), Some(digest)) = (chain.rosters.last(), chain.digests.last()) else {
@@ -674,6 +691,7 @@ impl Core {
         key: &str,
     ) -> Result<bool, CoreError> {
         if !stored.pins.pins.contains_key(person) {
+            // Not pinned if the household does not list them: not given.
             stored.pins.pin(person, key, false);
         }
         let pinned = stored
@@ -890,16 +908,33 @@ impl Core {
             self.fetch_health(&listing).await?;
         }
         self.reseal_waiting()?;
-        let held: Vec<String> = self
+        // A vault whose newer state this phone cannot open only receives:
+        // what is sent goes out under the key of the older one, which
+        // somebody taken out in the newer one may still hold.
+        let held: Vec<(String, bool)> = self
             .peek()?
             .kept
             .into_iter()
-            .filter(|kept| kept.trusted && kept.problem.is_none() && kept.vault.grant.is_some())
-            .map(|kept| kept.vault.id)
+            .filter(|kept| {
+                kept.trusted
+                    && kept.vault.grant.is_some()
+                    && (kept.problem.is_none()
+                        || (kept.listed.is_some()
+                            && matches!(
+                                kept.problem,
+                                Some(HealthProblem::NotAllowed | HealthProblem::Unreadable)
+                            )))
+            })
+            .map(|kept| (kept.vault.id, kept.listed.is_some()))
             .collect();
         let mut first = None;
-        for vault in held {
-            if let Err(error) = self.sync_space(&vault, summary, SEALED).await {
+        for (vault, waits) in held {
+            let done = if waits {
+                self.take_in_only(&vault, summary).await
+            } else {
+                self.sync_space(&vault, summary, SEALED).await
+            };
+            if let Err(error) = done {
                 let stop = matches!(error, CoreError::Offline { .. } | CoreError::SignInRequired);
                 first.get_or_insert(error);
                 if stop {
@@ -967,7 +1002,9 @@ fn share_key(stored: &mut Stored, person: &str) -> Result<PublicKey, CoreError> 
                 .server_key(person)
                 .ok_or_else(|| problem(HealthProblem::NoKeys))?
                 .to_owned();
-            stored.pins.pin(person, &key, false);
+            if !stored.pins.pin(person, &key, false) {
+                return Err(problem(HealthProblem::NotAllowed));
+            }
             key
         }
         KeyTrust::Unverified | KeyTrust::Verified => stored
@@ -992,17 +1029,38 @@ fn keeps(vault: &Vault, person: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Whether no keeper of the vault who holds its key is the subject or shares
+/// a household with them: nobody reaches it any more. The server's own test;
+/// what this phone cannot tell counts as reached.
+fn stranded(core: &Core, vault: &Vault) -> bool {
+    let Ok(chain) = trust::read(vault) else {
+        return false;
+    };
+    chain.rosters.last().is_some_and(|last| {
+        !last.members.iter().any(|member| {
+            member.manages
+                && member.given
+                && (member.person == vault.person_id
+                    || core
+                        .shares_household(&vault.person_id, &member.person)
+                        .unwrap_or(true))
+        })
+    })
+}
+
 /// How many vaults of `subject` the server has that this phone knows of: a
-/// vault that went missing is not among them. For a person's own vaults
+/// vault that went missing is not among them, nor one that nobody reaches
+/// (see [`stranded`]), which the server does not count either. For a person's own vaults
 /// (`own`: not a child) only those they keep count; others were made in
 /// their name by a guardian, and never block them.
-fn known_count(stored: &Stored, subject: &str, own: bool) -> u32 {
+fn known_count(core: &Core, stored: &Stored, subject: &str, own: bool) -> u32 {
     stored
         .kept
         .iter()
         .filter(|kept| {
             kept.vault.person_id == subject
                 && kept.problem != Some(HealthProblem::Missing)
+                && !stranded(core, &kept.vault)
                 && (!own || keeps(&kept.vault, subject))
         })
         .count() as u32
@@ -1146,8 +1204,43 @@ impl Core {
     ) -> Result<(), CoreError> {
         let listing = self.hold_listing().await;
         let id = self.writable_vault(&person, area)?;
-        self.change_members(&listing, &id, Members::Unshare(with))
-            .await
+        // While a vault of the area is lost beside a listed one, both are
+        // the person's: taking somebody out of one only would leave them in
+        // the other, which the lost one may be copied into. Every vault of
+        // the person and area that this phone keeps is changed, or none.
+        let others = self.unlocked(|session, stored| {
+            let keeping = super::keeping(&stored.kept, &stored.pins);
+            let mut others = Vec::new();
+            for kept in stored.kept.iter().filter(|kept| {
+                kept.vault.person_id == person
+                    && kept.vault.id != id
+                    && kept.area == Some(area)
+                    && keeping.contains(&kept.vault.id)
+                    && trust::read(&kept.vault).is_ok_and(|chain| {
+                        chain
+                            .rosters
+                            .last()
+                            .is_some_and(|last| last.member(&with).is_some())
+                    })
+            }) {
+                let changeable = session
+                    .opened_raw(&kept.vault.id)
+                    .is_ok_and(|opened| opened.can_write)
+                    && matches!(kept.problem, None | Some(HealthProblem::Missing));
+                if !changeable {
+                    return Err(problem(HealthProblem::Missing));
+                }
+                others.push(kept.vault.id.clone());
+            }
+            Ok(others)
+        })?;
+        self.change_members(&listing, &id, Members::Unshare(with.clone()))
+            .await?;
+        for other in others {
+            self.change_members(&listing, &other, Members::Unshare(with.clone()))
+                .await?;
+        }
+        Ok(())
     }
 
     /// Makes a grown-up of the child's households a guardian too, in every
@@ -1196,13 +1289,15 @@ impl Core {
         // Whatever of the child's areas has no vault yet: all of them at
         // first, and the one that was erased later. A vault the server lost
         // counts, or it would be made twice; one that does not open has an
-        // area this phone does not know, so nothing is made beside it.
+        // area this phone does not know, so nothing is made beside it. One
+        // that nobody reaches any more counts for nothing, as on the server:
+        // an admin erases it (`health_erase_stranded`).
         let areas = self.unlocked(|session, stored| {
             let mut lacking = HealthArea::ALL.to_vec();
             for kept in stored
                 .kept
                 .iter()
-                .filter(|kept| kept.vault.person_id == child)
+                .filter(|kept| kept.vault.person_id == child && !stranded(self, &kept.vault))
             {
                 let area = session
                     .opened_raw(&kept.vault.id)
@@ -1248,6 +1343,58 @@ impl Core {
             self.local.forget_space(&id)
         })?;
         self.fetch_health(&listing).await
+    }
+
+    /// Erases the vaults of a person that nobody reaches any more: no keeper
+    /// who holds the key is them or shares a household with them (an admin
+    /// removed the only keeper, and left the vaults). Only an admin of a
+    /// household of the person may; the server decides the same, and its
+    /// answer is the last word. What the vaults held is gone for everybody.
+    pub async fn health_erase_stranded(&self, person: String) -> Result<(), CoreError> {
+        let is_admin = self.households()?.iter().any(|household| {
+            let role = |id: &str| {
+                household
+                    .members
+                    .iter()
+                    .find(|member| member.person_id == id)
+                    .map(|member| member.role)
+            };
+            role(&person).is_some()
+                && role(&self.me().unwrap_or_default()) == Some(MemberRole::Admin)
+        });
+        if !is_admin {
+            return Err(problem(HealthProblem::NotAllowed));
+        }
+        let listing = self.hold_listing().await;
+        self.fetch_health(&listing).await?;
+        let ids: Vec<String> = self
+            .peek()?
+            .kept
+            .iter()
+            .filter(|kept| {
+                kept.vault.person_id == person
+                    && kept.trusted
+                    && kept.problem != Some(HealthProblem::Missing)
+                    && stranded(self, &kept.vault)
+            })
+            .map(|kept| kept.vault.id.clone())
+            .collect();
+        let mut first = None;
+        for id in ids {
+            match self.call_empty("DELETE", &vault_path(&id, "")).await {
+                Ok(()) => self.health_step(|_, stored| self.let_go(stored, &id))?,
+                Err(error) => {
+                    let stop =
+                        matches!(error, CoreError::Offline { .. } | CoreError::SignInRequired);
+                    first.get_or_insert(error);
+                    if stop {
+                        break;
+                    }
+                }
+            }
+        }
+        self.fetch_health(&listing).await?;
+        first.map_or(Ok(()), Err)
     }
 
     /// Lets go of what this phone still holds of vaults of a person that
@@ -1374,7 +1521,8 @@ impl Core {
 }
 
 impl Core {
-    /// One lost vault: copied into its twin, or made again.
+    /// One lost vault: copied into the vault that took its place, or made
+    /// again.
     async fn restore_one(
         &self,
         listing: &Listing<'_>,
@@ -1397,20 +1545,30 @@ impl Core {
                 return Err(problem(HealthProblem::NotAllowed));
             }
             let area = opened.area;
-            let twin = stored.kept.iter().find(|other| {
-                other.vault.id != id
-                    && other.vault.person_id == person
-                    && other.trusted
-                    && other.problem.is_none()
-                    && other.area == Some(area)
+            let mut beside = stored.kept.iter().filter(|other| {
+                other.vault.id != id && other.vault.person_id == person && other.area == Some(area)
             });
-            if let Some(twin) = twin {
-                let twin = twin.vault.id.clone();
-                self.copy_entries(session, id, &twin)?;
-                stored.pins.vaults.remove(id);
-                stored.pins.gone.insert(id.to_owned());
-                stored.kept.retain(|other| other.vault.id != id);
-                self.local.forget_space(id)?;
+            if beside.next().is_some() {
+                // Only a vault that is the vault of its area now, and whose
+                // newest roster somebody signed who keeps the lost one:
+                // otherwise the server could list one of its own making and
+                // have the entries sealed under a key it holds.
+                let target = stored.kept.iter().find(|other| {
+                    other.vault.id != id
+                        && other.vault.person_id == person
+                        && other.trusted
+                        && other.problem.is_none()
+                        && other.area == Some(area)
+                        && session.opened(&other.vault.id).is_ok()
+                });
+                let Some(target) = target
+                    .filter(|target| trust::vouches(&target.vault, &kept.vault, &stored.pins, own))
+                else {
+                    return Err(problem(HealthProblem::Untrusted));
+                };
+                let target = target.vault.id.clone();
+                self.copy_entries(session, id, &target)?;
+                self.let_go(stored, id)?;
                 return Ok(Plan::Merged);
             }
             let chain = trust::read(&kept.vault).map_err(problem)?;
@@ -1465,7 +1623,7 @@ impl Core {
             }
             Ok(NewVaults {
                 person_id: person.to_owned(),
-                known: known_count(stored, person, own),
+                known: known_count(self, stored, person, own),
                 vaults: vec![NewVault {
                     id: id.to_owned(),
                     epochs: kept.vault.epochs.clone(),
@@ -1473,26 +1631,92 @@ impl Core {
                 }],
             })
         })?;
+        // The server starts the vault empty: what this phone holds of it is
+        // queued to be sent again, and it is read again from the start. That
+        // comes first, in one step: an answer that is lost must not leave
+        // the vault on the server empty and nothing waiting to fill it.
+        self.local.restart_vault(id)?;
         match self.post_empty(health_paths::VAULTS, &body).await {
-            // Another keeper erased it on purpose, and the server remembers:
-            // this phone lets go of it too, and says why.
-            Err(error @ CoreError::Server { status: 409, .. }) if matches!(&error, CoreError::Server { code, .. } if code == "erased") =>
-            {
-                self.health_step(|_, stored| {
-                    stored.pins.vaults.remove(id);
-                    stored.pins.gone.insert(id.to_owned());
-                    stored.kept.retain(|kept| kept.vault.id != id);
-                    self.local.forget_space(id)
-                })?;
-                return Err(error);
+            // Another person's vault holds the id: this person's is made
+            // under a new one.
+            Err(CoreError::Server {
+                status: 409, code, ..
+            }) if code == "vault_id_taken" => {
+                return self.restore_under_new_id(listing, person, id).await;
             }
+            // A keeper erased it on purpose, or somebody says so: the copy
+            // stays, and the vault stays lost. The person may let go of it.
             other => other?,
         }
-        // The server starts the vault empty: what this phone holds of it is
-        // sent again, and it is read again from the start.
-        self.local.requeue_own(id)?;
-        self.local.reset_cursor(id)?;
         self.fetch_health(listing).await
+    }
+
+    /// A lost vault whose id another person's vault holds: a new vault of
+    /// the area is made (its entries are sealed under its id, so they cannot
+    /// move), and what the lost one holds is copied into it. The new one
+    /// has the keepers who were given the key and are believed; readers are
+    /// not carried over, and the person shares with them again.
+    async fn restore_under_new_id(
+        &self,
+        listing: &Listing<'_>,
+        person: &str,
+        id: &str,
+    ) -> Result<(), CoreError> {
+        let (area, keepers) = self.unlocked(|session, stored| {
+            let kept = stored
+                .entry(id)
+                .ok_or_else(|| problem(HealthProblem::NotAllowed))?
+                .clone();
+            let area = session.opened_raw(id).map_err(problem)?.area;
+            let chain = trust::read(&kept.vault).map_err(problem)?;
+            let last = chain
+                .rosters
+                .last()
+                .ok_or_else(|| problem(HealthProblem::Unreadable))?;
+            let (mut keepers, me) = (Vec::new(), stored.person.clone());
+            for member in last
+                .members
+                .iter()
+                .filter(|member| member.manages && member.given && member.person != me)
+            {
+                if self.is_given(stored, person, &member.person, &member.key)? {
+                    keepers.push(member.person.clone());
+                }
+            }
+            Ok((area, keepers))
+        })?;
+        self.vault_create(listing, person, &keepers, &[area])
+            .await?;
+        self.unlocked(|session, stored| {
+            // The vault just made: this phone signed it, and nothing else of
+            // the area is beside the lost one.
+            let made = stored
+                .kept
+                .iter()
+                .find(|other| {
+                    other.vault.id != id
+                        && other.vault.person_id == person
+                        && other.trusted
+                        && other.problem.is_none()
+                        && other.area == Some(area)
+                        && trust::read(&other.vault).is_ok_and(|chain| {
+                            trust::signed_by(&chain, &stored.person, &stored.pins.key)
+                        })
+                })
+                .map(|other| other.vault.id.clone())
+                .ok_or_else(|| problem(HealthProblem::Untrusted))?;
+            self.copy_entries(session, id, &made)?;
+            self.let_go(stored, id)
+        })
+    }
+
+    /// Lets go of a vault: its memory, the copy and what was not sent, and
+    /// it is never taken again.
+    fn let_go(&self, stored: &mut Stored, id: &str) -> Result<(), CoreError> {
+        stored.pins.vaults.remove(id);
+        stored.pins.gone.insert(id.to_owned());
+        stored.kept.retain(|other| other.vault.id != id);
+        self.local.forget_space(id)
     }
 
     /// Copies what the vault `from` holds into `into`, two vaults of one
@@ -1546,7 +1770,12 @@ impl Core {
                 self.local
                     .queue_vault_op(into, &id, stamp, Change::Delete)?;
             }
-            let (theirs, _) = session.read(from, &id, &outer_from).map_err(problem)?;
+            let (theirs, closed) = session.read(from, &id, &outer_from).map_err(problem)?;
+            if closed > 0 {
+                // What cannot be read here is never dropped: the lost vault
+                // stays until it can.
+                return Err(problem(HealthProblem::Unreadable));
+            }
             let (ours, unreadable) = session.read(into, &id, &outer_into).map_err(problem)?;
             let mut merged = ours.clone();
             merged.merge(&theirs);

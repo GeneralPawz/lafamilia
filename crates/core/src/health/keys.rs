@@ -794,7 +794,10 @@ impl Core {
             .pins
             .get(person)
             .is_some_and(|pin| pin.key != key);
-        stored.pins.pin(person, key, verified);
+        // Somebody the household does not list is not believed.
+        if !stored.pins.pin(person, key, verified) {
+            return Err(problem(HealthProblem::NotAllowed));
+        }
         if changed {
             trust::forget_old_key(&mut stored.pins, person, key);
         }
