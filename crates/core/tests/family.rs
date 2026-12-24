@@ -8,8 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use common::Phone;
+use lafamilia_api::{ErrorBody, SyncRequest};
 use lafamilia_core::{Core, CoreError, MemberRole, RecordView, Status, SyncSummary};
 use lafamilia_server::testing::{Browser, TestProvider, TestServer, TestUser};
+use lafamilia_sync::Change;
 use serde_json::{Value, json};
 
 struct Family {
@@ -523,4 +525,94 @@ async fn a_clock_that_was_ahead_once_does_not_hold_later_edits_back() {
         assert_eq!((summary.sent, summary.rejected), (1, 0));
     }
     assert_eq!(rosa.sees()[0].1, json!({"title": "title 2"}));
+}
+
+/// Makes the server answer 507 to a request that sets something in `space`,
+/// the way a space over its quota does. Deletions and reading go through.
+fn full(phone: &Phone, space: String) {
+    phone.http.tamper(move |request, mut response| {
+        let sets = request.url.ends_with("/v1/sync")
+            && request.body.as_ref().is_some_and(|body| {
+                serde_json::from_slice::<SyncRequest>(body).is_ok_and(|asked| {
+                    asked.space == space
+                        && asked
+                            .ops
+                            .iter()
+                            .any(|op| matches!(op.change, Change::Set { .. }))
+                })
+            });
+        if sets {
+            response.status = 507;
+            response.body = serde_json::to_vec(&ErrorBody {
+                code: "space_full".to_owned(),
+                reason: "this space is full".to_owned(),
+            })
+            .unwrap();
+        }
+        response
+    });
+}
+
+#[tokio::test]
+async fn a_space_that_is_full_keeps_the_edits_says_so_and_still_receives() {
+    let (family, rosa) = Family::start().await;
+    let grace = family.with_member(&rosa, MemberRole::Adult).await;
+    rosa.set("task-1", "title", json!("old"));
+    rosa.core.sync().await.unwrap();
+    grace.core.sync().await.unwrap();
+
+    full(&rosa.phone, rosa.space());
+    rosa.set("task-2", "title", json!("waits"));
+    rosa.core
+        .delete_record(rosa.space(), "task-1".to_owned())
+        .unwrap();
+    grace.set("task-3", "title", json!("from grace"));
+    grace.core.sync().await.unwrap();
+
+    match rosa.core.sync().await {
+        Err(CoreError::Server {
+            status: 507, code, ..
+        }) => assert_eq!(code, "space_full"),
+        other => panic!("{other:?}"),
+    }
+    // The edit that sets waits, the deletion went through, and what Grace
+    // did arrived all the same.
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 1);
+    assert!(rosa.sees().iter().any(|(id, _)| id == "task-2"));
+    assert!(rosa.sees().iter().any(|(id, _)| id == "task-3"));
+    grace.core.sync().await.unwrap();
+    assert!(!grace.sees().iter().any(|(id, _)| id == "task-1"));
+
+    // Once there is room, it is sent.
+    rosa.phone.http.honest();
+    rosa.core.sync().await.unwrap();
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 0);
+    grace.core.sync().await.unwrap();
+    assert!(grace.sees().iter().any(|(id, _)| id == "task-2"));
+}
+
+#[tokio::test]
+async fn a_space_that_fails_does_not_keep_the_next_one_from_being_synced() {
+    let (_family, rosa) = Family::start().await;
+    let household = rosa.core.households().unwrap().remove(0);
+    let own = household.personal_space.unwrap();
+    rosa.core
+        .set_field(
+            own.clone(),
+            "diary-1".to_owned(),
+            "text".to_owned(),
+            json!("mine").to_string(),
+        )
+        .unwrap();
+    rosa.set("task-1", "title", json!("stuck"));
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 2);
+
+    // The shared space comes first, and fails.
+    full(&rosa.phone, rosa.space());
+    assert!(matches!(
+        rosa.core.sync().await,
+        Err(CoreError::Server { status: 507, .. })
+    ));
+    // The personal space was sent all the same.
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 1);
 }

@@ -18,7 +18,7 @@ use lafamilia_api::{
     NewInvitation, NewManagedMember, OpenInvitation, OpenInvitations, RenameHousehold, Role, Space,
     SpaceKind, SyncRequest, SyncResponse, tokens,
 };
-use lafamilia_sync::{MAX_DRIFT_MILLIS, Op};
+use lafamilia_sync::{Change, MAX_DRIFT_MILLIS, Op};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::AppState;
@@ -35,6 +35,10 @@ pub const INVITATION_SECONDS: i64 = 7 * 24 * 60 * 60;
 pub const MAX_OPS: usize = 500;
 /// How large one operation may be, as text.
 pub const MAX_OP_BYTES: usize = 64 * 1024;
+/// How many bytes of operations one answer carries at most (and at least one
+/// operation): the phone takes 16 MB of answer, and 500 operations of 64 KB
+/// are 32 MB. The answer says `more` and the phone asks again.
+pub const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_NAME_CHARS: usize = 80;
 
 pub(crate) fn bad_request(code: &'static str, reason: &str) -> ApiError {
@@ -440,6 +444,7 @@ pub async fn sync(
     let grant = caller.grant_id;
     let space_id = request.space.clone();
     let (space, cursor) = (request.space, request.cursor.min(i64::MAX as u64) as i64);
+    let quota = state.config.space_quota_bytes;
     let outcome = state
         .db
         .call(move |conn| {
@@ -463,7 +468,10 @@ pub async fn sync(
                 tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM changes WHERE space_id = ?1", [&space], |row| {
                     row.get(0)
                 })?;
-            let mut next = before;
+            let held: i64 = tx.query_row("SELECT bytes FROM spaces WHERE id = ?1", [&space], |row| {
+                row.get(0)
+            })?;
+            let (mut next, mut bytes, mut set_stored) = (before, held, false);
             for (op, body) in &incoming {
                 let (record, stamp) = (&op.record, op.stamp.to_string());
                 // An operation that is already there was sent before and its
@@ -474,6 +482,22 @@ pub async fn sync(
                     params![space, next + 1, record, stamp, body, person],
                 )?;
                 next += added as i64;
+                if added > 0 {
+                    bytes += body.len() as i64;
+                    set_stored |= matches!(op.change, Change::Set { .. });
+                }
+            }
+            // Deletions pass over the quota; what sets something does not.
+            // Dropping the transaction takes the whole request back.
+            if set_stored && bytes as u64 > quota {
+                return Ok(Err(ApiError::new(
+                    StatusCode::INSUFFICIENT_STORAGE,
+                    "space_full",
+                    "this space is full; the administrator can raise space_quota_mb",
+                )));
+            }
+            if bytes != held {
+                tx.execute("UPDATE spaces SET bytes = ?2 WHERE id = ?1", params![space, bytes])?;
             }
             let rows = tx
                 .prepare("SELECT seq, body FROM changes WHERE space_id = ?1 AND seq > ?2 ORDER BY seq LIMIT ?3")?
@@ -491,15 +515,25 @@ pub async fn sync(
     }
     let generation = state.db.call(|conn| store::generation(conn)).await?;
 
-    let more = outcome.len() > MAX_OPS;
+    // At most MAX_OPS operations and MAX_ANSWER_BYTES of them, and always
+    // one, so that an operation that is large alone still goes through.
+    let mut taken = 0;
+    let mut bytes = 0usize;
+    for (_, body) in outcome.iter().take(MAX_OPS) {
+        if taken > 0 && bytes + body.len() > MAX_ANSWER_BYTES {
+            break;
+        }
+        bytes += body.len();
+        taken += 1;
+    }
     let mut response = SyncResponse {
         changes: Vec::new(),
         cursor: request.cursor,
-        more,
+        more: outcome.len() > taken,
         now_ms: now_millis,
         generation,
     };
-    for (seq, body) in outcome.into_iter().take(MAX_OPS) {
+    for (seq, body) in outcome.into_iter().take(taken) {
         response
             .changes
             .push(serde_json::from_str(&body).map_err(|_| ApiError::internal())?);

@@ -120,6 +120,18 @@ impl Family {
     async fn start() -> (Self, Device) {
         let provider = TestProvider::start().await;
         let server = TestServer::start(&[("test", &provider)]).await;
+        Self::claimed(provider, server).await
+    }
+
+    /// Like [`Family::start`], with room for `mb` megabytes of operations
+    /// in a space.
+    async fn start_with_space_quota(mb: u64) -> (Self, Device) {
+        let provider = TestProvider::start().await;
+        let server = TestServer::start_with_space_quota(&[("test", &provider)], mb).await;
+        Self::claimed(provider, server).await
+    }
+
+    async fn claimed(provider: TestProvider, server: TestServer) -> (Self, Device) {
         provider.set_user(TestUser::new("rosa", "Rosa"));
         server.claim().await;
         let mut family = Self {
@@ -714,4 +726,110 @@ async fn the_stream_needs_a_signed_in_person() {
         .await
         .unwrap();
     assert_eq!(answer.status(), 401);
+}
+
+/// A household of Rosa's and its shared space.
+async fn founded(rosa: &Device) -> String {
+    let household: Household = rosa
+        .post(
+            family_paths::HOUSEHOLDS,
+            &NewHousehold {
+                name: "Hopper".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    space_of(&household, SpaceKind::Household)
+}
+
+#[tokio::test]
+async fn an_answer_is_cut_at_four_megabytes_and_the_rest_comes_next() {
+    let (family, mut rosa) = Family::start().await;
+    let space = founded(&rosa).await;
+    let now = family.now();
+    // 100 operations of about 60 KB are 6 MB, and 500 would be 30 MB.
+    let big = "x".repeat(60_000);
+    for part in 0..5 {
+        let ops = (0..20)
+            .map(|n| rosa.set(now, &format!("r{part}-{n}"), "text", json!(big)))
+            .collect();
+        rosa.sync(&space, u64::MAX, ops).await.unwrap();
+    }
+
+    let first = rosa.sync(&space, 0, vec![]).await.unwrap();
+    assert!(first.more);
+    assert!(first.changes.len() < 100 && !first.changes.is_empty());
+    let size = serde_json::to_vec(&first.changes).unwrap().len();
+    assert!(
+        size <= lafamilia_server::family::MAX_ANSWER_BYTES + 1_000,
+        "{size}"
+    );
+    let rest = rosa.sync(&space, first.cursor, vec![]).await.unwrap();
+    assert!(!rest.more);
+    assert_eq!(first.changes.len() + rest.changes.len(), 100);
+    assert_eq!(rest.cursor, 100);
+}
+
+#[tokio::test]
+async fn an_answer_holds_at_least_one_operation() {
+    let (family, mut rosa) = Family::start().await;
+    let space = founded(&rosa).await;
+    let now = family.now();
+    let big = "x".repeat(60_000);
+    let ops = (0..2)
+        .map(|n| rosa.set(now, &format!("r{n}"), "text", json!(big)))
+        .collect();
+    rosa.sync(&space, u64::MAX, ops).await.unwrap();
+    // Two of them fit; the cut never leaves an answer empty.
+    let all = rosa.sync(&space, 0, vec![]).await.unwrap();
+    assert_eq!((all.changes.len(), all.more), (2, false));
+}
+
+#[tokio::test]
+async fn a_space_that_is_full_refuses_new_values_and_takes_deletions() {
+    let (family, mut rosa) = Family::start_with_space_quota(1).await;
+    let household: Household = rosa
+        .post(
+            family_paths::HOUSEHOLDS,
+            &NewHousehold {
+                name: "Hopper".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let space = space_of(&household, SpaceKind::Household);
+    let personal = space_of(&household, SpaceKind::Personal);
+    let now = family.now();
+    let big = "x".repeat(60_000);
+    let mut stored = 0;
+    let refused = loop {
+        let op = rosa.set(now, &format!("r{stored}"), "text", json!(big));
+        match rosa.sync(&space, 0, vec![op]).await {
+            Ok(_) => stored += 1,
+            Err(refused) => break refused,
+        }
+        assert!(stored < 40, "the quota never spoke");
+    };
+    assert_eq!(refused, (507, "space_full".to_owned()));
+    // 1 MB of room: sixteen or so, not one and not forty.
+    assert!((10..=18).contains(&stored), "{stored}");
+
+    // A refused request leaves nothing behind, and reading goes on.
+    let seen = rosa.sync(&space, 0, vec![]).await.unwrap();
+    assert_eq!(seen.changes.len(), stored);
+    // A deletion passes, a small value does not.
+    let delete = Op {
+        record: "r0".to_owned(),
+        stamp: rosa.clock.tick(now),
+        change: Change::Delete,
+    };
+    rosa.sync(&space, 0, vec![delete]).await.unwrap();
+    let again = rosa.set(now, "again", "text", json!(big));
+    assert_eq!(
+        rosa.sync(&space, 0, vec![again]).await.unwrap_err(),
+        (507, "space_full".to_owned())
+    );
+    // Another space has its own room.
+    let elsewhere = rosa.set(now, "small", "n", json!(1));
+    rosa.sync(&personal, 0, vec![elsewhere]).await.unwrap();
 }

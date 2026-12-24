@@ -334,19 +334,28 @@ impl TestServer {
         trusted_proxies: Option<&[&str]>,
         clients: &[RawClient],
     ) -> Self {
-        Self::start_with(providers, trusted_proxies, clients, None, &[]).await
+        Self::start_with(providers, trusted_proxies, clients, None, &[], None).await
     }
 
     /// Like [`TestServer::start`], with `blob_quota_mb` given: the room a
     /// household has for photos.
     pub async fn start_with_quota(providers: &[(&str, &TestProvider)], quota_mb: u64) -> Self {
-        Self::start_with(providers, None, &[], Some(quota_mb), &[]).await
+        Self::start_with(providers, None, &[], Some(quota_mb), &[], None).await
+    }
+
+    /// Like [`TestServer::start`], with `space_quota_mb` given: the room for
+    /// the stored operations of one space.
+    pub async fn start_with_space_quota(
+        providers: &[(&str, &TestProvider)],
+        quota_mb: u64,
+    ) -> Self {
+        Self::start_with(providers, None, &[], None, &[], Some(quota_mb)).await
     }
 
     /// Like [`TestServer::start`], with `push_hosts` given: the push
     /// services that may be on this machine. The pushes are sent.
     pub async fn start_pushing(providers: &[(&str, &TestProvider)], push_hosts: &[&str]) -> Self {
-        Self::start_with(providers, None, &[], None, push_hosts).await
+        Self::start_with(providers, None, &[], None, push_hosts, None).await
     }
 
     /// The server's data folder.
@@ -360,6 +369,7 @@ impl TestServer {
         clients: &[RawClient],
         quota_mb: Option<u64>,
         push_hosts: &[&str],
+        space_quota_mb: Option<u64>,
     ) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -380,6 +390,7 @@ impl TestServer {
                 .collect(),
             oauth_clients: clients.to_vec(),
             blob_quota_mb: quota_mb,
+            space_quota_mb,
             push_hosts: Some(push_hosts.iter().map(|host| (*host).to_owned()).collect()),
             ..RawConfig::default()
         };

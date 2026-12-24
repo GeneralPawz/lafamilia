@@ -87,6 +87,11 @@ folder, under `blobs/`, and count against a household's room: `blob_quota_mb`
 (or `LAFAMILIA_BLOB_QUOTA_MB`), 2048 by default. Back up the whole folder,
 not the database alone. See [ADR 9](docs/adr/0009-photos-as-content-addressed-files.md).
 
+The records of one space (what the family writes into it, and what it
+deletes) may add up to `space_quota_mb` (or `LAFAMILIA_SPACE_QUOTA_MB`), 256
+by default. Over it the server answers `507 space_full` to a request that sets
+something and still takes deletions; the app keeps the edits and says so.
+
 Phones whose app is closed can be woken at once through a UnifiedPush
 distributor such as ntfy; see
 [self-hosting](docs/self-hosting.md#waking-phones-whose-app-is-closed) and

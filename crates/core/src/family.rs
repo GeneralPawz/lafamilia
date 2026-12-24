@@ -53,7 +53,7 @@ pub(crate) const SEALED: Batch = Batch {
     sealed: true,
 };
 
-/// The server's word for a vault that cannot take more.
+/// The server's word for a space or vault that cannot take more.
 fn is_full(error: &CoreError) -> bool {
     matches!(error, CoreError::Server { status: 507, .. })
 }
@@ -594,23 +594,42 @@ impl Core {
             received: 0,
             rejected: 0,
         };
-        for household in self.refresh_households().await? {
+        // An error in one space does not keep the others from being tried;
+        // the first one is returned at the end. Without a network or a
+        // sign-in nothing else would get through, so those stop it.
+        let mut first = None;
+        let mut stopped = false;
+        'households: for household in self.refresh_households().await? {
             for space in std::iter::once(household.shared_space).chain(household.personal_space) {
                 // Records of a vault are sealed: only `sync_vaults` takes them.
                 if self.local.is_vault(&space) {
                     continue;
                 }
-                // The photos first: nobody may see a record before its photo.
-                self.upload_photos(&space, &mut summary).await?;
-                self.sync_space(&space, &mut summary, PLAIN).await?;
+                if let Err(error) = self.sync_plain(&space, &mut summary).await {
+                    stopped =
+                        matches!(error, CoreError::Offline { .. } | CoreError::SignInRequired);
+                    first.get_or_insert(error);
+                    if stopped {
+                        break 'households;
+                    }
+                }
             }
         }
-        self.sync_vaults(&mut summary).await?;
-        Ok(summary)
+        if !stopped && let Err(error) = self.sync_vaults(&mut summary).await {
+            first.get_or_insert(error);
+        }
+        first.map_or(Ok(summary), Err)
     }
 }
 
 impl Core {
+    /// The photos of a space first (nobody may see a record before its
+    /// photo), then its records.
+    async fn sync_plain(&self, space: &str, summary: &mut SyncSummary) -> Result<(), CoreError> {
+        self.upload_photos(space, summary).await?;
+        self.sync_space(space, summary, PLAIN).await
+    }
+
     pub(crate) async fn sync_space(
         &self,
         space: &str,
@@ -720,10 +739,10 @@ impl Core {
                     }
                     after = last.max(after);
                 }
-                // A full vault cannot take more, but it can be emptied and
-                // it can be read: deletions go first, and what others did is
-                // taken in all the same.
-                Err(error) if is_full(&error) && batch.sealed => {
+                // A full space or vault cannot take more, but it can be
+                // emptied and it can be read: deletions go first, and what
+                // others did is taken in all the same. The edits stay.
+                Err(error) if is_full(&error) => {
                     if !freed {
                         freed = true;
                         if self.send_deletions(space, batch, summary).await? {
@@ -766,7 +785,7 @@ impl Core {
         self.local.note_generation(&answer.generation)
     }
 
-    /// Sends the deletions that wait in a vault's outbox, and nothing else.
+    /// Sends the deletions that wait in a full space's outbox, and nothing else.
     /// Whether there were any.
     async fn send_deletions(
         &self,

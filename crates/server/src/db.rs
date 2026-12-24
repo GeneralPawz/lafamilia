@@ -400,6 +400,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE pending_logins ADD COLUMN network_digest BLOB;
     CREATE INDEX pending_logins_network ON pending_logins(network_digest);
     ",
+    // 13: what the stored operations of a space add up to, so that a space
+    // can be held to a quota without adding them up on every write.
+    "
+    ALTER TABLE spaces ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;
+    UPDATE spaces SET bytes = (
+        SELECT COALESCE(SUM(length(CAST(body AS BLOB))), 0)
+        FROM changes WHERE changes.space_id = spaces.id);
+    ",
 ];
 
 /// The schema version this server writes and understands.

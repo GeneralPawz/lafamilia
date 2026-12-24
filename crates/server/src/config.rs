@@ -64,6 +64,9 @@ pub struct RawConfig {
     pub trusted_proxies: Option<Vec<String>>,
     /// What a household may keep in photos, in megabytes. Without it, 2048.
     pub blob_quota_mb: Option<u64>,
+    /// What the stored operations of one space may add up to, in megabytes.
+    /// Without it, 256.
+    pub space_quota_mb: Option<u64>,
     /// Names of push services that may be at an address of this machine or
     /// its network, for a family's own ntfy. Every other push service must
     /// be on the internet.
@@ -118,6 +121,8 @@ pub struct Config {
     pub trusted_proxies: Vec<Cidr>,
     /// What a household may keep in photos, in bytes.
     pub blob_quota_bytes: u64,
+    /// What the stored operations of one space may add up to, in bytes.
+    pub space_quota_bytes: u64,
     /// Lowercase host names that a push endpoint may have although they
     /// stand for a private address.
     pub push_hosts: Vec<String>,
@@ -186,6 +191,10 @@ impl ClientConfig {
     }
 }
 
+/// The room for the stored operations of one space, in megabytes, unless
+/// the administrator says otherwise (`space_quota_mb`).
+pub const DEFAULT_SPACE_QUOTA_MB: u64 = 256;
+
 pub const DEFAULT_SCOPES: &[&str] = &["profile", "email"];
 
 impl Config {
@@ -226,6 +235,11 @@ impl Config {
                 ConfigError::Invalid(format!("LAFAMILIA_BLOB_QUOTA_MB is not a number: {v}"))
             })?);
         }
+        if let Some(v) = env("LAFAMILIA_SPACE_QUOTA_MB") {
+            raw.space_quota_mb = Some(v.trim().parse().map_err(|_| {
+                ConfigError::Invalid(format!("LAFAMILIA_SPACE_QUOTA_MB is not a number: {v}"))
+            })?);
+        }
         if let Some(v) = env("LAFAMILIA_TRUSTED_PROXIES") {
             raw.trusted_proxies = Some(v.split(',').map(|part| part.trim().to_owned()).collect());
         }
@@ -263,6 +277,9 @@ impl Config {
 
         let blob_quota_mb = within("blob_quota_mb", raw.blob_quota_mb, 1, 100_000_000)?
             .map_or(lafamilia_api::DEFAULT_BLOB_QUOTA_MB, |mb| mb as u64);
+
+        let space_quota_mb = within("space_quota_mb", raw.space_quota_mb, 1, 100_000_000)?
+            .map_or(DEFAULT_SPACE_QUOTA_MB, |mb| mb as u64);
 
         let push_hosts = raw
             .push_hosts
@@ -391,6 +408,7 @@ impl Config {
             extra_ca_file: raw.extra_ca_file,
             trusted_proxies,
             blob_quota_bytes: blob_quota_mb * 1024 * 1024,
+            space_quota_bytes: space_quota_mb * 1024 * 1024,
             push_hosts,
             sessions,
             providers,
@@ -603,6 +621,17 @@ mod tests {
         let config = Config::from_raw(raw(&set), &no_env).unwrap();
         assert_eq!(config.blob_quota_bytes, 10 * 1024 * 1024);
         let zero = format!("{BASE}blob_quota_mb = 0\n");
+        assert!(Config::from_raw(raw(&zero), &no_env).is_err());
+    }
+
+    #[test]
+    fn the_space_quota_defaults_to_256_megabytes_and_is_checked() {
+        let config = Config::from_raw(raw(BASE), &no_env).unwrap();
+        assert_eq!(config.space_quota_bytes, 256 * 1024 * 1024);
+        let set = format!("{BASE}space_quota_mb = 10\n");
+        let config = Config::from_raw(raw(&set), &no_env).unwrap();
+        assert_eq!(config.space_quota_bytes, 10 * 1024 * 1024);
+        let zero = format!("{BASE}space_quota_mb = 0\n");
         assert!(Config::from_raw(raw(&zero), &no_env).is_err());
     }
 
