@@ -31,6 +31,24 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+            // The screens run on this machine's JVM with the core built for
+            // this machine, and show the demo family.
+            all {
+                it.systemProperty("jna.library.path", rootDir.resolve("../target/debug").canonicalPath)
+                it.systemProperty("lafamilia.demo", rootDir.resolve("../demo/family.json").canonicalPath)
+                it.systemProperty("lafamilia.shots", layout.buildDirectory.dir("shots").get().asFile.path)
+                it.systemProperty("robolectric.pixelCopyRenderMode", "hardware")
+                it.systemProperty("roborazzi.test.record", "true")
+                // Which screens to draw: a part of their names.
+                it.systemProperty("lafamilia.only", providers.gradleProperty("shots").getOrElse(""))
+                it.inputs.file(rootDir.resolve("../demo/family.json"))
+                it.maxHeapSize = "3g"
+            }
+        }
+    }
 }
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
@@ -50,4 +68,14 @@ dependencies {
     implementation(libs.zxing.embedded)
     implementation(libs.filament)
     implementation(libs.filament.gltfio)
+
+    testImplementation(libs.junit)
+    // The plain jar carries JNA's native part for desktop systems.
+    testImplementation(libs.jna)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.roborazzi)
+    testImplementation(libs.roborazzi.compose)
+    testImplementation(platform(libs.compose.bom))
+    testImplementation(libs.compose.ui.test)
+    debugImplementation(libs.compose.ui.test.manifest)
 }

@@ -16,7 +16,7 @@ JNI_LIBS := android/bridge/src/main/jniLibs
 APK := android/app/build/outputs/apk/debug/app-debug.apk
 
 .DEFAULT_GOAL := help
-.PHONY: help test bindings android-libs android android-test install dev dev-logs dev-down smoke seed
+.PHONY: help test bindings android-libs android android-test install dev dev-logs dev-down smoke seed shots
 
 help: ## List the commands
 	@grep -hE '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{ printf "  %-14s %s\n", $$1, $$2 }'
@@ -42,6 +42,9 @@ android: bindings android-libs ## Build the debug app
 
 android-test: bindings ## Test the bindings on this machine's JVM
 	cd android && ./gradlew --console=plain :bridge:testDebugUnitTest
+
+shots: bindings ## Draw every screen with the demo family into android/app/build/shots; ONLY=part of a name
+	cd android && ./gradlew --console=plain :app:testDebugUnitTest --rerun -Pshots=$(ONLY)
 
 install: ## Install the debug app on the phone that ANDROID_SERIAL names
 	$(ADB) install -r $(APK)

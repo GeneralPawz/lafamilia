@@ -7,13 +7,13 @@ import io.generalpawz.lafamilia.platform.KeystoreSecureStore
 import io.generalpawz.lafamilia.platform.OkHttpTransport
 import java.io.File
 
-class LaFamiliaApp : Application() {
+open class LaFamiliaApp : Application() {
     /**
      * The engine that Android and iPhone share. Opening it reads the local
      * database and may create the Keystore key, so the first access belongs
      * on a background thread.
      */
-    val core: Core by lazy {
+    open val core: Core by lazy {
         Core.open(
             CoreConfig(
                 dbPath = File(filesDir, "lafamilia.db").path,
