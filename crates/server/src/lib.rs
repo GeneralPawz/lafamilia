@@ -10,6 +10,7 @@ pub mod db;
 mod error;
 pub mod family;
 pub mod feeds;
+pub mod live;
 pub mod oidc;
 mod pages;
 pub mod secrets;
@@ -55,6 +56,7 @@ pub struct Inner {
     pub key: ServerKey,
     pub oidc: Oidc,
     pub clock: Clock,
+    pub live: Arc<live::Live>,
 }
 
 /// What every route works with. Cheap to clone.
@@ -99,6 +101,7 @@ impl AppState {
             key,
             oidc,
             clock: Clock::default(),
+            live: Arc::default(),
         })))
     }
 
@@ -227,6 +230,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(family_paths::ACCEPT_INVITATION, post(family::accept))
         .route(family_paths::SYNC, post(family::sync))
+        .route(family_paths::LIVE, get(live::stream))
         .route(
             &format!(
                 "{}/{{space}}{}",

@@ -100,11 +100,16 @@ async fn serve(config: Config) -> Result<(), Box<dyn std::error::Error>> {
         state.config.name,
         state.config.public_url
     );
+    let live = state.live.clone();
     axum::serve(
         listener,
         router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown())
+    .with_graceful_shutdown(async move {
+        shutdown().await;
+        // Open streams would keep the shutdown waiting.
+        live.stop();
+    })
     .await?;
     Ok(())
 }

@@ -134,7 +134,11 @@ fn households_of(conn: &Connection, person: &str) -> rusqlite::Result<Vec<Househ
 }
 
 /// What a person may do in a space: nothing (`None`), read, or also write.
-fn access(conn: &Connection, space: &str, person: &str) -> rusqlite::Result<Option<bool>> {
+pub(crate) fn access(
+    conn: &Connection,
+    space: &str,
+    person: &str,
+) -> rusqlite::Result<Option<bool>> {
     let found: Option<(String, String, Option<String>)> = conn
         .query_row(
             "SELECT household_id, kind, owner_id FROM spaces WHERE id = ?1",
@@ -196,6 +200,7 @@ pub async fn create(
     let name = checked_name(&new.name)?;
     let now = state.clock.now();
     let person = caller.person.id;
+    let grant = caller.grant_id;
     let household = state
         .db
         .call(move |conn| {
@@ -218,6 +223,7 @@ pub async fn create(
         })
         .await?
         .ok_or_else(ApiError::internal)?;
+    state.live.household(&household.id, &grant);
     Ok((StatusCode::CREATED, Json(household)))
 }
 
@@ -272,6 +278,7 @@ pub async fn accept(
     let digest = secrets::digest(&body.code);
     let now = state.clock.now();
     let person = caller.person.id;
+    let grant = caller.grant_id;
     let household = state
         .db
         .call(move |conn| {
@@ -304,12 +311,14 @@ pub async fn accept(
             Ok(found)
         })
         .await?;
-    household.map(Json).ok_or_else(|| {
+    let household = household.ok_or_else(|| {
         bad_request(
             "invalid_invitation",
             "the invitation is used up, expired or unknown",
         )
-    })
+    })?;
+    state.live.household(&household.id, &grant);
+    Ok(Json(household))
 }
 
 fn check_op(op: &Op, now_millis: u64) -> Result<String, ApiError> {
@@ -367,6 +376,8 @@ pub async fn sync(
         ));
     }
     let person = caller.person.id;
+    let grant = caller.grant_id;
+    let space_id = request.space.clone();
     let (space, cursor) = (request.space, request.cursor.min(i64::MAX as u64) as i64);
     let outcome = state
         .db
@@ -378,10 +389,11 @@ pub async fn sync(
             if !incoming.is_empty() && !may_write {
                 return Ok(Err(forbidden("guests read and do not change")));
             }
-            let mut next: i64 =
+            let before: i64 =
                 tx.query_row("SELECT COALESCE(MAX(seq), 0) FROM changes WHERE space_id = ?1", [&space], |row| {
                     row.get(0)
                 })?;
+            let mut next = before;
             for (record, stamp, body) in &incoming {
                 // An operation that is already there was sent before and its
                 // answer lost; taking it again changes nothing.
@@ -399,9 +411,13 @@ pub async fn sync(
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             tx.commit()?;
-            Ok(Ok(rows))
+            Ok(Ok((rows, next > before)))
         })
         .await??;
+    let (outcome, stored) = outcome;
+    if stored {
+        state.live.changed(&space_id, &grant);
+    }
 
     let more = outcome.len() > MAX_OPS;
     let mut response = SyncResponse {

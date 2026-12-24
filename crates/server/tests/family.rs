@@ -3,13 +3,14 @@
 
 use lafamilia_api::{
     AcceptInvitation, ErrorBody, Household, Households, Invitation, NewHousehold, NewInvitation,
-    Role, SpaceKind, SyncRequest, SyncResponse, family_paths,
+    Role, SpaceChanged, SpaceKind, SyncRequest, SyncResponse, family_paths,
 };
 use lafamilia_server::testing::{TestProvider, TestServer, TestUser};
 use lafamilia_sync::{Change, Clock, MAX_DRIFT_MILLIS, Op};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::json;
+use std::time::Duration;
 
 /// A signed-in person's device.
 struct Device {
@@ -468,4 +469,249 @@ async fn an_edit_from_the_far_future_is_refused() {
         rosa.sync(&space, 0, vec![nameless]).await.unwrap_err(),
         (400, "invalid_op".to_owned())
     );
+}
+
+// --- the live stream ---------------------------------------------------------
+
+/// An open `GET /v1/live`, read event by event.
+struct Live {
+    response: reqwest::Response,
+    buffer: String,
+}
+
+impl Device {
+    async fn live(&self) -> Live {
+        let response = self
+            .http
+            .get(format!("{}{}", self.server, family_paths::LIVE))
+            .bearer_auth(&self.token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 200);
+        let header = |name: &str| response.headers()[name].to_str().unwrap().to_owned();
+        assert_eq!(header("content-type"), "text/event-stream");
+        assert_eq!(header("cache-control"), "no-store");
+        assert_eq!(header("x-accel-buffering"), "no");
+        let mut live = Live {
+            response,
+            buffer: String::new(),
+        };
+        assert_eq!(live.next().await, Some(("hello".to_owned(), String::new())));
+        live
+    }
+}
+
+impl Live {
+    /// The next event as name and data, comments as `("", text)`; `None`
+    /// when the server ended the stream or nothing came within `wait`.
+    async fn next_within(&mut self, wait: Duration) -> Option<(String, String)> {
+        loop {
+            if let Some(end) = self.buffer.find("\n\n") {
+                let block: String = self.buffer.drain(..end + 2).collect();
+                let (mut name, mut data) = (String::new(), String::new());
+                for line in block.lines() {
+                    if let Some(text) = line.strip_prefix(':') {
+                        data = text.trim().to_owned();
+                    } else if let Some(text) = line.strip_prefix("event:") {
+                        name = text.trim().to_owned();
+                    } else if let Some(text) = line.strip_prefix("data:") {
+                        data = text.trim().to_owned();
+                    }
+                }
+                return Some((name, data));
+            }
+            match tokio::time::timeout(wait, self.response.chunk()).await {
+                Ok(Ok(Some(chunk))) => self.buffer.push_str(&String::from_utf8_lossy(&chunk)),
+                _ => return None,
+            }
+        }
+    }
+
+    async fn next(&mut self) -> Option<(String, String)> {
+        self.next_within(Duration::from_secs(5)).await
+    }
+
+    /// Asserts that no event (comments aside) comes for a moment.
+    async fn silent(&mut self) {
+        let until = tokio::time::Instant::now() + Duration::from_millis(300);
+        while let Some(left) = until.checked_duration_since(tokio::time::Instant::now()) {
+            if let Some((name, data)) = self.next_within(left).await {
+                assert_eq!(name, "", "unexpected event {name}: {data}");
+            }
+        }
+    }
+
+    /// Whether the server ends the stream soon.
+    async fn ends(&mut self) -> bool {
+        while let Some((name, data)) = self.next().await {
+            assert_eq!(name, "", "unexpected event {name}: {data}");
+        }
+        self.buffer.is_empty() && self.next_within(Duration::from_millis(50)).await.is_none()
+    }
+}
+
+#[tokio::test]
+async fn a_sync_that_stores_something_wakes_the_other_devices_of_the_space() {
+    let (mut family, mut rosa) = Family::start().await;
+    let (household, mut grace) = family.household_with(&rosa, Role::Adult).await;
+    let space = space_of(&household, SpaceKind::Household);
+    let now = family.now();
+    let rosa_phone = family.device("rosa", "Rosa").await;
+    let mut rosa_live = rosa.live().await;
+    let mut phone_live = rosa_phone.live().await;
+    let mut grace_live = grace.live().await;
+
+    let op = grace.set(now, "task-1", "title", json!("Bins"));
+    grace.sync(&space, 0, vec![op.clone()]).await.unwrap();
+    let changed = |data: &str| serde_json::from_str::<SpaceChanged>(data).unwrap().space;
+    for live in [&mut rosa_live, &mut phone_live] {
+        let (name, data) = live.next().await.expect("an event");
+        assert_eq!((name.as_str(), changed(&data)), ("changed", space.clone()));
+    }
+    // The device that caused it knows already.
+    grace_live.silent().await;
+
+    // Sending the same operation again stores nothing new, and says nothing.
+    grace.sync(&space, 1, vec![op]).await.unwrap();
+    rosa_live.silent().await;
+    // Nor does reading.
+    grace.sync(&space, 0, vec![]).await.unwrap();
+    rosa_live.silent().await;
+
+    // Rosa's phone hears Rosa's laptop too; Grace hears her.
+    let edit = rosa.set(now, "task-1", "done", json!(true));
+    rosa.sync(&space, 1, vec![edit]).await.unwrap();
+    assert_eq!(phone_live.next().await.unwrap().0, "changed");
+    assert_eq!(grace_live.next().await.unwrap().0, "changed");
+    rosa_live.silent().await;
+}
+
+#[tokio::test]
+async fn only_those_who_belong_to_a_space_hear_of_it() {
+    let (mut family, mut rosa) = Family::start().await;
+    let (household, grace) = family.household_with(&rosa, Role::Guest).await;
+    let outsider = family.device("mallory", "Mallory").await;
+    let now = family.now();
+    let own = space_of(&household, SpaceKind::Personal);
+    let shared = space_of(&household, SpaceKind::Household);
+    let mut grace_live = grace.live().await;
+    let mut outsider_live = outsider.live().await;
+
+    // Rosa's personal space is hers alone.
+    let op = rosa.set(now, "note-1", "title", json!("private"));
+    rosa.sync(&own, 0, vec![op]).await.unwrap();
+    grace_live.silent().await;
+    outsider_live.silent().await;
+
+    // A guest hears what the household shares.
+    let op = rosa.set(now, "note-2", "title", json!("shared"));
+    rosa.sync(&shared, 0, vec![op]).await.unwrap();
+    assert_eq!(grace_live.next().await.unwrap().0, "changed");
+    outsider_live.silent().await;
+}
+
+#[tokio::test]
+async fn somebody_joining_is_told_to_the_household() {
+    let (mut family, rosa) = Family::start().await;
+    let mut rosa_live = rosa.live().await;
+    let (household, _grace) = family.household_with(&rosa, Role::Adult).await;
+    // Founding it is Rosa's own doing; Grace joining is news to her.
+    let (name, data) = rosa_live.next().await.unwrap();
+    assert_eq!(name, "household");
+    assert!(data.contains(&household.id));
+    rosa_live.silent().await;
+}
+
+#[tokio::test]
+async fn a_seventh_stream_closes_the_oldest() {
+    let (family, rosa) = Family::start().await;
+    let mut streams = Vec::new();
+    for _ in 0..6 {
+        streams.push(rosa.live().await);
+    }
+    let me: lafamilia_api::Me = rosa
+        .http
+        .get(format!("{}{}", rosa.server, lafamilia_api::paths::ME))
+        .bearer_auth(&rosa.token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(family.server.state.live.open_streams(&me.person_id), 6);
+    let seventh = rosa.live().await;
+    assert!(streams[0].ends().await);
+    assert_eq!(family.server.state.live.open_streams(&me.person_id), 6);
+    for live in &mut streams[1..] {
+        live.silent().await;
+    }
+    drop(seventh);
+}
+
+#[tokio::test]
+async fn a_stream_ends_with_its_token_and_with_its_grant() {
+    let (mut family, rosa) = Family::start().await;
+    family
+        .server
+        .state
+        .live
+        .set_keep_alive(Duration::from_millis(100));
+    let mut idle = rosa.live().await;
+    // A quiet stream says that it lives.
+    assert_eq!(idle.next().await.unwrap().0, "");
+
+    let signed_out = family.device("rosa", "Rosa").await;
+    let mut revoked = signed_out.live().await;
+    let answer = signed_out
+        .http
+        .post(format!(
+            "{}{}",
+            signed_out.server,
+            lafamilia_api::paths::REVOKE
+        ))
+        .form(&[
+            ("token", signed_out.token.as_str()),
+            ("client_id", "lafamilia-android"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 200);
+    assert!(revoked.ends().await);
+
+    // The access token runs out after 15 minutes.
+    family.server.state.clock.advance(16 * 60);
+    assert!(idle.ends().await);
+    assert_eq!(
+        reqwest::Client::new()
+            .get(format!("{}{}", rosa.server, family_paths::LIVE))
+            .bearer_auth(&rosa.token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+}
+
+#[tokio::test]
+async fn a_stopping_server_ends_its_streams() {
+    let (family, rosa) = Family::start().await;
+    let mut live = rosa.live().await;
+    family.server.state.live.stop();
+    assert!(live.ends().await);
+    // One opened afterwards ends at once as well.
+    let mut late = rosa.live().await;
+    assert!(late.ends().await);
+}
+
+#[tokio::test]
+async fn the_stream_needs_a_signed_in_person() {
+    let (family, _rosa) = Family::start().await;
+    let answer = reqwest::get(format!("{}{}", family.server.url, family_paths::LIVE))
+        .await
+        .unwrap();
+    assert_eq!(answer.status(), 401);
 }

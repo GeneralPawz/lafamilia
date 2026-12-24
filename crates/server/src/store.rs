@@ -731,6 +731,26 @@ pub fn caller(
     Ok(Some((person, grant_id)))
 }
 
+/// When the access token of a grant ends, if the grant still lives: it may
+/// have been revoked, or have run out.
+pub fn grant_access_expires(
+    conn: &Connection,
+    grant: &str,
+    now: i64,
+    sessions: &Sessions,
+) -> Result<Option<i64>> {
+    let found: Option<(i64, i64, i64)> = conn
+        .query_row(
+            "SELECT created_at, last_used, access_expires FROM grants WHERE id = ?1",
+            [grant],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    Ok(found.and_then(|(created_at, last_used, access_expires)| {
+        (now < grant_end(created_at, last_used, sessions)).then_some(access_expires)
+    }))
+}
+
 /// How many rows a clean-up removed, by kind.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Purged {

@@ -132,6 +132,34 @@ pub mod family_paths {
     pub const INVITATIONS_SUFFIX: &str = "/invitations";
     pub const ACCEPT_INVITATION: &str = "/v1/invitations/accept";
     pub const SYNC: &str = "/v1/sync";
+    /// `GET /v1/live`: a Server-Sent Events stream that says when to sync.
+    pub const LIVE: &str = "/v1/live";
+}
+
+/// The events of `GET /v1/live`. A client may treat every event but `hello`
+/// as "sync now"; the data only says where to look.
+pub mod live_events {
+    /// The stream is open.
+    pub const HELLO: &str = "hello";
+    /// New operations arrived in a space; the data is [`super::SpaceChanged`].
+    pub const CHANGED: &str = "changed";
+    /// Somebody joined a household of the listener, or the listener did;
+    /// the data is [`super::HouseholdChanged`].
+    pub const HOUSEHOLD: &str = "household";
+    /// Events were missed; read everything.
+    pub const RESYNC: &str = "resync";
+}
+
+/// The data of a `changed` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceChanged {
+    pub space: String,
+}
+
+/// The data of a `household` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HouseholdChanged {
+    pub household: String,
 }
 
 /// What a member of a household may do.

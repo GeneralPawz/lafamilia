@@ -1581,6 +1581,7 @@ dependencies = [
  "chacha20poly1305",
  "chrono",
  "clap",
+ "futures-util",
  "getrandom 0.4.4",
  "lafamilia-api",
  "lafamilia-i18n",
