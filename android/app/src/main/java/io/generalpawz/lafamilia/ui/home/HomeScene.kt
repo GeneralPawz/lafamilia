@@ -92,7 +92,7 @@ internal class HomeScene(context: Context, background: FloatArray) {
         picture.colorGrading = grading
         renderer.clearOptions = renderer.clearOptions.apply {
             clear = true
-            clearColor = floatArrayOf(background[0], background[1], background[2], 1f)
+            clearColor = doubleArrayOf(background[0].toDouble(), background[1].toDouble(), background[2].toDouble(), 1.0)
         }
         picture.ambientOcclusionOptions = picture.ambientOcclusionOptions.apply { enabled = true }
         picture.multiSampleAntiAliasingOptions = picture.multiSampleAntiAliasingOptions.apply { enabled = true }
@@ -108,7 +108,7 @@ internal class HomeScene(context: Context, background: FloatArray) {
             0f, 0f, 0f,
         )
         scene.indirectLight = IndirectLight.Builder().irradiance(2, sky).intensity(22_000f).build(engine)
-        val (r, g, b) = Colors.cct(5200f)
+        val (r, g, b) = Colors.cct(5200f, FloatArray(3))
         LightManager.Builder(LightManager.Type.DIRECTIONAL)
             .color(r, g, b)
             .intensity(60_000f)

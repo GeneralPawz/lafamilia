@@ -65,9 +65,8 @@ class OkHttpTransport(
     }
 
     private fun Response.toCore(): HttpResponse {
-        val source = body?.source()
+        val source = body.source()
         val bytes = when {
-            source == null -> ByteArray(0)
             source.request(MAX_ANSWER_BYTES + 1) -> throw IOException("the answer is larger than the app accepts")
             else -> source.readByteArray()
         }

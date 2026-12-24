@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.RotateRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Chair
 import androidx.compose.material.icons.filled.ControlPoint
@@ -28,7 +29,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.DoorFront
 import androidx.compose.material.icons.filled.Remove
-import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Window
 import androidx.compose.material.icons.filled.ZoomOutMap
@@ -477,7 +477,7 @@ fun PlanEditor(
                         }
                         is Selection.Thing -> {
                             val thing = selectedRoom?.furniture?.firstOrNull { it.id == chosen.id }
-                            Action(Icons.Filled.RotateRight, stringResource(R.string.home_turn)) {
+                            Action(Icons.AutoMirrored.Filled.RotateRight, stringResource(R.string.home_turn)) {
                                 thing?.let { change { core, space -> core.setFurniture(space, it.copy(turn = it.turn + 45)) } }
                             }
                             Action(Icons.Filled.Tune, stringResource(R.string.home_properties)) { editingThing = true }
@@ -705,10 +705,9 @@ private fun ShapePicker(onDismiss: () -> Unit, onPick: (String) -> Unit) {
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
                 items(shapes, key = { it.id }) { shape ->
                     ListItem(
-                        headlineContent = { Text(homeText(context, "shape", shape.id)) },
+                        onClick = { onPick(shape.id) },
                         supportingContent = { Text("${shape.width} × ${shape.depth} × ${shape.height} cm") },
-                        modifier = Modifier.clickable { onPick(shape.id) },
-                    )
+                    ) { Text(homeText(context, "shape", shape.id)) }
                 }
             }
         },

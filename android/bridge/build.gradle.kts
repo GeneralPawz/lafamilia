@@ -4,12 +4,11 @@
 // except its tests.
 plugins {
     alias(libs.plugins.android.library)
-    alias(libs.plugins.kotlin.android)
 }
 
 android {
     namespace = "io.generalpawz.lafamilia.bridge"
-    compileSdk = 35
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig {
         minSdk = 28
         consumerProguardFiles("consumer-rules.pro")
