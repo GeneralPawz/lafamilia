@@ -234,3 +234,22 @@ fn the_data_folder_and_the_database_are_private_to_the_server_user() {
     assert_eq!(mode(&data), 0o700);
     assert_eq!(mode(&data.join("lafamilia.db")), 0o600);
 }
+
+#[test]
+fn a_certificate_that_cannot_be_read_is_named_and_the_log_has_no_colours() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("lafamilia.toml");
+    std::fs::write(&config, "extra_ca_file = \"/nowhere/ca.crt\"\n").unwrap();
+    let out = command(&dir.path().join("data"), 1)
+        .env("LAFAMILIA_CONFIG", &config)
+        .arg("serve")
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let said = text(&out.stderr);
+    assert!(
+        said.contains("extra_ca_file, /nowhere/ca.crt") && !said.contains("data folder"),
+        "{said}"
+    );
+    assert!(!said.contains('\u{1b}'), "{said}");
+}

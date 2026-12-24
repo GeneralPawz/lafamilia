@@ -52,6 +52,8 @@ use crate::secrets::ServerKey;
 pub enum StartError {
     #[error("cannot use the data folder {path}: {reason}")]
     DataDir { path: String, reason: String },
+    #[error("cannot read the certificate in extra_ca_file, {path}: {reason}")]
+    ExtraCa { path: String, reason: String },
     #[error(transparent)]
     Db(#[from] DbError),
     #[error(transparent)]
@@ -106,7 +108,7 @@ impl AppState {
         let db = Db::open(&config.data_dir.join("lafamilia.db"))?;
         let key = ServerKey::load_or_create(&config.data_dir)?;
         let extra_ca = match &config.extra_ca_file {
-            Some(path) => Some(std::fs::read(path).map_err(|e| StartError::DataDir {
+            Some(path) => Some(std::fs::read(path).map_err(|e| StartError::ExtraCa {
                 path: path.display().to_string(),
                 reason: e.to_string(),
             })?),
