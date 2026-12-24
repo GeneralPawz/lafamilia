@@ -1092,6 +1092,11 @@ impl Core {
                 if found.is_none() && unreadable > 0 {
                     found = Some(HealthProblem::Unreadable);
                 }
+                let rings = opened
+                    .as_ref()
+                    .is_ok_and(|(area, _)| *area == HealthArea::Illness)
+                    && kept.trusted
+                    && trust::accepted_by_self(&stored.pins, listed);
                 out.push(HealthVault {
                     person_id: listed.person_id.clone(),
                     name: stored.pins.display_name(&listed.person_id),
@@ -1100,6 +1105,7 @@ impl Core {
                     readers,
                     problem: found,
                     unreadable,
+                    rings,
                 });
             }
             Ok(out)
@@ -1185,14 +1191,34 @@ impl Core {
         }
         let listing = self.hold_listing().await;
         self.fetch_health(&listing).await?;
-        self.unlocked(|_, stored| {
-            if stored.kept.iter().any(|kept| kept.vault.person_id == child) {
+        // Whatever of the child's areas has no vault yet: all of them at
+        // first, and the one that was erased later. A vault the server lost
+        // counts, or it would be made twice; one that does not open has an
+        // area this phone does not know, so nothing is made beside it.
+        let areas = self.unlocked(|session, stored| {
+            let mut lacking = HealthArea::ALL.to_vec();
+            for kept in stored
+                .kept
+                .iter()
+                .filter(|kept| kept.vault.person_id == child)
+            {
+                let area = session
+                    .opened_raw(&kept.vault.id)
+                    .map(|opened| opened.area)
+                    .ok()
+                    .or(kept.area);
+                match area {
+                    Some(area) => lacking.retain(|other| *other != area),
+                    None => return Err(problem(HealthProblem::AlreadySetUp)),
+                }
+            }
+            if lacking.is_empty() {
                 return Err(problem(HealthProblem::AlreadySetUp));
             }
-            Ok(())
+            Ok(lacking)
         })?;
         match self
-            .vault_create(&listing, &child, &guardians, &HealthArea::ALL)
+            .vault_create(&listing, &child, &guardians, &areas)
             .await
         {
             Err(CoreError::Server {

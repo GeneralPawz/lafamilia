@@ -589,6 +589,8 @@ impl Core {
     /// space the person belongs to.
     pub async fn sync(&self) -> Result<SyncSummary, CoreError> {
         let _one_at_a_time = self.syncing.lock().await;
+        self.renamed
+            .store(false, std::sync::atomic::Ordering::Relaxed);
         let mut summary = SyncSummary {
             sent: 0,
             received: 0,
@@ -780,9 +782,24 @@ impl Core {
     /// name of its data. True: that name is another one than before, and
     /// the cursors and the outbox have been put right (see
     /// [`Local::note_generation`]); the answer itself is for the old state.
+    /// A restore happens once: a server that names its data anew again in the
+    /// same sync would keep the phone sending the same for ever, so the
+    /// second time ends the sync with an error.
     fn learned(&self, answer: &SyncResponse) -> Result<bool, CoreError> {
         self.local.learn_time(answer.now_ms, now_millis())?;
-        self.local.note_generation(&answer.generation)
+        let renamed = self.local.note_generation(&answer.generation)?;
+        if renamed
+            && self
+                .renamed
+                .swap(true, std::sync::atomic::Ordering::Relaxed)
+        {
+            return Err(CoreError::Server {
+                status: 502,
+                code: "generation".to_owned(),
+                reason: "the server names its data anew again and again".to_owned(),
+            });
+        }
+        Ok(renamed)
     }
 
     /// Sends the deletions that wait in a full space's outbox, and nothing else.

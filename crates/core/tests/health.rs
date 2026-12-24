@@ -5019,3 +5019,107 @@ async fn the_consent_to_wipe_ends_with_the_sign_in_it_was_given_for() {
         "forgetting the server wiped it, on consent"
     );
 }
+
+/// A swapped person whose name has a character nobody sees is a changed key.
+#[tokio::test]
+async fn a_swapped_person_with_an_invisible_character_in_the_name_is_changed() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let (me, ben_id) = (rosa.id(), ben.id());
+    rosa.core
+        .health_verify(ben.core.health_verify_code().unwrap())
+        .unwrap();
+    let evil = Identity::generate().unwrap();
+    let evil_key = evil.public().to_text();
+    let real = ben_id.clone();
+    rosa.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/households") && request.method == "GET" {
+            let mut all: Households = serde_json::from_slice(&response.body).unwrap();
+            for member in all.households.iter_mut().flat_map(|h| &mut h.members) {
+                if member.person_id == real {
+                    member.person_id = "someone-else".to_owned();
+                    member.name = "Ben\u{200b}".to_owned();
+                }
+            }
+            response.body = text(&all);
+        } else if request.url.ends_with("/v1/keys") && request.method == "GET" {
+            let mut keys: Keys = serde_json::from_slice(&response.body).unwrap();
+            for member in &mut keys.members {
+                if member.person_id == real {
+                    member.person_id = "someone-else".to_owned();
+                    member.public_key = evil_key.clone();
+                }
+            }
+            response.body = text(&keys);
+        }
+        response
+    });
+    rosa.core.refresh_households().await.unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    let members = rosa.core.health_members().unwrap();
+    assert_eq!(members[0].trust, KeyTrust::Changed);
+    let error = rosa
+        .core
+        .health_share(me, HealthArea::Cycle, "someone-else".to_owned())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        problem_of::<()>(Err(error)),
+        HealthProblem::KeyChanged,
+        "the phone seals no key for them"
+    );
+}
+
+/// A server that names its data anew in every answer ends the sync with an
+/// error after the first change, instead of keeping it busy for ever.
+#[tokio::test]
+async fn a_generation_that_always_changes_ends_the_sync() {
+    let (_family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let vault = rosa.vault(&me, ILL);
+    rosa.write(&vault, "episode", "flu");
+    rosa.sync().await;
+    let n = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let count = n.clone();
+    rosa.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/sync") && response.status == 200 {
+            let mut answer: SyncResponse = serde_json::from_slice(&response.body).unwrap();
+            answer.generation = format!("{}", count.fetch_add(1, Ordering::Relaxed));
+            response.body = text(&answer);
+        }
+        response
+    });
+    let out = tokio::time::timeout(std::time::Duration::from_secs(5), rosa.core.sync())
+        .await
+        .expect("the sync ends");
+    assert!(matches!(out, Err(CoreError::Server { ref code, .. }) if code == "generation"));
+    assert!(n.load(Ordering::Relaxed) < 20);
+}
+
+/// An area of a child's that was erased can be made again, and nothing is
+/// made beside the vaults that are there.
+#[tokio::test]
+async fn an_erased_area_of_a_child_is_made_again() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    rosa.core
+        .health_delete_vault(tom.clone(), ILL)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    assert!(rosa.core.vault_of(&tom, ILL).is_err());
+    rosa.core
+        .health_set_up_child(tom.clone(), vec![ben.id()])
+        .await
+        .unwrap();
+    assert!(rosa.core.vault_of(&tom, ILL).unwrap().can_write);
+    assert_eq!(problems_of(&rosa, &tom).len(), 4);
+    assert_eq!(
+        problem_of(
+            rosa.core
+                .health_set_up_child(tom.clone(), vec![ben.id()])
+                .await
+        ),
+        HealthProblem::AlreadySetUp
+    );
+}

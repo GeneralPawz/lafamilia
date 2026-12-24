@@ -271,6 +271,12 @@ pub struct HealthVault {
     pub problem: Option<HealthProblem>,
     /// Entries of the vault that do not open here. They are skipped.
     pub unreadable: u32,
+    /// This phone rings for the medicine of this vault: it is an illness
+    /// vault that opens, and the person set it up themself or its keepers'
+    /// keys were checked by scanning their codes. A vault taken on the
+    /// server's word, at first contact, does not ring: say so where the
+    /// people to remind are chosen.
+    pub rings: bool,
 }
 
 /// What this phone remembers: whose it is, its own public key, the keys of
@@ -341,12 +347,69 @@ pub(crate) struct VaultMemory {
     pub keepers: BTreeMap<String, String>,
 }
 
-/// A name as it is compared: trimmed, spaces made one, lower case.
+/// Whether a character shows nothing: control, format and variation
+/// characters, and the few letters that are drawn blank. A name that has one
+/// must not differ from the same name without it. (Unicode's categories
+/// Cc and Cf, the variation selectors and the combining marks, by range:
+/// the standard library has no table, and no crate for it is in the
+/// lockfile.)
+fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c as u32,
+            0x00AD | 0x034F | 0x061C | 0x115F | 0x1160 | 0x17B4 | 0x17B5 | 0x180B..=0x180F
+            | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x2800 | 0x3164
+            | 0xFE00..=0xFE0F | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB
+            | 0x0600..=0x0605 | 0x06DD | 0x070F | 0x08E2 | 0x110BD
+            | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F
+            | 0xE0100..=0xE01EF
+            // Combining marks: an accent apart from its letter is the
+            // same name as the accent on it.
+            | 0x0300..=0x036F | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF
+            | 0xFE20..=0xFE2F)
+}
+
+/// One character of a name as it is compared: full-width forms as plain
+/// ones, accented Latin-1 letters as their plain letters, and the case
+/// folded. Only what a name that looks like another one needs: this is no
+/// NFKC, which would need a table that no crate of the lockfile has.
+fn folded(c: char, out: &mut String) {
+    let c = match c as u32 {
+        0xFF01..=0xFF5E => char::from_u32(c as u32 - 0xFF01 + 0x21).unwrap_or(c),
+        0x3000 => ' ',
+        _ => c,
+    };
+    for c in c.to_lowercase() {
+        match c {
+            'ß' => out.push_str("ss"),
+            'ς' => out.push('σ'),
+            'ſ' => out.push('s'),
+            'à'..='å' => out.push('a'),
+            'æ' => out.push_str("ae"),
+            'ç' => out.push('c'),
+            'è'..='ë' => out.push('e'),
+            'ì'..='ï' => out.push('i'),
+            'ð' => out.push('d'),
+            'ñ' => out.push('n'),
+            'ò'..='ö' | 'ø' => out.push('o'),
+            'ù'..='ü' => out.push('u'),
+            'ý' | 'ÿ' => out.push('y'),
+            c => out.push(c),
+        }
+    }
+}
+
+/// A name as it is compared: without invisible characters, spaces of any
+/// kind made one, trimmed, and folded (see [`folded`]).
 fn normal(name: &str) -> String {
-    name.split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .to_lowercase()
+    let seen: String = name.chars().filter(|c| !invisible(*c)).collect();
+    let mut out = String::new();
+    for word in seen.split_whitespace() {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        word.chars().for_each(|c| folded(c, &mut out));
+    }
+    out
 }
 
 /// The first characters of an id, for somebody this phone knows no name of.
@@ -358,7 +421,9 @@ impl Pins {
     /// Whether the server's names for the household's people do not fit
     /// what was pinned: a pinned person has another name now, or is not in
     /// the household any more, or somebody else carries the name of a
-    /// pinned person. Without any household nothing can be compared.
+    /// pinned person (compared by [`normal`]), or somebody new is there while
+    /// a pinned person is not in the household any more. Without any
+    /// household nothing can be compared.
     fn name_changed(&self, person: &str) -> bool {
         if self.household.is_empty() {
             return false;
@@ -367,11 +432,18 @@ impl Pins {
         match self.pins.get(person) {
             Some(pin) if !pin.name.is_empty() => now.is_none_or(|now| now != normal(&pin.name)),
             Some(_) => false,
-            None => now.is_some_and(|now| {
+            // Somebody new while a pinned person has left: the one who left
+            // may be the one a hostile server has put back under another id.
+            None => {
                 self.pins
-                    .iter()
-                    .any(|(other, pin)| other != person && normal(&pin.name) == now)
-            }),
+                    .keys()
+                    .any(|other| other != &self.person && !self.household.contains_key(other))
+                    || now.is_some_and(|now| {
+                        self.pins
+                            .iter()
+                            .any(|(other, pin)| other != person && normal(&pin.name) == now)
+                    })
+            }
         }
     }
 
@@ -1055,5 +1127,66 @@ impl Core {
             .households()?
             .iter()
             .any(|household| household.role == MemberRole::Child))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_that_look_alike_are_equal() {
+        let ben = normal("Ben");
+        for alike in [
+            "Ben\u{200b}",
+            "  BEN ",
+            "B\u{feff}e\u{202e}n",
+            "Ben\u{fe0f}",
+            "Ｂｅｎ",
+            "Be\u{301}n",
+            "bén",
+        ] {
+            assert_eq!(normal(alike), ben, "{alike:?}");
+        }
+        assert_eq!(normal("Ben\u{3000}Hopper"), normal("ben hopper"));
+        assert_eq!(normal("Ben\u{2003}\u{a0}Hopper"), normal("ben hopper"));
+        assert_eq!(normal("STRASSE"), normal("Straße"));
+        assert_ne!(normal("Ben"), normal("Bea"));
+        assert_ne!(normal("Ben Hopper"), normal("BenHopper"));
+    }
+
+    fn pinned(names: &[(&str, &str)], household: &[(&str, &str)]) -> Pins {
+        let mut pins = Pins {
+            person: "me".to_owned(),
+            ..Pins::default()
+        };
+        pins.household = household
+            .iter()
+            .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+            .collect();
+        for (id, name) in names {
+            pins.pins.insert(
+                (*id).to_owned(),
+                Pin {
+                    key: "k".to_owned(),
+                    verified: false,
+                    name: (*name).to_owned(),
+                },
+            );
+        }
+        pins
+    }
+
+    #[test]
+    fn a_new_id_is_changed_while_somebody_pinned_is_gone() {
+        let me = ("me", "Rosa");
+        let there = pinned(&[("ben", "Ben")], &[me, ("ben", "Ben"), ("cy", "Cy")]);
+        assert_eq!(there.trust("cy", Some("k2")), KeyTrust::New);
+        let gone = pinned(&[("ben", "Ben")], &[me, ("cy", "Cy")]);
+        assert_eq!(gone.trust("cy", Some("k2")), KeyTrust::Changed);
+        assert_eq!(gone.trust("ben", Some("k")), KeyTrust::Changed);
+        // The invisible character does not make the swapped one new.
+        let swapped = pinned(&[("ben", "Ben")], &[me, ("x", "Ben\u{200b}")]);
+        assert_eq!(swapped.trust("x", Some("k2")), KeyTrust::Changed);
     }
 }

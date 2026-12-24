@@ -416,6 +416,21 @@ async fn both_guardians_intakes_show_and_one_person_answering_twice_adds_nothing
         .unwrap();
     rosa.sync().await;
     ben.sync().await;
+    let rings = |member: &Member| {
+        member
+            .core
+            .health_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|vault| vault.person_id == tom && vault.area == Some(HealthArea::Illness))
+            .unwrap()
+            .rings
+    };
+    assert!(rings(&rosa));
+    assert!(
+        !rings(&ben),
+        "the screen can say that this phone will not ring"
+    );
     ben.core.health_lock();
     // Rosa's phone rings, Ben's does not yet: the vault is Rosa's word
     // until Ben has checked her key (N-low: a first contact does not ring).
@@ -424,6 +439,9 @@ async fn both_guardians_intakes_show_and_one_person_answering_twice_adds_nothing
     ben.core
         .health_verify(rosa.core.health_verify_code().unwrap())
         .unwrap();
+    ben.core.health_unlock().unwrap();
+    assert!(rings(&ben));
+    ben.core.health_lock();
     // Both phones are asked then, Ben's although it is locked.
     assert_eq!(reminders(&ben).len(), 2);
     assert!(reminders(&ben).iter().all(|r| r.person == tom));
