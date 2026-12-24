@@ -13,10 +13,11 @@ use lafamilia_model::{Day, Repeat, Series, Time, local_ms, utc_day};
 use serde_json::{Value, json};
 
 use super::fields::{
-    Fields, MAX_LIST, MAX_NOTE, MS_PER_DAY, day_at, day_of, day_or_none, ids, invalid, moment,
-    name_of, no_such, of_kind, one_of, pairs, range, short, time_of, within,
+    Fields, MAX_LIST, MAX_NOTE, day_at, day_of, day_or_none, ids, invalid, moment, name_of,
+    no_such, of_kind, one_of, pairs, range, short, time_of, within,
 };
 use super::{HealthArea, HealthProblem, Session, Stored, VaultEntry, keys, problem};
+use crate::calendar::zone_of;
 use crate::calendar::{AgendaKind, Reminder};
 use crate::family::now_millis;
 use crate::repeat::RepeatRule;
@@ -1044,14 +1045,20 @@ impl Core {
     }
 
     /// Notes that a medicine was taken now, outside any schedule.
-    pub fn take_as_needed(&self, person: String, medication: String) -> Result<(), CoreError> {
+    pub fn take_as_needed(
+        &self,
+        person: String,
+        medication: String,
+        zone: String,
+    ) -> Result<(), CoreError> {
+        let zone = zone_of(&zone)?;
         let (vault, entries) = self.area_records(&person, HealthArea::Illness)?;
         let med = of_kind(&entries, MEDICATION)
             .find(|entry| entry.id == medication)
             .and_then(medication_of)
             .ok_or_else(|| no_such("medication"))?;
         let now = i64::try_from(now_millis()).unwrap_or(0);
-        let day = day_at(now).ok_or_else(|| invalid("the clock is wrong"))?;
+        let day = day_at(now, zone).ok_or_else(|| invalid("the clock is wrong"))?;
         let by = self.me()?;
         let id = self.new_record_id()?;
         self.vault_put(&vault, &id, intake_fields(&med, day, "", &by, true))
@@ -1108,12 +1115,14 @@ impl Core {
         person: String,
         from: String,
         to: String,
+        zone: String,
     ) -> Result<Vec<VisitInfo>, CoreError> {
+        let zone = zone_of(&zone)?;
         let (from, to) = range(&from, &to)?;
         let (_, entries) = self.area_records(&person, HealthArea::Illness)?;
         let mut found: Vec<VisitInfo> = of_kind(&entries, VISIT)
             .filter_map(visit_of)
-            .filter(|v| day_at(v.at).is_some_and(|day| (from..=to).contains(&day)))
+            .filter(|v| day_at(v.at, zone).is_some_and(|day| (from..=to).contains(&day)))
             .collect();
         found.sort_by(|a, b| (a.at, &a.id).cmp(&(b.at, &b.id)));
         Ok(found)
@@ -1144,7 +1153,9 @@ impl Core {
         &self,
         person: String,
         today: String,
+        zone: String,
     ) -> Result<IllnessOverview, CoreError> {
+        let zone = zone_of(&zone)?;
         let today = day_of(&today, "today")?;
         let (vault, entries) = self.area_records(&person, HealthArea::Illness)?;
         let open = of_kind(&entries, EPISODE)
@@ -1169,7 +1180,12 @@ impl Core {
             .filter(|m| m.to.is_empty() || m.to >= today.to_string())
             .collect();
         medications.sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
-        let from_ms = today.epoch_days() * MS_PER_DAY;
+        let from_ms = local_ms(
+            today,
+            Time::new(0, 0).map_err(|_| invalid("midnight"))?,
+            zone,
+        )
+        .unwrap_or(i64::MAX);
         let mut visits: Vec<VisitInfo> = of_kind(&entries, VISIT)
             .filter_map(visit_of)
             .filter(|v| v.at >= from_ms)

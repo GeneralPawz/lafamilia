@@ -363,7 +363,7 @@ impl Core {
         }
         let (_, entries) = self.cycle_records(person)?;
         // A day or so ahead of UTC covers every zone.
-        let until = day_at(i64::try_from(now_millis()).unwrap_or(0) + MS_PER_DAY)
+        let until = day_at(i64::try_from(now_millis()).unwrap_or(0) + MS_PER_DAY, "UTC")
             .ok_or_else(|| invalid("the clock is wrong"))?;
         let (periods, rhythm) = periods_up_to(&merged_days(&entries), until);
         let wanted = match (enabled_in(&entries), periods.last(), rhythm) {

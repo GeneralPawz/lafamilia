@@ -26,7 +26,7 @@ mod taskrec;
 pub use calendar::{
     ALL_DAY_REMIND_HOUR, Alarm, BIRTHDAY, BirthdayRecord, Born, EVENT, EventRecord,
     MAX_REMIND_MINUTES, MAX_REMINDERS, birthday_alarms, event_alarms, feed_entries, known_zone,
-    last_day, local_ms, skip_field, utc_day,
+    last_day, local_day, local_ms, skip_field, utc_day,
 };
 pub use day::{Day, DayError, Time};
 pub use event::{Event, EventError, MAX_EVENT_DAYS, Occurrence, Shown};

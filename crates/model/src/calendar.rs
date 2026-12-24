@@ -198,6 +198,18 @@ pub fn utc_day(millis: i64) -> Option<Day> {
     Day::from_epoch_days(millis.div_euclid(MS_PER_DAY))
 }
 
+/// The day a moment falls on in a time zone.
+pub fn local_day(millis: i64, zone_name: &str) -> Option<Day> {
+    let at = jiff::Timestamp::from_millisecond(millis).ok()?;
+    let date = zone(zone_name).to_datetime(at).date();
+    Day::new(
+        i32::from(date.year()),
+        u8::try_from(date.month()).ok()?,
+        u8::try_from(date.day()).ok()?,
+    )
+    .ok()
+}
+
 /// A birth date; the year may be unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Born {

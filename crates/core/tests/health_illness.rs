@@ -146,7 +146,7 @@ async fn the_open_illness_shows_its_temperature_curve_and_symptoms_in_time_order
 
     let o = rosa
         .core
-        .illness_overview(me.clone(), TODAY.to_owned())
+        .illness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
         .unwrap();
     // Of two that go on, the one that began later.
     assert_eq!(o.episode.as_ref().unwrap().name, "Cold");
@@ -163,7 +163,7 @@ async fn the_open_illness_shows_its_temperature_curve_and_symptoms_in_time_order
     rosa.core.delete_episode(me.clone(), earlier).unwrap();
     let o = rosa
         .core
-        .illness_overview(me.clone(), TODAY.to_owned())
+        .illness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
         .unwrap();
     assert!(o.episode.is_none() && o.temperatures.is_empty() && o.symptoms.is_empty());
     assert_eq!(rosa.core.episodes(me.clone()).unwrap().len(), 2);
@@ -244,7 +244,12 @@ async fn an_episode_tells_symptoms_temperatures_visits_and_doses_in_one_timeline
     assert!(rosa.core.temperatures(me.clone(), cold).unwrap().is_empty());
     let visits = rosa
         .core
-        .visits(me.clone(), "2026-12-01".to_owned(), "2026-12-31".to_owned())
+        .visits(
+            me.clone(),
+            "2026-12-01".to_owned(),
+            "2026-12-31".to_owned(),
+            "UTC".to_owned(),
+        )
         .unwrap();
     assert_eq!(
         (visits[0].id.as_str(), visits[0].episode.as_str()),
@@ -469,8 +474,12 @@ async fn taking_a_medicine_as_needed_is_noted_without_a_schedule() {
     let med = rosa.core.save_medication(me.clone(), draft).unwrap();
     // No times: no dose is due and none rings.
     assert!(reminders(&rosa).is_empty());
-    rosa.core.take_as_needed(me.clone(), med.clone()).unwrap();
-    rosa.core.take_as_needed(me.clone(), med).unwrap();
+    rosa.core
+        .take_as_needed(me.clone(), med.clone(), "UTC".to_owned())
+        .unwrap();
+    rosa.core
+        .take_as_needed(me.clone(), med, "UTC".to_owned())
+        .unwrap();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -486,9 +495,11 @@ async fn taking_a_medicine_as_needed_is_noted_without_a_schedule() {
     rosa.core
         .delete_intake(me.clone(), given[0].intake.clone())
         .unwrap();
-    assert!(is_invalid(
-        rosa.core.take_as_needed(me.clone(), "0123".to_owned())
-    ));
+    assert!(is_invalid(rosa.core.take_as_needed(
+        me.clone(),
+        "0123".to_owned(),
+        "UTC".to_owned()
+    )));
 }
 
 #[tokio::test]
@@ -546,7 +557,7 @@ async fn a_vaccination_is_overdue_soon_later_or_done_by_its_next_date() {
     assert_eq!(list[0].name, "Hepatitis");
     let overview = rosa
         .core
-        .illness_overview(me.clone(), TODAY.to_owned())
+        .illness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
         .unwrap();
     assert_eq!(overview.vaccinations, list);
 
@@ -584,7 +595,7 @@ async fn the_overview_lists_visits_from_today_on_and_medicines_still_in_course()
         .unwrap();
     let o = rosa
         .core
-        .illness_overview(me.clone(), TODAY.to_owned())
+        .illness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
         .unwrap();
     let doctors: Vec<&str> = o.visits.iter().map(|v| v.doctor.as_str()).collect();
     assert_eq!(doctors, ["Dr. Today", "Dr. Late"]);
@@ -704,7 +715,10 @@ async fn a_locked_phone_a_missing_set_up_and_a_missing_key_give_tidy_errors_and_
     let (family, rosa) = Family::start().await;
     let me = rosa.id();
     assert_eq!(
-        problem_of(rosa.core.illness_overview(me.clone(), TODAY.to_owned())),
+        problem_of(
+            rosa.core
+                .illness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
+        ),
         HealthProblem::NotSetUp
     );
     // Nobody has keys yet: nothing rings and nothing fails.
@@ -748,7 +762,10 @@ async fn a_locked_phone_a_missing_set_up_and_a_missing_key_give_tidy_errors_and_
     ben.set_up().await;
     ben.refresh().await;
     assert_eq!(
-        problem_of(ben.core.illness_overview(me.clone(), TODAY.to_owned())),
+        problem_of(
+            ben.core
+                .illness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
+        ),
         HealthProblem::NotAllowed
     );
     // Reminders are for the signed-in person only.

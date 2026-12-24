@@ -82,7 +82,7 @@ async fn rosa() -> (Family, Member, String) {
 
 fn overview(rosa: &Member, me: &str, today: &str) -> FitnessOverview {
     rosa.core
-        .fitness_overview(me.to_owned(), today.to_owned())
+        .fitness_overview(me.to_owned(), today.to_owned(), "UTC".to_owned())
         .unwrap()
 }
 
@@ -204,7 +204,7 @@ async fn a_single_weight_has_no_change_and_the_lists_come_back_latest_first() {
         .unwrap();
     let list = |from: &str, to: &str| {
         rosa.core
-            .workouts(me.clone(), from.to_owned(), to.to_owned())
+            .workouts(me.clone(), from.to_owned(), to.to_owned(), "UTC".to_owned())
             .unwrap()
     };
     let found = list("2026-12-01", "2026-12-31");
@@ -298,7 +298,12 @@ async fn importing_twice_adds_nothing_and_a_bigger_step_count_adds_one() {
     assert_eq!(o.last_sleep.unwrap().minutes, 480);
     let run = &rosa
         .core
-        .workouts(me.clone(), TODAY.to_owned(), TODAY.to_owned())
+        .workouts(
+            me.clone(),
+            TODAY.to_owned(),
+            TODAY.to_owned(),
+            "UTC".to_owned(),
+        )
         .unwrap()[0];
     assert_eq!(
         (run.metres, run.kcal, run.source.as_str()),
@@ -381,11 +386,15 @@ async fn what_is_out_of_range_or_badly_written_is_refused() {
     ));
 
     // A day that is not one, and a range that is too long or backwards.
-    assert!(is_invalid(
+    assert!(is_invalid(rosa.core.fitness_overview(
+        me.clone(),
+        "tomorrow".to_owned(),
+        "UTC".to_owned()
+    )));
+    let list = |from: &str, to: &str| {
         rosa.core
-            .fitness_overview(me.clone(), "tomorrow".to_owned())
-    ));
-    let list = |from: &str, to: &str| rosa.core.workouts(me.clone(), from.into(), to.into());
+            .workouts(me.clone(), from.into(), to.into(), "UTC".to_owned())
+    };
     assert!(is_invalid(list("2026-01-01", "2027-12-31")));
     assert!(is_invalid(list("2026-12-02", "2026-12-01")));
     // Nothing of it was written.
@@ -422,7 +431,12 @@ async fn a_record_that_is_malformed_or_unknown_is_left_out_of_the_list_not_the_l
     ]);
     let found = rosa
         .core
-        .workouts(me.clone(), TODAY.to_owned(), TODAY.to_owned())
+        .workouts(
+            me.clone(),
+            TODAY.to_owned(),
+            TODAY.to_owned(),
+            "UTC".to_owned(),
+        )
         .unwrap();
     assert_eq!(found.len(), 2);
     assert!(found.iter().any(|w| w.sport == "other" && w.minutes == 20));
@@ -435,14 +449,20 @@ async fn a_locked_phone_a_missing_set_up_and_a_vault_nobody_gave_a_key_for_say_s
     let me = rosa.id();
     // Before set-up.
     assert_eq!(
-        problem_of(rosa.core.fitness_overview(me.clone(), TODAY.to_owned())),
+        problem_of(
+            rosa.core
+                .fitness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
+        ),
         HealthProblem::NotSetUp
     );
     rosa.set_up().await;
     rosa.core.save_steps(me.clone(), steps(TODAY, 10)).unwrap();
     rosa.core.health_lock();
     assert_eq!(
-        problem_of(rosa.core.fitness_overview(me.clone(), TODAY.to_owned())),
+        problem_of(
+            rosa.core
+                .fitness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
+        ),
         HealthProblem::Locked
     );
     assert_eq!(
@@ -459,17 +479,22 @@ async fn a_locked_phone_a_missing_set_up_and_a_vault_nobody_gave_a_key_for_say_s
     ben.set_up().await;
     ben.refresh().await;
     assert_eq!(
-        problem_of(ben.core.fitness_overview(me.clone(), TODAY.to_owned())),
+        problem_of(
+            ben.core
+                .fitness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
+        ),
         HealthProblem::NotAllowed
     );
     // A phone that has no keys of its own.
     let two = family.another_phone(&rosa).await;
     two.core.health_lock();
     assert_eq!(
-        problem_of(
-            two.core
-                .workouts(me.clone(), TODAY.to_owned(), TODAY.to_owned())
-        ),
+        problem_of(two.core.workouts(
+            me.clone(),
+            TODAY.to_owned(),
+            TODAY.to_owned(),
+            "UTC".to_owned()
+        )),
         HealthProblem::Locked
     );
 }
@@ -487,7 +512,7 @@ async fn a_partner_who_is_shared_the_fitness_vault_reads_it_and_cannot_write() {
     ben.core.health_refresh().await.unwrap();
     let theirs = ben
         .core
-        .fitness_overview(me.clone(), TODAY.to_owned())
+        .fitness_overview(me.clone(), TODAY.to_owned(), "UTC".to_owned())
         .unwrap();
     assert_eq!(theirs.week_minutes, 30);
     assert!(!theirs.can_write);
@@ -495,4 +520,25 @@ async fn a_partner_who_is_shared_the_fitness_vault_reads_it_and_cannot_write() {
         problem_of(ben.core.save_workout(me.clone(), workout("run", TODAY, 5))),
         HealthProblem::NotAllowed
     );
+}
+
+#[tokio::test]
+async fn a_day_begins_at_midnight_where_the_person_is() {
+    let (_family, rosa, _ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    let mut late = workout("run", "2026-12-20", 30);
+    late.at = at("2026-12-20", 23, 30);
+    rosa.core.save_workout(me.clone(), late).unwrap();
+    let week = |zone: &str| {
+        rosa.core
+            .fitness_overview(me.clone(), TODAY.to_owned(), zone.to_owned())
+            .unwrap()
+            .week_minutes
+    };
+    assert_eq!(week("UTC"), 0);
+    assert_eq!(week("Europe/Berlin"), 30);
+    let refused =
+        rosa.core
+            .fitness_overview(me.clone(), TODAY.to_owned(), "Nowhere/Town".to_owned());
+    assert!(matches!(refused, Err(CoreError::Invalid { .. })));
 }

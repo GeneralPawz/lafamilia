@@ -6,7 +6,7 @@
 //! malformed (a field of the wrong type, a day that is none, a kind this
 //! version does not know) is left out of a list; it never fails the list.
 
-use lafamilia_model::{Day, Time, utc_day};
+use lafamilia_model::{Day, Time, local_day};
 use serde_json::Value;
 
 use super::{HealthArea, HealthProblem, HealthState, VaultEntry, VaultHandle, problem};
@@ -106,9 +106,9 @@ pub(super) fn one_of(text: &str, ids: &[&str], what: &str) -> Result<String, Cor
     }
 }
 
-/// The day a moment falls on, in UTC.
-pub(super) fn day_at(ms: i64) -> Option<Day> {
-    utc_day(ms)
+/// The day a moment falls on where the person is.
+pub(super) fn day_at(ms: i64, zone: &str) -> Option<Day> {
+    local_day(ms, zone)
 }
 
 /// A range of days, both included, of at most [`MAX_RANGE_DAYS`].

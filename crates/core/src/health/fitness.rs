@@ -14,6 +14,7 @@ use super::fields::{
     one_of, pairs, range, short, within,
 };
 use super::{HealthArea, VaultEntry};
+use crate::calendar::zone_of;
 use crate::{Core, CoreError};
 
 const WORKOUT: &str = "workout";
@@ -386,11 +387,11 @@ fn steps_per_day(entries: &[VaultEntry]) -> BTreeMap<String, StepsInfo> {
 fn in_days<T>(
     items: impl Iterator<Item = T>,
     at: impl Fn(&T) -> i64,
-    from: Day,
-    to: Day,
+    (from, to): (Day, Day),
+    zone: &str,
 ) -> Vec<T> {
     items
-        .filter(|item| day_at(at(item)).is_some_and(|day| (from..=to).contains(&day)))
+        .filter(|item| day_at(at(item), zone).is_some_and(|day| (from..=to).contains(&day)))
         .collect()
 }
 
@@ -450,14 +451,16 @@ impl Core {
         person: String,
         from: String,
         to: String,
+        zone: String,
     ) -> Result<Vec<WorkoutInfo>, CoreError> {
-        let (from, to) = range(&from, &to)?;
+        let zone = zone_of(&zone)?;
+        let days = range(&from, &to)?;
         let (_, entries) = self.area_records(&person, HealthArea::Fitness)?;
         let mut found = in_days(
             of_kind(&entries, WORKOUT).filter_map(workout_of),
             |w| w.at,
-            from,
-            to,
+            days,
+            zone,
         );
         found.sort_by(|a, b| (b.at, &b.id).cmp(&(a.at, &a.id)));
         Ok(found)
@@ -481,14 +484,16 @@ impl Core {
         person: String,
         from: String,
         to: String,
+        zone: String,
     ) -> Result<Vec<WeightInfo>, CoreError> {
-        let (from, to) = range(&from, &to)?;
+        let zone = zone_of(&zone)?;
+        let days = range(&from, &to)?;
         let (_, entries) = self.area_records(&person, HealthArea::Fitness)?;
         let mut found = in_days(
             of_kind(&entries, WEIGHT).filter_map(weight_of),
             |w| w.at,
-            from,
-            to,
+            days,
+            zone,
         );
         found.sort_by(|a, b| (b.at, &b.id).cmp(&(a.at, &a.id)));
         Ok(found)
@@ -512,14 +517,16 @@ impl Core {
         person: String,
         from: String,
         to: String,
+        zone: String,
     ) -> Result<Vec<SleepInfo>, CoreError> {
-        let (from, to) = range(&from, &to)?;
+        let zone = zone_of(&zone)?;
+        let days = range(&from, &to)?;
         let (_, entries) = self.area_records(&person, HealthArea::Fitness)?;
         let mut found = in_days(
             of_kind(&entries, SLEEP).filter_map(sleep_of),
             |s| s.to,
-            from,
-            to,
+            days,
+            zone,
         );
         found.sort_by(|a, b| (b.to, &b.id).cmp(&(a.to, &a.id)));
         Ok(found)
@@ -606,10 +613,12 @@ impl Core {
         &self,
         person: String,
         today: String,
+        zone: String,
     ) -> Result<FitnessOverview, CoreError> {
+        let zone = zone_of(&zone)?;
         let today = day_of(&today, "today")?;
         let (vault, entries) = self.area_records(&person, HealthArea::Fitness)?;
-        let up_to_today = |at: i64| day_at(at).is_some_and(|day| day <= today);
+        let up_to_today = |at: i64| day_at(at, zone).is_some_and(|day| day <= today);
         let week_start = today
             .plus_days(-i64::from(today.weekday() - 1))
             .ok_or_else(|| invalid("today is too early"))?;
@@ -623,7 +632,7 @@ impl Core {
         for n in 0..7 {
             let day = week_start.plus_days(n).unwrap_or(week_start);
             let mut minutes = 0;
-            for w in workouts.iter().filter(|w| day_at(w.at) == Some(day)) {
+            for w in workouts.iter().filter(|w| day_at(w.at, zone) == Some(day)) {
                 minutes += w.minutes;
                 *per_sport.entry(w.sport.clone()).or_default() += w.minutes;
             }
@@ -657,7 +666,7 @@ impl Core {
         let weight_change_grams = weight.as_ref().and_then(|latest| {
             let first = weights
                 .iter()
-                .find(|w| day_at(w.at).is_some_and(|day| Some(day) >= window))?;
+                .find(|w| day_at(w.at, zone).is_some_and(|day| Some(day) >= window))?;
             (first.id != latest.id)
                 .then(|| i32::try_from(i64::from(latest.grams) - i64::from(first.grams)).ok())
                 .flatten()
@@ -665,7 +674,7 @@ impl Core {
         let series_from = today.plus_days(-SERIES_DAYS);
         let mut weight_series: Vec<WeightInfo> = weights
             .iter()
-            .filter(|w| day_at(w.at).is_some_and(|day| Some(day) >= series_from))
+            .filter(|w| day_at(w.at, zone).is_some_and(|day| Some(day) >= series_from))
             .cloned()
             .collect();
         let excess = weight_series.len().saturating_sub(SERIES_POINTS);
@@ -679,7 +688,7 @@ impl Core {
         let week_ago = today.plus_days(-6);
         let recent: Vec<u32> = sleeps
             .iter()
-            .filter(|s| day_at(s.to).is_some_and(|day| Some(day) >= week_ago))
+            .filter(|s| day_at(s.to, zone).is_some_and(|day| Some(day) >= week_ago))
             .map(|s| s.minutes)
             .collect();
         let sleep_average_minutes = u32::try_from(recent.len())
@@ -689,7 +698,7 @@ impl Core {
 
         let weeks: BTreeSet<Day> = workouts
             .iter()
-            .filter_map(|w| day_at(w.at))
+            .filter_map(|w| day_at(w.at, zone))
             .filter_map(|day| day.plus_days(-i64::from(day.weekday() - 1)))
             .collect();
         let mut week = if weeks.contains(&week_start) {

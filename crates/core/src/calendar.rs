@@ -225,7 +225,7 @@ fn short(text: &str, most: usize, what: &str) -> Result<String, CoreError> {
     Ok(text.to_owned())
 }
 
-fn zone_of(name: &str) -> Result<&str, CoreError> {
+pub(crate) fn zone_of(name: &str) -> Result<&str, CoreError> {
     if known_zone(name) {
         Ok(name)
     } else {
