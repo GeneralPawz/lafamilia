@@ -145,7 +145,9 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
     LaunchedEffect(model) {
         model.routes.collect { route ->
             val section = route.substringBefore('/')
-            if (section == INBOX || state.moduleOf(section) != null) {
+            if (section == TODAY) {
+                nav.start(TODAY)
+            } else if (section == INBOX || state.moduleOf(section) != null) {
                 nav.start(TODAY)
                 nav.open(section, route.substringAfter('/', "").ifEmpty { null })
             }

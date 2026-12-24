@@ -61,6 +61,19 @@
             </intent-filter>
         </receiver>
 
+        <receiver android:name=".platform.TodayReceiver" android:exported="false" android:label="@string/shell_today">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_today" />
+        </receiver>
+        <receiver android:name=".platform.ShoppingReceiver" android:exported="false" android:label="@string/nav_lists_shopping">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_shopping" />
+        </receiver>
+
         <!-- The scanner follows the phone instead of insisting on landscape. -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"

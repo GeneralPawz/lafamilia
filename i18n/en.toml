@@ -204,6 +204,9 @@ reminders_off = "Reminders are off"
 reminders_off_text = "For events and tasks to ring in time, Android has to allow them."
 reminders_on = "Turn on"
 not_now = "Not now"
+widget_sign_in = "Sign in to La Familia."
+widget_today = "Today's events and tasks"
+widget_shopping = "The shopping list, to tick off"
 events = "Events"
 
 [home]

@@ -72,6 +72,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.work.runtime)
     implementation(libs.zxing.embedded)
+    implementation(libs.glance)
     implementation(libs.filament)
     implementation(libs.filament.gltfio)
 

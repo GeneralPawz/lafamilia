@@ -203,6 +203,9 @@ reminders_off = "Erinnerungen sind aus"
 reminders_off_text = "Damit Termine und Aufgaben rechtzeitig klingeln, muss Android sie erlauben."
 reminders_on = "Einschalten"
 not_now = "Nicht jetzt"
+widget_sign_in = "Melde dich in La Familia an."
+widget_today = "Termine und Aufgaben von heute"
+widget_shopping = "Der Einkaufszettel zum Abhaken"
 events = "Termine"
 
 [home]

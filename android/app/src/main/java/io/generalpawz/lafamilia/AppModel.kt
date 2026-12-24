@@ -17,6 +17,7 @@ import io.generalpawz.lafamilia.core.Status
 import io.generalpawz.lafamilia.core.navigation
 import io.generalpawz.lafamilia.platform.Reminders
 import io.generalpawz.lafamilia.platform.SyncWorker
+import io.generalpawz.lafamilia.platform.Widgets
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -314,6 +315,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                 )
             }
             if (shown.household != null) onCore { Reminders.plan(getApplication(), it) }
+            Widgets.update(getApplication())
         } catch (e: CoreException) {
             _state.update { it.copy(error = e) }
         }
