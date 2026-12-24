@@ -473,9 +473,13 @@ pub async fn create(
                 return Ok(Err(conflict("no_keys", "make your keys first")));
             }
             for vault in &new.vaults {
+                // Only a vault of the person it was erased for: somebody
+                // else's use of the id does not matter. One erased before
+                // the server knew whose it was (empty) refuses everybody.
                 let erased: bool = tx.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM erased_vaults WHERE id = ?1)",
-                    [&vault.id],
+                    "SELECT EXISTS (SELECT 1 FROM erased_vaults
+                      WHERE id = ?1 AND person_id IN (?2, ''))",
+                    params![vault.id, new.person_id],
                     |row| row.get(0),
                 )?;
                 if erased {
@@ -486,7 +490,15 @@ pub async fn create(
                     params![vault.id, new.person_id, now],
                 )?;
                 if added == 0 {
-                    return Ok(Err(conflict("vaults_exist", "a vault with this id exists")));
+                    // Another person's vault holds the id: the caller makes
+                    // theirs under a new one.
+                    let taken = vault_row(&tx, &vault.id)?
+                        .is_some_and(|(subject, _)| subject != new.person_id);
+                    return Ok(Err(if taken {
+                        conflict("vault_id_taken", "another person's vault has this id")
+                    } else {
+                        conflict("vaults_exist", "a vault with this id exists")
+                    }));
                 }
                 let holders = match check_epochs(
                     &tx,
@@ -614,11 +626,14 @@ pub async fn remove(
                     |row| row.get::<_, bool>(0),
                 )?;
             if allowed {
+                let subject = vault_row(&tx, &vault)?.map(|(subject, _)| subject);
                 tx.execute("DELETE FROM vaults WHERE id = ?1", [&vault])?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO erased_vaults (id, erased_at) VALUES (?1, ?2)",
-                    params![vault, now],
-                )?;
+                if let Some(subject) = subject {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO erased_vaults (id, person_id, erased_at) VALUES (?1, ?2, ?3)",
+                        params![vault, subject, now],
+                    )?;
+                }
             }
             tx.commit()?;
             Ok(allowed)

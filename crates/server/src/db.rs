@@ -417,6 +417,22 @@ const MIGRATIONS: &[&str] = &[
         erased_at INTEGER NOT NULL
     ) STRICT;
     ",
+    // 15: whose vault an erased id was. Only the same person's vault is
+    // refused under it: an id that somebody else once used must not keep the
+    // owner from bringing their vault back. An id erased before this, whose
+    // person is not known, keeps refusing everybody (person_id is empty).
+    "
+    CREATE TABLE erased_vaults_by_person (
+        id TEXT NOT NULL,
+        person_id TEXT NOT NULL,
+        erased_at INTEGER NOT NULL,
+        PRIMARY KEY (id, person_id)
+    ) STRICT;
+    INSERT INTO erased_vaults_by_person (id, person_id, erased_at)
+        SELECT id, '', erased_at FROM erased_vaults;
+    DROP TABLE erased_vaults;
+    ALTER TABLE erased_vaults_by_person RENAME TO erased_vaults;
+    ",
 ];
 
 /// The schema version this server writes and understands.

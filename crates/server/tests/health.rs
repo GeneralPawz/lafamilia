@@ -487,6 +487,17 @@ fn placeholder() -> Person {
 /// A vault of `subject` at epoch 1 whose roster `signer` signs. The signer
 /// keeps it and so does everybody in `keepers`; `readers` read it.
 fn kept(subject: &str, signer: &Person, keepers: &[&Person], readers: &[&Person]) -> Fresh {
+    kept_under(&hex_id(), subject, signer, keepers, readers)
+}
+
+/// [`kept`] under the given id.
+fn kept_under(
+    id: &str,
+    subject: &str,
+    signer: &Person,
+    keepers: &[&Person],
+    readers: &[&Person],
+) -> Fresh {
     let key = VaultKey::generate().unwrap();
     let mut seats = vec![keeper(signer)];
     seats.extend(
@@ -502,7 +513,7 @@ fn kept(subject: &str, signer: &Person, keepers: &[&Person], readers: &[&Person]
             .map(|p| reader(p)),
     );
     let mut vault = Fresh {
-        id: hex_id(),
+        id: id.to_owned(),
         subject: subject.to_owned(),
         key: key.clone(),
         keys: Vec::new(),
@@ -2523,4 +2534,42 @@ async fn the_id_of_an_erased_vault_is_refused_when_it_is_made_again() {
     assert!(bea.phone.vaults().await.is_empty());
     // A vault under another id is fine.
     own_vault(bea, 0, &[]).await;
+}
+
+/// An id that somebody else's vault uses, or once used, keeps nobody else from
+/// making their own vault under it; only the person it was erased for is
+/// refused. The one asking is told when another person's vault holds it.
+#[tokio::test]
+async fn an_id_another_person_used_does_not_block_the_owner() {
+    let world = World::start().await;
+    let (bea, grace) = (&world.bea, &world.grace);
+    let theirs = own_vault(grace, 0, &[]).await;
+    // Bea's vault under Grace's id: the id is taken, by somebody else.
+    let squat = kept_under(&theirs.id, &bea.id, bea, &[], &[]);
+    assert_eq!(
+        make(bea, &bea.id, 0, vec![&squat]).await.refused(),
+        (409, "vault_id_taken".to_owned())
+    );
+    // Grace herself is told only that it exists.
+    assert_eq!(
+        make(grace, &grace.id, 1, vec![&theirs]).await.refused(),
+        (409, "vaults_exist".to_owned())
+    );
+    // Once Grace has erased hers, the id is refused for Grace and for nobody
+    // else.
+    let path = format!("{}/{}", health_paths::VAULTS, theirs.id);
+    assert_eq!(grace.phone.delete(&path).await.status, 204);
+    assert_eq!(
+        make(grace, &grace.id, 0, vec![&theirs]).await.refused(),
+        (409, "erased".to_owned())
+    );
+    make(bea, &bea.id, 0, vec![&squat]).await.ok();
+    // Bea erases hers: that does not make the id Grace's to lose twice, and
+    // a second erased entry of the id is no conflict.
+    let path = format!("{}/{}", health_paths::VAULTS, squat.id);
+    assert_eq!(bea.phone.delete(&path).await.status, 204);
+    assert_eq!(
+        make(bea, &bea.id, 0, vec![&squat]).await.refused(),
+        (409, "erased".to_owned())
+    );
 }
