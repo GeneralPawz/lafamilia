@@ -106,13 +106,8 @@ services:
 
 configs:
   server:
-    content: |
-      [[oidc]]
-      id = "keycloak"
-      name = "Keycloak"
-      issuer = "${KEYCLOAK_PUBLIC_URL}/realms/lafamilia"
-      client_id = "lafamilia"
-      client_secret_env = "KEYCLOAK_CLIENT_SECRET"
+    # A file, since Docker writes none into a read-only container.
+    file: ./keycloak/server.toml
 
 volumes:
   data:

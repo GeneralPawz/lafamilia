@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Writes deploy/keycloak/.env for compose.keycloak.yml: the two public
-# addresses and fresh random secrets. Refuses to overwrite an existing file.
+# Writes deploy/keycloak/.env and server.toml for compose.keycloak.yml: the two
+# public addresses and fresh random secrets. Refuses to overwrite an existing file.
 #
 #   deploy/keycloak/setup.sh https://family.example.org https://id.example.org
 set -euo pipefail
@@ -42,7 +42,20 @@ KC_BOOTSTRAP_ADMIN_USERNAME=admin
 KC_BOOTSTRAP_ADMIN_PASSWORD=$admin_password
 ENV
 
-echo "Wrote $file (readable by you only)."
+# What the server has to know about the provider. No secret is in it, and the
+# server's own user in the container has to read it.
+provider="$(dirname "$file")/server.toml"
+cat >"$provider" <<TOML
+[[oidc]]
+id = "keycloak"
+name = "Keycloak"
+issuer = "$keycloak/realms/lafamilia"
+client_id = "lafamilia"
+client_secret_env = "KEYCLOAK_CLIENT_SECRET"
+TOML
+chmod 644 "$provider"
+
+echo "Wrote $file (readable by you only) and $provider."
 echo "Keycloak administrator, for the first sign-in at $keycloak/admin:"
 echo "  user      admin"
 echo "  password  $admin_password"

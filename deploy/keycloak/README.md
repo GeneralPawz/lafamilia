@@ -15,7 +15,8 @@ keycloak/setup.sh https://family.example.org https://id.example.org
 docker compose --file compose.keycloak.yml --env-file keycloak/.env up --detach
 ```
 
-`setup.sh` writes `keycloak/.env` with random secrets (git ignores it) and
+`setup.sh` writes `keycloak/.env` with random secrets and
+`keycloak/server.toml` with the provider (git ignores both), and
 prints the password of Keycloak's first administrator once. It refuses to
 overwrite an existing file.
 

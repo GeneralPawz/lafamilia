@@ -28,3 +28,4 @@
 
 # Secrets of deploy/compose.keycloak.yml
 /deploy/keycloak/.env
+/deploy/keycloak/server.toml
