@@ -50,17 +50,24 @@ phones scan to connect.
 ## Back up
 
 Two volumes hold everything: `data` (the server's database and keys) and
-`postgres` (Keycloak). Stop the stack, copy both, start it again:
+`postgres` (Keycloak). The server's data is backed up while the stack runs,
+with the server's own command (what it holds, where to keep it and how to
+restore it: [`docs/self-hosting.md`](../../docs/self-hosting.md#daily-backups)):
+
+```sh
+docker compose --file compose.keycloak.yml --env-file keycloak/.env exec -T server lafamilia-server backup - > lafamilia-data.tar.zst
+```
+
+Keycloak's database is copied with the stack stopped:
 
 ```sh
 docker compose --file compose.keycloak.yml --env-file keycloak/.env stop
-docker run --rm --volume deploy_data:/v --volume "$PWD":/b alpine tar czf /b/lafamilia-data.tgz -C /v .
 docker run --rm --volume deploy_postgres:/v --volume "$PWD":/b alpine tar czf /b/lafamilia-postgres.tgz -C /v .
 docker compose --file compose.keycloak.yml --env-file keycloak/.env start
 ```
 
-(The volume names start with the compose project name, `deploy` when you run
-from this directory; `docker volume ls` shows them.) Keep `keycloak/.env`
+(The volume name starts with the compose project name, `deploy` when you run
+from this directory; `docker volume ls` shows it.) Keep `keycloak/.env`
 with the backup: the client secret in it must match the one in the database.
 The realm file is read only when the realm does not exist yet; later changes
 are made in Keycloak itself.

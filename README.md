@@ -50,19 +50,20 @@ scan to connect.
 No identity provider yet? [`deploy/keycloak/`](deploy/keycloak/README.md) brings up
 the server together with a Keycloak that is already set up for it.
 
-The server limits how many sign-ins one source may start without finishing
-(20), by the client's address (an IPv6 network counts by its /64). It reads
-the client's address from `X-Forwarded-For` only when the peer that connected
-is listed in `trusted_proxies` (or `LAFAMILIA_TRUSTED_PROXIES`, comma
-separated): addresses or networks, by default `127.0.0.0/8` and `::1`. Behind
-Docker's bridge, or any proxy on another host, the connection comes from the
-proxy's address, not from loopback: list it, for example
-`LAFAMILIA_TRUSTED_PROXIES=127.0.0.0/8,::1,172.16.0.0/12`. Unlisted, every
-person counts as the proxy and shares one allowance. An address that is not
-valid makes the server refuse to start.
+[`docs/self-hosting.md`](docs/self-hosting.md) is the whole way from an empty
+machine to a signed-in phone: your provider's settings, https with Caddy,
+nginx or Tailscale, the family, daily backups, a restore drill, updates and
+a table of what its error messages mean.
+
+The server binary also takes commands beside `serve`: `backup`, `restore`,
+`check`, `people`, `households`, `admin`, `setup-link` and `sign-out`
+(`lafamilia-server --help`). A backup holds the family's data and the
+server's key; it is not encrypted, so encrypt it (age, restic) before it
+leaves the machine.
 
 From source: `cargo run -p lafamilia-server -- serve`, with the same
-`LAFAMILIA_*` variables or a configuration file (`--config`).
+`LAFAMILIA_*` variables or a configuration file (`--config`); see
+[from source](docs/self-hosting.md#from-source).
 
 ## Command line
 

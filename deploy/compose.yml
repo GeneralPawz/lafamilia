@@ -6,6 +6,8 @@
 #
 #   LAFAMILIA_PUBLIC_URL=https://family.example.org docker compose up --detach
 #
+# LAFAMILIA_PORT moves the port on this machine (default 8787).
+#
 # The first start writes a setup link to the log (`docker compose logs
 # server`). Open it to enter your identity provider (Keycloak, Authentik and
 # the like) and to become the administrator.
@@ -25,7 +27,7 @@ services:
       LAFAMILIA_NAME: ${LAFAMILIA_NAME:-Our family}
       LAFAMILIA_PUBLIC_URL: ${LAFAMILIA_PUBLIC_URL:?set LAFAMILIA_PUBLIC_URL to the https address of the server}
     ports:
-      - "127.0.0.1:8787:8787"
+      - "127.0.0.1:${LAFAMILIA_PORT:-8787}:8787"
     volumes:
       - data:/data
 
