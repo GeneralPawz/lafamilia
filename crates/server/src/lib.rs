@@ -18,6 +18,7 @@ pub mod live;
 pub mod lock;
 pub mod oidc;
 mod pages;
+mod private;
 pub mod push;
 pub mod secrets;
 pub mod setup;
@@ -99,7 +100,7 @@ impl AppState {
             path: config.data_dir.display().to_string(),
             reason,
         };
-        std::fs::create_dir_all(&config.data_dir).map_err(|e| fail(e.to_string()))?;
+        private::data_dir(&config.data_dir).map_err(|e| fail(e.to_string()))?;
         blobs::prepare(&config.data_dir).map_err(|e| fail(e.to_string()))?;
         let db = Db::open(&config.data_dir.join("lafamilia.db"))?;
         let key = ServerKey::load_or_create(&config.data_dir)?;

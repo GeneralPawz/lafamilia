@@ -183,3 +183,45 @@ fn the_administration_commands_change_the_data_and_say_what_they_did() {
     assert!(text(&out.stdout).contains("0 sign-ins ended"));
     assert!(run(data.path(), &["households"]).status.success());
 }
+
+/// What the umask of whoever starts the server would give is not what the
+/// data of a family is kept under.
+#[cfg(unix)]
+#[test]
+fn the_data_folder_and_the_database_are_private_to_the_server_user() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("lafamilia");
+    let config = |data: &Path| {
+        lafamilia_server::config::Config::from_raw(
+            lafamilia_server::config::RawConfig {
+                public_url: Some("https://f.example.org".into()),
+                data_dir: Some(data.to_owned()),
+                ..Default::default()
+            },
+            &|_| None,
+        )
+        .unwrap()
+    };
+    // Open, so that the -wal and -shm files exist.
+    let state = lafamilia_server::AppState::open(config(&data)).unwrap();
+    assert_eq!(mode(&data), 0o700);
+    for name in ["lafamilia.db", "lafamilia.db-wal", "lafamilia.db-shm"] {
+        assert_eq!(mode(&data.join(name)) & 0o077, 0, "{name}");
+    }
+
+    drop(state);
+
+    // A folder that an older version made open is closed at the next start.
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(
+        data.join("lafamilia.db"),
+        std::fs::Permissions::from_mode(0o644),
+    )
+    .unwrap();
+    drop(lafamilia_server::AppState::open(config(&data)).unwrap());
+    assert_eq!(mode(&data), 0o700);
+    assert_eq!(mode(&data.join("lafamilia.db")), 0o600);
+}

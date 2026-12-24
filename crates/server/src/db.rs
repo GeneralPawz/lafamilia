@@ -438,6 +438,7 @@ pub struct Db(Arc<Mutex<Connection>>);
 impl Db {
     /// Opens the database file, or makes it, and brings its schema up to date.
     pub fn open(path: &Path) -> Result<Self, DbError> {
+        crate::private::database(path).map_err(|e| DbError::Other(e.to_string()))?;
         let conn = Connection::open(path)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
