@@ -4,14 +4,28 @@ A family's own place for chores, a shared calendar, lists, recipes, the home
 and what is in it, and health records. You run the server yourself; the
 family's data stays on it.
 
-**State:** early. A phone finds a server and a person signs in through
-their identity provider. Households, invitations and offline-first sync
-work; the app has its shell (the bar of three and the radial menu), the
-family's pin board, and the home: a floor plan to draw with rooms, doors,
-windows and furniture, the same plan in 3D, recurring maintenance, meter
-readings and a house manual. The other modules follow; the
-[milestones](https://github.com/GeneralPawz/lafamilia/issues) say in which
-order.
+![Today, calendar, shopping list, a recipe, the floor plan, and Today in the dark](docs/pictures/app.png)
+
+- **Tasks**: chores that repeat and rotate, routines for mornings and
+  evenings, points and pocket money, photos as proof.
+- **Calendar**: shared, with reminders, and links that any calendar app
+  subscribes to.
+- **Lists**: shopping sorted by aisle, wishlists that relatives open without
+  the app and reserve presents on.
+- **Kitchen**: recipes (also taken over from web pages), a meal plan, a cook
+  mode, and what is missing goes on the shopping list.
+- **Home**: a floor plan to draw with rooms, doors, windows and furniture,
+  the same plan in 3D, maintenance, meter readings, a house manual.
+- **Inventory**: what lies where, best-before dates, barcodes and labels to
+  scan, and the way to a thing shown in the 3D home.
+- **Family**: members and roles, a pin board, contacts, documents.
+
+Everything works without a network and syncs when the server is in reach.
+
+**State:** early, and not released yet. The Android app and the server do
+the above; health records, sealed so that the server cannot read them, are
+being built. The iPhone app comes later, on the same core. The
+[issues](https://github.com/GeneralPawz/lafamilia/issues) say what is next.
 
 ## How it is built
 
