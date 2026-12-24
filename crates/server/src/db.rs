@@ -408,6 +408,15 @@ const MIGRATIONS: &[&str] = &[
         SELECT COALESCE(SUM(length(CAST(body AS BLOB))), 0)
         FROM changes WHERE changes.space_id = spaces.id);
     ",
+    // 14: the ids of vaults a keeper erased. A phone that still holds one
+    // must not be able to make it again with an old chain, and so put back
+    // what the other keepers erased on purpose.
+    "
+    CREATE TABLE erased_vaults (
+        id TEXT PRIMARY KEY,
+        erased_at INTEGER NOT NULL
+    ) STRICT;
+    ",
 ];
 
 /// The schema version this server writes and understands.

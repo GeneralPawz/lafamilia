@@ -5123,3 +5123,118 @@ async fn an_erased_area_of_a_child_is_made_again() {
         HealthProblem::AlreadySetUp
     );
 }
+
+/// A vault that another keeper erased is not put back by the one who still
+/// holds it: the server remembers, and the phone lets go and says so.
+#[tokio::test]
+async fn a_vault_another_keeper_erased_is_let_go_of_when_it_is_brought_back() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    ben.core
+        .health_delete_vault(tom.clone(), ILL)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    assert!(problems_of(&rosa, &tom).contains(&(Some(ILL), Some(HealthProblem::Missing))));
+    let error = rosa
+        .core
+        .health_restore_vaults(tom.clone())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, CoreError::Server { ref code, .. } if code == "erased"));
+    assert!(
+        rosa.core
+            .health_vaults()
+            .unwrap()
+            .iter()
+            .all(|vault| vault.problem.is_none()),
+        "the phone let go of it"
+    );
+    assert!(rosa.core.vault_of(&tom, ILL).is_err());
+}
+
+/// After `leave_vaults` another adult can set the child up, and the vaults
+/// nobody reaches do not stand in the way.
+#[tokio::test]
+async fn after_leave_vaults_another_adult_can_set_the_child_up() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let household = rosa.core.households().unwrap().remove(0).id;
+    rosa.core
+        .add_managed_member(household.clone(), "Max".to_owned())
+        .await
+        .unwrap();
+    let max = rosa
+        .core
+        .households()
+        .unwrap()
+        .remove(0)
+        .members
+        .into_iter()
+        .find(|member| member.name == "Max")
+        .unwrap()
+        .person_id;
+    ben.core.refresh_households().await.unwrap();
+    ben.core
+        .health_set_up_child(max.clone(), Vec::new())
+        .await
+        .unwrap();
+    rosa.core
+        .remove_member(household, ben.id(), true)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    rosa.core
+        .health_set_up_child(max.clone(), Vec::new())
+        .await
+        .unwrap();
+    assert!(rosa.core.vault_of(&max, ILL).unwrap().can_write);
+}
+
+/// A guardian who was taken out cannot put an erased vault back with the old
+/// chain he holds: the server remembers its id.
+#[tokio::test]
+async fn a_removed_guardian_cannot_bring_an_erased_vault_back() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    let old = listed(&family, &ben)
+        .await
+        .into_iter()
+        .filter(|vault| vault.person_id == tom)
+        .collect::<Vec<_>>();
+    for area in [
+        ILL,
+        HealthArea::Fitness,
+        HealthArea::Cycle,
+        HealthArea::CycleForecast,
+    ] {
+        rosa.core
+            .health_unshare(tom.clone(), area, ben.id())
+            .await
+            .unwrap();
+        rosa.core
+            .health_delete_vault(tom.clone(), area)
+            .await
+            .unwrap();
+    }
+    let ben_identity = identity_of(&ben);
+    let one = &old[0];
+    let key = grant_key(one, &ben.id(), &ben_identity);
+    let place = GrantPlace {
+        vault: &one.id,
+        epoch: 1,
+        recipient: &ben.id(),
+    };
+    let sealed = URL_SAFE_NO_PAD
+        .encode(lafamilia_crypto::seal_grant(&key, 2, &place, ben_identity.public()).unwrap());
+    let body = json!({"person_id": tom, "known": 0, "vaults": [{"id": one.id, "epochs": one.epochs,
+        "grants": [{"person_id": ben.id(), "sealed": sealed}]}]});
+    let answer = family
+        .raw_json(&ben, "POST", "/v1/vaults", Some(body))
+        .await;
+    assert_eq!(answer.0, 409);
+    rosa.core.health_refresh().await.unwrap();
+    rosa.core
+        .health_set_up_child(tom.clone(), Vec::new())
+        .await
+        .unwrap();
+}

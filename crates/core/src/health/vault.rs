@@ -1450,7 +1450,21 @@ impl Core {
                 }],
             })
         })?;
-        self.post_empty(health_paths::VAULTS, &body).await?;
+        match self.post_empty(health_paths::VAULTS, &body).await {
+            // Another keeper erased it on purpose, and the server remembers:
+            // this phone lets go of it too, and says why.
+            Err(error @ CoreError::Server { status: 409, .. }) if matches!(&error, CoreError::Server { code, .. } if code == "erased") =>
+            {
+                self.health_step(|_, stored| {
+                    stored.pins.vaults.remove(id);
+                    stored.pins.gone.insert(id.to_owned());
+                    stored.kept.retain(|kept| kept.vault.id != id);
+                    self.local.forget_space(id)
+                })?;
+                return Err(error);
+            }
+            other => other?,
+        }
         // The server starts the vault empty: what this phone holds of it is
         // sent again, and it is read again from the start.
         self.local.requeue_own(id)?;

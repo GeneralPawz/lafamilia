@@ -2476,3 +2476,51 @@ async fn a_holder_hears_a_vaults_changes_and_nobody_else_does() {
     assert_eq!(ada_live.next().await.unwrap().0, "changed");
     bea_live.silent().await;
 }
+
+/// A vault that no keeper reaches any more (an admin removed the keeper and
+/// left the vaults) does not count for what a caller must know, and an admin
+/// of the child's household may erase it.
+#[tokio::test]
+async fn a_vault_nobody_reaches_blocks_nobody_and_an_admin_may_erase_it() {
+    let world = World::start().await;
+    let (rosa, bea, grace) = (&world.rosa, &world.bea, &world.grace);
+    let max = world.managed_member("Max").await;
+    let stranded = fresh(&max.person_id, bea, &[]);
+    make(bea, &max.person_id, 0, vec![&stranded]).await.ok();
+    let path = member_path(&world.household.id, &bea.id);
+    assert_eq!(
+        rosa.phone
+            .delete(&format!("{path}?leave_vaults=true"))
+            .await
+            .status,
+        204
+    );
+    // Another guardian sets the child up: the vault nobody reaches is not
+    // among those she must know of.
+    let made = fresh(&max.person_id, grace, &[]);
+    make(grace, &max.person_id, 0, vec![&made]).await.ok();
+    // Only an admin of the household erases it.
+    let path = format!("{}/{}", health_paths::VAULTS, stranded.id);
+    assert_eq!(grace.phone.delete(&path).await.status, 404);
+    assert_eq!(rosa.phone.delete(&path).await.status, 204);
+    // A vault somebody reaches stays out of the admin's hands.
+    let theirs = format!("{}/{}", health_paths::VAULTS, made.id);
+    assert_eq!(rosa.phone.delete(&theirs).await.status, 404);
+}
+
+/// The id of an erased vault is not made again, with whatever chain.
+#[tokio::test]
+async fn the_id_of_an_erased_vault_is_refused_when_it_is_made_again() {
+    let world = World::start().await;
+    let bea = &world.bea;
+    let vault = own_vault(bea, 0, &[]).await;
+    let path = format!("{}/{}", health_paths::VAULTS, vault.id);
+    assert_eq!(bea.phone.delete(&path).await.status, 204);
+    assert_eq!(
+        make(bea, &bea.id, 0, vec![&vault]).await.refused(),
+        (409, "erased".to_owned())
+    );
+    assert!(bea.phone.vaults().await.is_empty());
+    // A vault under another id is fine.
+    own_vault(bea, 0, &[]).await;
+}

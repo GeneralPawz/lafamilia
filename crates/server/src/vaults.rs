@@ -420,15 +420,27 @@ pub async fn create(
                 |row| row.get(0),
             )?;
             let own = !child && new.person_id == person;
+            // A vault that no keeper reaches any more counts for nothing: it
+            // blocks nobody, and an admin may erase it.
             let kept_by = |who: &str| -> rusqlite::Result<i64> {
                 tx.query_row(
-                    "SELECT count(*) FROM vaults v JOIN vault_holders h ON h.vault_id = v.id
-                     WHERE v.person_id = ?1 AND h.person_id = ?2 AND h.manages = 1",
+                    &format!(
+                        "SELECT count(*) FROM vaults v JOIN vault_holders h ON h.vault_id = v.id
+                         WHERE v.person_id = ?1 AND h.person_id = ?2 AND h.manages = 1
+                           AND NOT {STRANDED}"
+                    ),
                     [&new.person_id, who],
                     |row| row.get(0),
                 )
             };
             let all: i64 = tx.query_row(
+                &format!(
+                    "SELECT count(*) FROM vaults v WHERE v.person_id = ?1 AND NOT {STRANDED}"
+                ),
+                [&new.person_id],
+                |row| row.get(0),
+            )?;
+            let held: i64 = tx.query_row(
                 "SELECT count(*) FROM vaults WHERE person_id = ?1",
                 [&new.person_id],
                 |row| row.get(0),
@@ -454,13 +466,21 @@ pub async fn create(
                     "the person has other vaults than the caller knows",
                 )));
             }
-            if all as usize + new.vaults.len() > MAX_VAULTS_PER_PERSON {
+            if held as usize + new.vaults.len() > MAX_VAULTS_PER_PERSON {
                 return Ok(Err(bad_request("too_many_vaults", "a person has at most 8 vaults")));
             }
             if !has_keys(&tx, &person)? {
                 return Ok(Err(conflict("no_keys", "make your keys first")));
             }
             for vault in &new.vaults {
+                let erased: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM erased_vaults WHERE id = ?1)",
+                    [&vault.id],
+                    |row| row.get(0),
+                )?;
+                if erased {
+                    return Ok(Err(conflict("erased", "this vault was erased")));
+                }
                 let added = tx.execute(
                     "INSERT OR IGNORE INTO vaults (id, person_id, epoch, created_at) VALUES (?1, ?2, 1, ?3)",
                     params![vault.id, new.person_id, now],
@@ -553,7 +573,21 @@ pub async fn advance(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// A condition on a vault `v`: no keeper who holds its key is the subject or
+/// shares a household with them, so nobody reaches it any more.
+const STRANDED: &str = "NOT EXISTS (
+    SELECT 1 FROM vault_holders h
+    WHERE h.vault_id = v.id AND h.manages = 1
+      AND (h.person_id = v.person_id
+           OR EXISTS (SELECT 1 FROM members x JOIN members y
+                        ON y.household_id = x.household_id
+                      WHERE x.person_id = h.person_id AND y.person_id = v.person_id)))";
+
 /// `DELETE /v1/vaults/{id}`: a keeper erases the vault and everything in it.
+/// So does an admin of a household of the subject, if no keeper reaches the
+/// vault any more (an admin removed them and left the vaults): nobody else
+/// could, and such a vault would block the child's other guardians. Its id
+/// is remembered, so that it is not made again.
 pub async fn remove(
     State(state): State<AppState>,
     caller: Caller,
@@ -562,13 +596,29 @@ pub async fn remove(
     let person = caller.person.id;
     let origin = caller.grant_id;
     let id = vault.clone();
+    let now = state.clock.now();
     let removed = state
         .db
         .call(move |conn| {
             let tx = conn.transaction()?;
-            let allowed = access(&tx, &vault, &person)? == Some(true);
+            let allowed = access(&tx, &vault, &person)? == Some(true)
+                || tx.query_row(
+                    &format!(
+                        "SELECT EXISTS (SELECT 1 FROM vaults v
+                          JOIN members s ON s.person_id = v.person_id
+                          JOIN members a ON a.household_id = s.household_id
+                         WHERE v.id = ?1 AND a.person_id = ?2 AND a.role = 'admin'
+                           AND {STRANDED})"
+                    ),
+                    params![vault, person],
+                    |row| row.get::<_, bool>(0),
+                )?;
             if allowed {
                 tx.execute("DELETE FROM vaults WHERE id = ?1", [&vault])?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO erased_vaults (id, erased_at) VALUES (?1, ?2)",
+                    params![vault, now],
+                )?;
             }
             tx.commit()?;
             Ok(allowed)
@@ -586,13 +636,7 @@ pub async fn remove(
 /// number would leave health entries that nobody can open.
 pub(crate) fn vaults_left_behind(conn: &Connection) -> rusqlite::Result<i64> {
     conn.query_row(
-        "SELECT count(*) FROM vaults v WHERE NOT EXISTS (
-             SELECT 1 FROM vault_holders h
-             WHERE h.vault_id = v.id AND h.manages = 1
-               AND (h.person_id = v.person_id
-                    OR EXISTS (SELECT 1 FROM members x JOIN members y
-                                 ON y.household_id = x.household_id
-                               WHERE x.person_id = h.person_id AND y.person_id = v.person_id)))",
+        &format!("SELECT count(*) FROM vaults v WHERE {STRANDED}"),
         [],
         |row| row.get(0),
     )
