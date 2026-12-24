@@ -29,6 +29,13 @@ pub mod paths {
 mod feeds;
 pub use feeds::{Feed, Feeds, MAX_FEEDS_PER_PERSON, NewFeed, feed_paths};
 
+mod health;
+pub use health::{
+    AddGrant, Holder, KEY_LINK_SECONDS, KeyLink, Keys, MAX_KEY_LINKS_PER_PERSON, MAX_VAULT_BYTES,
+    MAX_VAULTS_PER_PERSON, MemberKey, MyKeys, NewGrant, NewManagedMember, NewVault, NewVaults,
+    PreviousKey, RotateVault, SetKeys, Vault, VaultGrant, Vaults, health_paths,
+};
+
 mod wishes;
 pub use wishes::{
     MAX_GIVER_CHARS, MAX_SHARES_PER_LIST, Reservation, Reservations, Reserve, WishShare,
@@ -246,6 +253,10 @@ pub struct Member {
     pub person_id: String,
     pub name: String,
     pub role: Role,
+    /// Somebody without a sign-in of their own, whom the household's
+    /// grown-ups manage.
+    #[serde(default)]
+    pub managed: bool,
 }
 
 /// A household as one of its members sees it.
