@@ -83,7 +83,7 @@ pub use crate::kitchen::{
 };
 pub use crate::lists::{
     EntryDraft, EntryInfo, EntrySection, ListDraft, ListInfo, ListKind, ListView, ReservationInfo,
-    ShareInfo, shop_sections,
+    ShareInfo, shop_sections, unit_for,
 };
 use crate::local::Local;
 pub use crate::nav::{NavModule, navigation};

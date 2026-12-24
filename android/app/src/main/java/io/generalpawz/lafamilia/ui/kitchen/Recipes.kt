@@ -65,6 +65,7 @@ import io.generalpawz.lafamilia.core.Need
 import io.generalpawz.lafamilia.core.RecipeCard
 import io.generalpawz.lafamilia.core.RecipeDraft
 import io.generalpawz.lafamilia.core.StockState
+import io.generalpawz.lafamilia.core.unitFor
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.bleed
@@ -236,7 +237,7 @@ fun amount(amount: AmountView): String {
     }
     val value = fraction ?: amount.value?.let { number(it) } ?: return amount.unit
     val range = amount.to?.let { "–${number(it)}" }.orEmpty()
-    return listOf(value + range, amount.unit).filter { it.isNotEmpty() }.joinToString(" ")
+    return listOf(value + range, unitFor(amount.unit, amount.to ?: amount.value ?: 1.0)).filter { it.isNotEmpty() }.joinToString(" ")
 }
 
 /** Ingredients with their amounts in a column of their own, and whether they are in the house. */

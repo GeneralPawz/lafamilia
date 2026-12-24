@@ -172,9 +172,79 @@ pub fn to_metric(quantity: f64, unit: Unit) -> Option<(f64, Unit)> {
     Some((unit.convert(quantity, target)?, target))
 }
 
+/// Words for counted units, for one and for more, in German and English.
+/// What is the same for both, such as `Stück`, `EL` or `kg`, is not here.
+const FORMS: [(&str, &str); 28] = [
+    ("Dose", "Dosen"),
+    ("Zehe", "Zehen"),
+    ("Scheibe", "Scheiben"),
+    ("Tasse", "Tassen"),
+    ("Prise", "Prisen"),
+    ("Packung", "Packungen"),
+    ("Flasche", "Flaschen"),
+    ("Tüte", "Tüten"),
+    ("Kiste", "Kisten"),
+    ("Tafel", "Tafeln"),
+    ("Rolle", "Rollen"),
+    ("Tube", "Tuben"),
+    ("Knolle", "Knollen"),
+    ("Kugel", "Kugeln"),
+    ("Stange", "Stangen"),
+    ("Topf", "Töpfe"),
+    ("Glas", "Gläser"),
+    ("Sack", "Säcke"),
+    ("Netz", "Netze"),
+    ("can", "cans"),
+    ("tin", "tins"),
+    ("clove", "cloves"),
+    ("slice", "slices"),
+    ("cup", "cups"),
+    ("pack", "packs"),
+    ("bottle", "bottles"),
+    ("jar", "jars"),
+    ("bag", "bags"),
+];
+
+/// The unit as it is said with this amount: `1 Dose`, `½ Dose`, `2 Dosen`,
+/// however it was typed. A unit it does not know stays as it is.
+pub fn unit_for(unit: &str, quantity: f64) -> String {
+    let word = unit.trim();
+    let one = quantity > 0.0 && quantity <= 1.0;
+    FORMS
+        .iter()
+        .find(|(single, many)| {
+            let is = |form: &str| form.to_lowercase() == word.to_lowercase();
+            is(single) || is(many)
+        })
+        .map_or_else(
+            || word.to_owned(),
+            |(single, many)| (if one { *single } else { *many }).to_owned(),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_unit_agrees_with_its_amount() {
+        for (unit, quantity, said) in [
+            ("Dose", 1.0, "Dose"),
+            ("Dose", 0.5, "Dose"),
+            ("Dose", 2.0, "Dosen"),
+            ("Dose", 0.0, "Dosen"),
+            ("dosen", 1.0, "Dose"),
+            ("Zehen", 3.0, "Zehen"),
+            ("Topf", 2.0, "Töpfe"),
+            ("Bund", 2.0, "Bund"),
+            ("kg", 2.0, "kg"),
+            ("clove", 4.0, "cloves"),
+            ("Eimerchen", 2.0, "Eimerchen"),
+            ("", 2.0, ""),
+        ] {
+            assert_eq!(unit_for(unit, quantity), said, "{quantity} {unit}");
+        }
+    }
 
     #[test]
     fn spellings_in_german_and_english_name_the_same_unit() {

@@ -62,6 +62,7 @@ import io.generalpawz.lafamilia.core.ListInfo
 import io.generalpawz.lafamilia.core.ListKind
 import io.generalpawz.lafamilia.core.ListView
 import io.generalpawz.lafamilia.core.shopSections
+import io.generalpawz.lafamilia.core.unitFor
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.bleed
@@ -110,7 +111,7 @@ private val ListIcons = listOf("check", "bag", "travel", "party", "tools", "film
 /** How much of it, in front of or behind its name: `500 g`, `3`. */
 @Composable
 fun amountText(quantity: Double?, unit: String): String =
-    listOf(quantity?.let { number(it) }.orEmpty(), unit).filter { it.isNotEmpty() }.joinToString(" ")
+    listOf(quantity?.let { number(it) }.orEmpty(), unitFor(unit, quantity ?: 1.0)).filter { it.isNotEmpty() }.joinToString(" ")
 
 /** The shopping lists: what is missing, in the order of the shop. */
 @Composable

@@ -21,7 +21,7 @@ pub use ingredient::{ReadIngredient, read_ingredient, render_ingredient};
 pub use quantity::{Fraction, Shown, scale, show_quantity};
 pub use text::strip_html;
 pub use timer::{Timer, read_timers};
-pub use unit::{Dimension, Unit, to_metric};
+pub use unit::{Dimension, Unit, to_metric, unit_for};
 
 #[cfg(test)]
 mod tests {

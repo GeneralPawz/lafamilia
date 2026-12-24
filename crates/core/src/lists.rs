@@ -185,6 +185,13 @@ pub struct ReservationInfo {
     pub name: String,
 }
 
+/// A unit as it is said with this amount: `1 Dose`, `2 Dosen`. What a person
+/// typed is kept; this is only for showing it.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn unit_for(unit: String, quantity: f64) -> String {
+    lafamilia_model::recipe::unit_for(&unit, quantity)
+}
+
 /// The sections of a shop in the order of a walk through it.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn shop_sections() -> Vec<String> {

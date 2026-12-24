@@ -80,6 +80,7 @@ import io.generalpawz.lafamilia.core.PlaceStep
 import io.generalpawz.lafamilia.core.PlaceView
 import io.generalpawz.lafamilia.core.Scanned
 import io.generalpawz.lafamilia.core.placeLabel
+import io.generalpawz.lafamilia.core.unitFor
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.family.CodePicture
@@ -211,7 +212,7 @@ private fun ItemRow(scope: Scope, item: ItemInfo, shape: Shape, showPath: Boolea
             null
         },
         trailing = {
-            val amount = listOf(number(item.quantity), item.unit).filter { it.isNotEmpty() }.joinToString(" ")
+            val amount = listOf(number(item.quantity), unitFor(item.unit, item.quantity)).filter { it.isNotEmpty() }.joinToString(" ")
             if (scope.canEdit) {
                 Stepper(
                     amount,

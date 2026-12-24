@@ -48,6 +48,7 @@ import androidx.compose.ui.unit.sp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.StepView
 import io.generalpawz.lafamilia.core.Take
+import io.generalpawz.lafamilia.core.unitFor
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.home.number
@@ -187,10 +188,10 @@ private fun FinishSheet(scope: Scope, recipe: String, meal: String?, servings: D
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(each.name, style = MaterialTheme.typography.titleMedium)
-                    Text(stringResource(R.string.kitchen_have, "${number(each.have)} ${each.unit}".trim()), style = MaterialTheme.typography.bodySmall, color = Look.tones.inkSoft)
+                    Text(stringResource(R.string.kitchen_have, "${number(each.have)} ${unitFor(each.unit, each.have)}".trim()), style = MaterialTheme.typography.bodySmall, color = Look.tones.inkSoft)
                 }
                 Stepper(
-                    "${number(now)} ${each.unit}".trim(), stringResource(R.string.stock_take), stringResource(R.string.stock_put),
+                    "${number(now)} ${unitFor(each.unit, now)}".trim(), stringResource(R.string.stock_take), stringResource(R.string.stock_put),
                     onLess = { changed[each.item] = (now - by).coerceAtLeast(0.0) }.takeIf { now > 0 },
                     onMore = { changed[each.item] = (now + by).coerceAtMost(each.have) }.takeIf { now < each.have },
                 )
