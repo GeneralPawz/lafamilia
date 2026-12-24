@@ -131,7 +131,11 @@ object Reminders {
             for ((action, text) in listOf(ReminderReceiver.TAKEN to R.string.health_dose_taken, ReminderReceiver.SKIPPED to R.string.health_dose_skipped)) {
                 val answer = Intent(context, ReminderReceiver::class.java)
                     .setAction(action).putExtra(ReminderReceiver.DOSE, reminder.key).putExtra(ReminderReceiver.NOTIFICATION, id)
-                builder.addAction(0, context.getString(text), PendingIntent.getBroadcast(context, id, answer, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                builder.addAction(
+                    NotificationCompat.Action.Builder(0, context.getString(text), PendingIntent.getBroadcast(context, id, answer, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+                        // Not from a locked phone that somebody else holds.
+                        .setAuthenticationRequired(true).build(),
+                )
             }
         }
         try {

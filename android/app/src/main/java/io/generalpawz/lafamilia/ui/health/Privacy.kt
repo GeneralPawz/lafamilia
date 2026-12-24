@@ -93,6 +93,23 @@ private fun sees(vaults: List<HealthVault>, owner: String, area: HealthArea, who
     }
 }
 
+/** Somebody who could see an area, or does. */
+private class Seer(val personId: String, val name: String, val trust: KeyTrust, val key: String?, val sees: Sees)
+
+/**
+ * Everybody the area is about: those who hold its key first, whether or not
+ * the server still names them in the household, then the other members. The
+ * vault's own list decides who reads; the server could leave somebody out.
+ */
+private fun seers(vaults: List<HealthVault>, members: List<HealthMember>, owner: String, area: HealthArea, me: String): List<Seer> {
+    val areas = if (area == HealthArea.CYCLE) setOf(area, HealthArea.CYCLE_FORECAST) else setOf(area)
+    val holders = vaults.filter { it.personId == owner && it.area in areas }.flatMap { it.readers }.distinctBy { it.personId }
+    val known = members.associateBy { it.personId }
+    return holders.map { Seer(it.personId, it.name, known[it.personId]?.trust ?: it.trust, known[it.personId]?.key, sees(vaults, owner, area, it.personId)) } +
+        members.filter { member -> holders.none { it.personId == member.personId } }.map { Seer(it.personId, it.name, it.trust, it.key, Sees.Nothing) }
+            .filter { it.personId != owner && it.personId != me }
+}
+
 /** Who may read what, and the keys that make it so. */
 @Composable
 fun Privacy(scope: Scope, readersChecked: Boolean) {
@@ -147,7 +164,7 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
         for (owner in owners) {
             section(if (owner == me) yours else vaults.first { it.personId == owner }.name, key = owner)
             group(Areas, key = { "$owner$it" }) { area, shape ->
-                val readers = members.filter { it.personId != owner && sees(vaults, owner, area, it.personId) != Sees.Nothing }
+                val readers = seers(vaults, members, owner, area, me).filter { it.sees != Sees.Nothing && it.personId != owner }
                 ListRow(
                     areaName(area),
                     supporting = when {
@@ -260,7 +277,10 @@ private fun GuardiansSheet(scope: Scope, name: String, members: List<HealthMembe
             Text(stringResource(R.string.health_child_alone), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
         } else {
             Choices(stringResource(R.string.health_child_who)) {
-                for (each in able) Choice(each.name.substringBefore(' '), each.personId in who, { who = if (each.personId in who) who - each.personId else who + each.personId })
+                for (each in able) Choice(each.name.substringBefore(' '), each.personId in who, { who = if (each.personId in who) who - each.personId else who + each.personId }, icon = Icons.Filled.VerifiedUser.takeIf { each.trust == KeyTrust.VERIFIED })
+            }
+            if (able.any { it.personId in who && it.trust != KeyTrust.VERIFIED }) {
+                Text(stringResource(R.string.health_child_unchecked), style = MaterialTheme.typography.bodyMedium, color = Look.states.warn.text)
             }
         }
     }
@@ -307,8 +327,9 @@ private fun ShareSheet(
     Sheet(stringResource(R.string.health_who_sees, areaName(area)), onDismiss, save = stringResource(R.string.shell_done), onSave = onDismiss) {
         SheetProblem(scope)
         Text(stringResource(if (owner == scope.account.personId) R.string.health_share_text else R.string.health_share_text_child), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
-        for (member in members.filter { it.personId != owner && it.personId != scope.account.personId }) {
-            val now = sees(vaults, owner, area, member.personId)
+        for (member in seers(vaults, members, owner, area, scope.account.personId).filter { it.personId != owner }) {
+            val now = member.sees
+            // A key that is unknown or new gets nothing. Taking away works always.
             val can = member.trust != KeyTrust.NO_KEYS && member.trust != KeyTrust.CHANGED && busy == null
             Column(Modifier.fillMaxWidth().padding(vertical = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
@@ -324,9 +345,12 @@ private fun ShareSheet(
                             onChange()
                         }
                     }, enabled = busy == null)
-                } else if (member.trust != KeyTrust.NO_KEYS) {
+                    if (now != Sees.Nothing) SideButton(stringResource(R.string.health_take_out), { set(member.personId, now, Sees.Nothing) }, enabled = busy == null)
+                } else if (member.trust == KeyTrust.NO_KEYS) {
+                    if (now != Sees.Nothing) SideButton(stringResource(R.string.health_take_out), { set(member.personId, now, Sees.Nothing) }, enabled = busy == null)
+                } else {
                     Choices(null) {
-                        Choice(stringResource(R.string.health_sees_nothing), now == Sees.Nothing, { if (can) set(member.personId, now, Sees.Nothing) })
+                        Choice(stringResource(R.string.health_sees_nothing), now == Sees.Nothing, { set(member.personId, now, Sees.Nothing) })
                         if (area == HealthArea.CYCLE) Choice(stringResource(R.string.health_sees_forecast), now == Sees.Forecast, { if (can) set(member.personId, now, Sees.Forecast) })
                         Choice(stringResource(R.string.health_sees_all), now == Sees.Everything, { if (can) set(member.personId, now, Sees.Everything) })
                     }

@@ -33,7 +33,10 @@ class KeystoreSecureStore(context: Context) : SecureStore {
         if (bytes.size <= IV_BYTES) return@guarded null
         try {
             val cipher = Cipher.getInstance(TRANSFORMATION)
-            cipher.init(Cipher.DECRYPT_MODE, masterKey(), GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
+            // Reading never makes a key: a new one could open nothing and
+            // would stand in the way of the old one, should it come back.
+            val master = keyStore().getKey(ALIAS, null) as? SecretKey ?: return@guarded null
+            cipher.init(Cipher.DECRYPT_MODE, master, GCMParameterSpec(TAG_BITS, bytes, 0, IV_BYTES))
             cipher.updateAAD(key.toByteArray())
             String(cipher.doFinal(bytes, IV_BYTES, bytes.size - IV_BYTES), Charsets.UTF_8)
         } catch (e: AEADBadTagException) {
@@ -42,7 +45,6 @@ class KeystoreSecureStore(context: Context) : SecureStore {
             // among these values is the only key to somebody's records.
             null
         } catch (e: KeyPermanentlyInvalidatedException) {
-            keyStore().deleteEntry(ALIAS)
             null
         }
     }
@@ -50,7 +52,12 @@ class KeystoreSecureStore(context: Context) : SecureStore {
     @Synchronized
     override fun set(key: String, value: String) = guarded {
         val cipher = Cipher.getInstance(TRANSFORMATION)
-        cipher.init(Cipher.ENCRYPT_MODE, masterKey())
+        try {
+            cipher.init(Cipher.ENCRYPT_MODE, masterKey())
+        } catch (e: KeyPermanentlyInvalidatedException) {
+            keyStore().deleteEntry(ALIAS)
+            cipher.init(Cipher.ENCRYPT_MODE, masterKey())
+        }
         cipher.updateAAD(key.toByteArray())
         val sealed = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
         // `commit`, not `apply`: when this returns, the value is on disk.

@@ -155,6 +155,13 @@ class ScreensTest {
     @Test fun cycleDay() = shot("health-cycle-day", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); tap("Mehr zu heute"); see("Beschwerden") }
     @Test fun medication() = shot("health-medication", route = "health_illness") { openHealth(); tap("Medikament hinzu"); see("Wen erinnern") }
     @Test fun healthChild() = shot("health-child", route = "health_overview/privacy") { openHealth(); tap("Gesundheit einrichten"); see("Wer kümmert") }
+    @Test fun signOut() = shot("sign-out", route = "health_overview/privacy") {
+        openHealth()
+        see("Codes vergleichen")
+        compose.onAllNodesWithText("Eingang")[0].performClick()
+        tap("Abmelden")
+        see("Schlüssel auf Papier")
+    }
     @Test fun healthCheck() = shot("health-check", route = "health_overview/privacy") { openHealth(); tap("Codes vergleichen"); see("Setzt euch") }
     @Test fun inbox() = shot("inbox", route = "inbox") { see("Konto") }
     @Test fun add() = shot("add") { see("Ada"); described("Neu").performClick(); see("Was ist zu tun") }

@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -145,7 +146,11 @@ fun UiState.moduleOf(section: String): String? = menu.firstOrNull { section in i
 fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account) {
     val household = state.household
     if (household == null) {
-        LaFamiliaTheme { NoHousehold(state, account, onFound = model::foundHousehold, onJoin = model::join, onSignOut = model::signOut) }
+        var leaving by rememberSaveable { mutableStateOf(false) }
+        LaFamiliaTheme {
+            NoHousehold(state, account, onFound = model::foundHousehold, onJoin = model::join, onSignOut = { leaving = true })
+            if (leaving) SignOutSheet(model, state, onDismiss = { leaving = false })
+        }
         return
     }
     val nav = rememberNav()

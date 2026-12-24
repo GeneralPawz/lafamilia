@@ -14,8 +14,10 @@ import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -23,8 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import io.generalpawz.lafamilia.AppModel
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.UiState
+import io.generalpawz.lafamilia.core.HealthState
 import io.generalpawz.lafamilia.core.ServerInfo
 import io.generalpawz.lafamilia.platform.rememberLocalNetworkQuestion
 import io.generalpawz.lafamilia.ui.kit.Avatar
@@ -40,6 +44,7 @@ import io.generalpawz.lafamilia.ui.kit.QuietButton
 import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
+import io.generalpawz.lafamilia.ui.kit.SwitchLine
 import io.generalpawz.lafamilia.ui.kit.groupShape
 import io.generalpawz.lafamilia.ui.kit.section
 import io.generalpawz.lafamilia.ui.tasks.checks
@@ -91,21 +96,51 @@ fun InboxPage(scope: Scope, server: ServerInfo) {
             )
         }
     }
-    if (leaving) {
-        Sheet(
-            stringResource(R.string.shell_sign_out_question),
-            onDismiss = { leaving = false },
-            save = stringResource(R.string.app_sign_out),
-            onSave = { leaving = false; scope.model.signOut() },
-        ) {
-            Text(stringResource(R.string.shell_sign_out_text), style = MaterialTheme.typography.bodyLarge)
-            if (state.waiting > 0) {
-                Text(
-                    pluralStringResource(R.plurals.shell_sign_out_waiting, state.waiting, state.waiting.toString()),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = Look.states.alarm.text,
-                )
-            }
+    if (leaving) SignOutSheet(scope.model, state, onDismiss = { leaving = false })
+}
+
+/**
+ * Asks before signing out, and says what goes with it. The key to one's
+ * health entries is on this phone and on paper only: without the paper
+ * they would be gone for good, so that needs a second yes.
+ */
+@Composable
+fun SignOutSheet(model: AppModel, state: UiState, onDismiss: () -> Unit) {
+    // `null` until it is known: nobody signs out before.
+    var sealed by remember { mutableStateOf<HealthState?>(null) }
+    var known by remember { mutableStateOf(false) }
+    var sure by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        sealed = model.health()
+        known = true
+    }
+    val keyHere = sealed is HealthState.Locked || sealed is HealthState.Unlocked
+    // Locked, the phone does not tell: then the person has to know.
+    val onPaper = (sealed as? HealthState.Unlocked)?.recoveryConfirmed != false
+    Sheet(
+        stringResource(R.string.shell_sign_out_question),
+        onDismiss,
+        save = stringResource(R.string.app_sign_out),
+        canSave = known && (!keyHere || sure),
+        onSave = {
+            onDismiss()
+            model.signOut()
+        },
+    ) {
+        Text(stringResource(R.string.shell_sign_out_text), style = MaterialTheme.typography.bodyLarge)
+        if (state.waiting > 0) {
+            Text(
+                pluralStringResource(R.plurals.shell_sign_out_waiting, state.waiting, state.waiting.toString()),
+                style = MaterialTheme.typography.bodyLarge,
+                color = Look.states.alarm.text,
+            )
+        }
+        if (keyHere) {
+            Text(
+                stringResource(if (onPaper) R.string.health_sign_out else R.string.health_sign_out_no_paper),
+                style = MaterialTheme.typography.bodyLarge, color = Look.states.alarm.text,
+            )
+            SwitchLine(stringResource(if (onPaper) R.string.health_sign_out_have_it else R.string.health_sign_out_lose_it), sure, { sure = it })
         }
     }
 }

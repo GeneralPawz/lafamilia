@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreException
+import io.generalpawz.lafamilia.core.HealthState
 import io.generalpawz.lafamilia.core.HomePlan
 import io.generalpawz.lafamilia.core.HouseholdInfo
 import io.generalpawz.lafamilia.core.ImportedEntry
@@ -128,6 +129,13 @@ class AppModel(app: Application) : AndroidViewModel(app) {
     fun finishSignIn(callback: String) = run(Busy.SigningIn, always = true) {
         it.finishSignIn(callback)
         exchange(it)
+    }
+
+    /** How the person's health keys stand on this phone, unlocked if nothing more is asked for; `null` when that is not known. */
+    suspend fun health(): HealthState? = try {
+        onCore { core -> core.healthState().let { if (it is HealthState.Locked && !core.healthPrefs().askToUnlock) core.healthUnlock() else it } }
+    } catch (_: CoreException) {
+        null
     }
 
     fun signOut() = run(Busy.Working) {
@@ -327,6 +335,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (left == 0L || SystemClock.elapsedRealtime() - left < AWAY) return
         try {
             onCore { if (it.healthPrefs().askToUnlock) it.healthLock() }
+            // At once, not after the next exchange: what was open must not stay on screen.
+            show()
         } catch (_: CoreException) {
         }
     }
