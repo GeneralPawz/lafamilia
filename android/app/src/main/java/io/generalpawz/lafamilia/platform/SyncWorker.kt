@@ -32,6 +32,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
             core.sync()
             // What others planned rings on this phone too.
             Reminders.plan(applicationContext, core)
+            News.tell(applicationContext, core)
             Widgets.update(applicationContext)
             Result.success()
         } catch (_: CoreException.Offline) {

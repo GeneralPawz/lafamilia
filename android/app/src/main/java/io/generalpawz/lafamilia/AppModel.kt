@@ -22,6 +22,7 @@ import io.generalpawz.lafamilia.platform.SyncWorker
 import io.generalpawz.lafamilia.platform.Widgets
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -280,6 +281,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
         } finally {
             left = SystemClock.elapsedRealtime()
+            // What is there now the person has had before them.
+            withContext(NonCancellable) { quietly { core, space -> core.newsSeen(space, today()) } }
             if (_state.value.waiting > 0) SyncWorker.soon(app)
         }
     }

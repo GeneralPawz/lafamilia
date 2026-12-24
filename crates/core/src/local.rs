@@ -644,6 +644,11 @@ impl Local {
         })
     }
 
+    /// This phone as the stamps of its edits name it.
+    pub fn device(&self) -> Result<u64, CoreError> {
+        self.with(|conn| Ok(clock(conn)?.device()))
+    }
+
     /// The latest stamp the server takes at this moment.
     pub fn latest_millis(&self, wall_millis: u64) -> Result<u64, CoreError> {
         self.with(|conn| Ok(corrected(conn, wall_millis)?.saturating_add(MAX_DRIFT_MILLIS)))

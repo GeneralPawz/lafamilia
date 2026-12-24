@@ -25,6 +25,7 @@ mod kitchen;
 mod lists;
 mod local;
 mod nav;
+mod news;
 mod outside;
 mod photos;
 mod platform;
@@ -90,6 +91,7 @@ pub use crate::lists::{
 };
 use crate::local::Local;
 pub use crate::nav::{NavModule, navigation};
+pub use crate::news::{NewsItem, NewsKind};
 pub use crate::outside::{
     OutsideDraft, OutsideInfo, OutsidePreview, OutsidePreviewEntry, OutsideProblem, outside_icons,
 };
@@ -694,6 +696,7 @@ impl Core {
         self.local.remove(family::KEY_HOUSEHOLDS)?;
         self.local.remove(family::KEY_PENDING_INVITATION)?;
         self.local.remove(KEY_ACCOUNT)?;
+        self.local.remove(news::KEY_TOLD)?;
         self.local.remove(KEY_PENDING)?;
         self.secrets.remove(SECRET_VERIFIER.to_owned())?;
         self.secrets.remove(SECRET_REFRESH.to_owned())?;
