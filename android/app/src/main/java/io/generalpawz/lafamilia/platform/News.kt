@@ -32,6 +32,11 @@ object News {
         }
     }
 
+    private fun id(kind: NewsKind, what: String) = "$kind$what".hashCode()
+
+    /** The task rings now: that it is new need not be said beside it. */
+    fun rings(context: Context, task: String) = NotificationManagerCompat.from(context).cancel(id(NewsKind.TASK_GIVEN, task))
+
     private fun show(context: Context, item: NewsItem, by: String?) {
         val somebody = by ?: context.getString(R.string.folks_somebody)
         val (title, route) = when (item.kind) {
@@ -41,7 +46,7 @@ object News {
         }
         val manager = NotificationManagerCompat.from(context)
         manager.createNotificationChannel(NotificationChannel(CHANNEL, context.getString(R.string.shell_news), NotificationManager.IMPORTANCE_DEFAULT))
-        val id = "${item.kind}${item.id}".hashCode()
+        val id = id(item.kind, item.id)
         val open = PendingIntent.getActivity(
             context, id,
             Intent(context, MainActivity::class.java).putExtra(MainActivity.ROUTE, route).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),

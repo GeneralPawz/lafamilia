@@ -156,6 +156,7 @@ object Reminders {
         }
         try {
             manager.notify(id, builder.build())
+            if (reminder.kind == AgendaKind.TASK) News.rings(context, reminder.id)
         } catch (_: SecurityException) {
             // Taken back between the question and now.
         }
