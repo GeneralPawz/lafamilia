@@ -549,6 +549,13 @@ fn shown(status: StatusCode, markup: Markup) -> Response {
         HeaderValue::from_static("noindex, nofollow"),
     );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    // Under "no-referrer" a browser posts the page's forms with `Origin:
+    // null`, which is refused as another site's would be. The address, which
+    // is the key to the list, still goes to no other site.
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     response
 }
 

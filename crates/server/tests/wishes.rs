@@ -460,7 +460,7 @@ async fn the_page_is_private_and_stays_out_of_search_engines() {
     let (_, url, _) = w.link().await;
     let seen = Visitor::new().get(&url, None).await;
     assert_eq!(seen.headers["cache-control"], "no-store");
-    assert_eq!(seen.headers["referrer-policy"], "no-referrer");
+    assert_eq!(seen.headers["referrer-policy"], "same-origin");
     assert_eq!(seen.headers["x-robots-tag"], "noindex, nofollow");
     assert_eq!(seen.headers["x-content-type-options"], "nosniff");
     assert_eq!(
@@ -641,7 +641,7 @@ async fn a_wrong_a_revoked_and_a_dead_link_are_answered_alike() {
     for seen in [&ended, &unknown, &nonsense, &too_long, &other_kind] {
         assert_eq!(seen.status, 404);
         assert_eq!(seen.headers["cache-control"], "no-store");
-        assert_eq!(seen.headers["referrer-policy"], "no-referrer");
+        assert_eq!(seen.headers["referrer-policy"], "same-origin");
         assert_eq!(seen.body, ended.body);
     }
 
