@@ -242,7 +242,7 @@ class SensorTest : Phone() {
         assertEquals("a workout was doubled", 1, after.workouts.size)
         assertEquals("a sleep was doubled", 1, after.sleeps.size)
         assertEquals("a day of steps was doubled", 1, after.steps.size)
-        assertEquals(listOf(WEIGHT_FIRST.toUInt(), WEIGHT_SECOND.toUInt()), after.weights.map { it.grams }.sorted())
+        assertEquals(listOf(WEIGHT_FIRST.toUInt(), WEIGHT_SECOND.toUInt()).sorted(), after.weights.map { it.grams }.sorted())
         // A third time, with nothing new at all.
         openHealth("health_fitness")
         SystemClock.sleep(8_000)

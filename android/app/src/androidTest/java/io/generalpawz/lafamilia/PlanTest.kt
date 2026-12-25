@@ -316,7 +316,8 @@ class PlanTest {
         openPlan()
         // Flur is narrower on this plan than a thumb reaches to both sides: a touch in its middle is Flur all the same.
         val flur = room("Flur")
-        frame("Flur").let { note("Flur at scale ${it.scale}, touched at ${it.x((flur.left() + flur.right()) / 2)} ${it.y(flur.bottom() - 60)}"); device.click(it.x((flur.left() + flur.right()) / 2), it.y(flur.bottom() - 60)) }
+        // (Android widens so narrow a node to a thumb's width, so the scale is measured on a large room.)
+        frame("Wohnen").let { note("Flur at scale ${it.scale}, touched at ${it.x((flur.left() + flur.right()) / 2)} ${it.y(flur.bottom() - 60)}"); device.click(it.x((flur.left() + flur.right()) / 2), it.y(flur.bottom() - 60)) }
         see(By.text("Möbel"))
         see(By.text("Flur"))
         // A wall: the right wall of Wohnen, a metre outwards.
