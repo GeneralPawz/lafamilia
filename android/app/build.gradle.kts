@@ -53,6 +53,11 @@ android {
             // The screens run on this machine's JVM with the core built for
             // this machine, and show the demo family.
             all {
+                // Each class in a process of its own. Robolectric and a plain
+                // test load the bindings by two class loaders, while the core
+                // is there once a process and calls back to whichever came
+                // last: the other one's network would never answer.
+                it.setForkEvery(1)
                 it.systemProperty("jna.library.path", rootDir.resolve("../target/debug").canonicalPath)
                 it.systemProperty("lafamilia.demo", rootDir.resolve("../demo/family.json").canonicalPath)
                 it.systemProperty("user.timezone", "Europe/Berlin")

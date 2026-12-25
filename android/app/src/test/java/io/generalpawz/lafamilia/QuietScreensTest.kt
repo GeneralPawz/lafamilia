@@ -165,9 +165,9 @@ class QuietScreensTest {
     }
 
     /** Opened with the key of an attack that is a minute old, as from the widget or the Migraine page: the start can be taken back. */
-    @Test fun byMistake() = shot("quiet-by-mistake", prepare = { startAttack(it, 1) }) { _, _ -> see("Aus Versehen gestartet") }
-    @Test fun byMistakeNight() = shot("quiet-by-mistake-night", night = true, prepare = { startAttack(it, 1) }) { _, _ -> see("Aus Versehen gestartet") }
-    @Test fun byMistakeLarge() = shot("quiet-large-by-mistake", large = true, prepare = { startAttack(it, 1) }) { _, _ -> see("Started by mistake") }
+    @Test fun byMistake() = shot("quiet-by-mistake", prepare = { startAttack(it, 1) }) { _, _ -> see("Aus Versehen?") }
+    @Test fun byMistakeNight() = shot("quiet-by-mistake-night", night = true, prepare = { startAttack(it, 1) }) { _, _ -> see("Aus Versehen?") }
+    @Test fun byMistakeLarge() = shot("quiet-large-by-mistake", large = true, prepare = { startAttack(it, 1) }) { _, _ -> see("By mistake?") }
 
     /** Somebody in the first weeks has one medicine: another one can be noted all the same. */
     @Test fun oneMedicine() = shot("quiet-one-medicine", diary = false, prepare = { core ->

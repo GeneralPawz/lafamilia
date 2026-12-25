@@ -612,7 +612,7 @@ private fun UndoLine(undo: Undo, onUndo: () -> Unit) {
     ) {
         Text(
             // The words of a start by mistake are read when drawn, so that they follow the language of the screen.
-            stringResource(R.string.health_quiet_last_dose, if (undo.mistake) stringResource(R.string.health_quiet_by_mistake) else undo.what, clock(undo.at)),
+            if (undo.mistake) stringResource(R.string.health_quiet_by_mistake, clock(undo.at)) else stringResource(R.string.health_quiet_last_dose, undo.what, clock(undo.at)),
             style = MaterialTheme.typography.titleMedium,
             color = Look.tones.ink,
             modifier = Modifier.weight(1f).padding(vertical = Space.m),
