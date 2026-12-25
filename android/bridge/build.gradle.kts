@@ -38,3 +38,21 @@ dependencies {
     // The plain jar carries the native part for desktop systems.
     testImplementation(libs.jna)
 }
+
+// The bindings and the core are built apart. An app whose core is older than
+// its bindings builds, and ends as soon as it starts. This finds a function
+// that is missing, not one whose parameters changed: `make android` builds both.
+val checkCore = tasks.register("checkCore") {
+    val bindings = fileTree("src/generated/kotlin")
+    val cores = fileTree("src/main/jniLibs") { include("**/liblafamilia_ffi.so") }
+    inputs.files(bindings, cores)
+    doLast {
+        val name = Regex("uniffi_lafamilia_core_(?:fn|checksum)_\\w+")
+        val wanted = bindings.files.flatMap { file -> name.findAll(file.readText()).map { it.value } }.toSet()
+        for (core in cores) {
+            val missing = wanted - name.findAll(core.readText(Charsets.ISO_8859_1)).map { it.value }.toSet()
+            if (missing.isNotEmpty()) throw GradleException("${core.parentFile.name}: the core is older than its bindings (no ${missing.first()}); run `make android`")
+        }
+    }
+}
+tasks.matching { it.name.startsWith("merge") && it.name.endsWith("JniLibFolders") }.configureEach { dependsOn(checkCore) }

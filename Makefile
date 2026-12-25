@@ -50,7 +50,7 @@ android-test: bindings ## Test the bindings on this machine's JVM
 shots: bindings ## Draw every screen with the demo family into android/app/build/shots; ONLY=part of a name
 	cd android && ./gradlew --console=plain :app:testDebugUnitTest --rerun -Pshots=$(ONLY)
 
-install: ## Install the debug app on the phone that ANDROID_SERIAL names
+install: android ## Build the debug app and install it on the phone that ANDROID_SERIAL names
 	$(ADB) install -r $(APK)
 
 dev: ## Start a server for development with a test identity provider (Dex)
