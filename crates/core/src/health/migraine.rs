@@ -1584,6 +1584,9 @@ pub struct ReportDose {
 pub struct ReportAttack {
     pub start: i64,
     pub end: Option<i64>,
+    /// No end, on purpose: somebody said it is not known. Without it, an
+    /// attack with no end was never said to be over.
+    pub end_unknown: bool,
     pub zone: String,
     pub first_day: String,
     pub last_day: String,
@@ -1621,8 +1624,12 @@ pub struct MigraineReport {
     pub months: Vec<MigraineMonth>,
     /// Per medicine, the most days first.
     pub medicines: Vec<MigraineMedicineFigures>,
-    /// Attacks of the range that have no said end.
+    /// Attacks of the range whose end nobody said and nobody said was not
+    /// known: it was never asked, or never answered.
     pub without_end: u32,
+    /// Attacks of the range whose end somebody said they do not know: that
+    /// is an answer, not a gap.
+    pub end_unknown: u32,
     /// The oldest first.
     pub lines: Vec<ReportAttack>,
 }
@@ -1807,13 +1814,21 @@ fn report_of(
                 effects: m.effects.into(),
             })
             .collect(),
-        without_end: u32::try_from(began.iter().filter(|a| a.end.is_none()).count())
+        without_end: u32::try_from(
+            began
+                .iter()
+                .filter(|a| a.end.is_none() && !a.end_unknown)
+                .count(),
+        )
+        .unwrap_or(u32::MAX),
+        end_unknown: u32::try_from(began.iter().filter(|a| a.end_unknown).count())
             .unwrap_or(u32::MAX),
         lines: began
             .iter()
             .map(|a| ReportAttack {
                 start: a.start,
                 end: a.end,
+                end_unknown: a.end_unknown,
                 zone: a.zone.clone(),
                 first_day: a.first_day.to_string(),
                 last_day: a.last_day.to_string(),
@@ -2173,6 +2188,32 @@ impl Core {
                 day = next;
             }
             Ok(found)
+        })
+    }
+
+    /// Every dose of the days `from..=to` (at most 400), by the day in the
+    /// zone it was noted in, the oldest first: also those that belong to no
+    /// attack, so that a wrong one can be found, changed and deleted. Empty
+    /// while the diary is off.
+    pub fn migraine_doses(
+        &self,
+        person: String,
+        from: String,
+        to: String,
+    ) -> Result<Vec<MigraineDoseInfo>, CoreError> {
+        let (from, to) = range(&from, &to)?;
+        self.unlocked(|session, stored| {
+            let diary = self.diary_for(session, stored, &person, false)?;
+            if !diary.enabled() {
+                return Ok(Vec::new());
+            }
+            let mut doses: Vec<mm::Dose> = diary
+                .doses()
+                .into_iter()
+                .filter(|d| local_day_of(d).is_some_and(|day| (from..=to).contains(&day)))
+                .collect();
+            doses.sort_by(|a, b| a.at.cmp(&b.at).then_with(|| a.id.cmp(&b.id)));
+            Ok(doses.iter().map(|d| dose_info(d, false)).collect())
         })
     }
 

@@ -2809,3 +2809,127 @@ async fn somebody_who_only_reads_cannot_turn_the_diary_on_and_a_stranger_is_not_
     assert!(hers.usable);
     assert!(!hers.can_turn_on, "a reader writes nothing");
 }
+
+#[tokio::test]
+async fn every_dose_of_a_range_is_listed_also_outside_an_attack_and_can_be_changed_and_deleted() {
+    let (_family, rosa, me) = rosa_on().await;
+    let day = "2026-12-10";
+    let (from, to) = (day.to_owned(), plus(day, 1));
+    assert!(
+        rosa.core
+            .migraine_doses(me.clone(), from.clone(), to.clone())
+            .unwrap()
+            .is_empty()
+    );
+    // One in an attack, one alone, one on the day after, one far outside.
+    rosa.core
+        .save_migraine_attack(
+            me.clone(),
+            AttackDraft {
+                start: Some(at(day, "08:00")),
+                end: Some(at(day, "12:00")),
+                zone: Some(ZONE.to_owned()),
+                ..draft()
+            },
+        )
+        .unwrap();
+    let inside = save_dose(&rosa, &me, at(day, "09:00"));
+    let alone = save_dose(&rosa, &me, at(day, "20:00"));
+    let next = save_dose(&rosa, &me, at(&plus(day, 1), "07:00"));
+    save_dose(&rosa, &me, at(&plus(day, -30), "07:00"));
+    let found = rosa
+        .core
+        .migraine_doses(me.clone(), from.clone(), to.clone())
+        .unwrap();
+    assert_eq!(
+        found.iter().map(|d| &d.id).collect::<Vec<_>>(),
+        [&inside, &alone, &next]
+    );
+    // One day only.
+    let one = rosa
+        .core
+        .migraine_doses(me.clone(), day.to_owned(), day.to_owned())
+        .unwrap();
+    assert_eq!(one.len(), 2);
+    assert_eq!(one[0].name, "Ibuprofen");
+
+    // The one that stands alone is wrong: it is changed, then deleted.
+    let mut again = dose_draft("", at(day, "21:00"));
+    again.id = alone.clone();
+    again.name = "Paracetamol".to_owned();
+    rosa.core.save_migraine_dose(me.clone(), again).unwrap();
+    let found = rosa
+        .core
+        .migraine_doses(me.clone(), from.clone(), to.clone())
+        .unwrap();
+    assert_eq!(found[1].name, "Paracetamol");
+    rosa.core.delete_migraine_dose(me.clone(), alone).unwrap();
+    assert_eq!(
+        rosa.core
+            .migraine_doses(me.clone(), from.clone(), to.clone())
+            .unwrap()
+            .len(),
+        2
+    );
+    // A range that is not one, or too long.
+    assert!(is_invalid(rosa.core.migraine_doses(
+        me.clone(),
+        to.clone(),
+        from.clone()
+    )));
+    assert!(is_invalid(rosa.core.migraine_doses(
+        me.clone(),
+        "2020-01-01".to_owned(),
+        "2026-12-31".to_owned()
+    )));
+    // Off: nothing.
+    rosa.core.migraine_turn_off(me.clone()).unwrap();
+    assert!(rosa.core.migraine_doses(me, from, to).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_report_tells_an_end_that_is_not_known_from_one_that_was_never_said() {
+    let (_family, rosa, me) = rosa_on().await;
+    let day = "2026-12-10";
+    let save = |offset: i64, end: Option<&str>, unknown: bool| {
+        rosa.core
+            .save_migraine_attack(
+                me.clone(),
+                AttackDraft {
+                    start: Some(at(&plus(day, offset), "06:00")),
+                    end: end.map(|end| at(&plus(day, offset), end)),
+                    end_unknown: unknown.then_some(true),
+                    zone: Some(ZONE.to_owned()),
+                    ..draft()
+                },
+            )
+            .unwrap();
+    };
+    save(0, Some("07:00"), false);
+    save(2, None, true);
+    save(4, None, false);
+    save(6, None, false);
+    let report = rosa
+        .core
+        .migraine_report(
+            me.clone(),
+            plus(day, -1),
+            plus(day, 7),
+            at(&plus(day, 8), "12:00"),
+            ZONE.to_owned(),
+            false,
+            false,
+        )
+        .unwrap();
+    assert_eq!(report.attacks, 4);
+    assert_eq!((report.without_end, report.end_unknown), (2, 1));
+    let marks: Vec<(bool, bool)> = report
+        .lines
+        .iter()
+        .map(|line| (line.end.is_some(), line.end_unknown))
+        .collect();
+    assert_eq!(
+        marks,
+        [(true, false), (false, true), (false, false), (false, false)]
+    );
+}
