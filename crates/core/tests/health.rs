@@ -6841,3 +6841,96 @@ async fn after_a_total_loss_the_other_parents_set_up_is_taken_when_the_old_copy_
     assert!(rosa.notes(&new).contains("new"));
     assert!(problems_of(&rosa, &max).iter().all(|(_, p)| p.is_none()));
 }
+
+// --- the sixth look: what the hostile server found ---------------------------------
+
+/// A person erased an area on purpose and a new vault was made; then the
+/// server was restored from before that. The erased vault is listed again
+/// and stood in the way of the new one for good (`vaults_exist`).
+#[tokio::test]
+async fn an_area_erased_on_purpose_is_erased_again_when_the_server_comes_back_from_before() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    back_up_all(&family.server).await;
+    let erased = rosa.vault(&me, HealthArea::Fitness).id;
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Fitness)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    rosa.sync().await;
+    let new = rosa.vault(&me, HealthArea::Fitness);
+    assert_ne!(new.id, erased);
+    rosa.write(&new, "weight", "after the erase");
+    rosa.sync().await;
+    restore_all(&family.server).await;
+    rosa.core.health_refresh().await.unwrap();
+    assert!(listed(&family, &rosa).await.iter().any(|v| v.id == erased));
+    assert!(
+        problems_of(&rosa, &me)
+            .contains(&(Some(HealthArea::Fitness), Some(HealthProblem::Missing)))
+    );
+    rosa.core.health_restore_vaults(me.clone()).await.unwrap();
+    rosa.sync().await;
+    rosa.core.health_refresh().await.unwrap();
+    let back = listed(&family, &rosa).await;
+    assert!(back.iter().all(|v| v.id != erased), "erased again");
+    assert!(back.iter().any(|v| v.id == new.id));
+    assert!(problems_of(&rosa, &me).iter().all(|(_, p)| p.is_none()));
+    assert!(
+        rosa.notes(&rosa.vault(&me, HealthArea::Fitness))
+            .contains("after the erase")
+    );
+}
+
+/// What the phone erased is told to a phone that is linked afterwards.
+#[tokio::test]
+async fn the_memory_of_an_erase_goes_with_a_link() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    back_up_all(&family.server).await;
+    let erased = rosa.vault(&me, HealthArea::Fitness).id;
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Fitness)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    rosa.sync().await;
+    let two = linked(&family, &rosa).await;
+    restore_all(&family.server).await;
+    two.core.health_refresh().await.unwrap();
+    two.core.health_restore_vaults(me.clone()).await.unwrap();
+    assert!(listed(&family, &two).await.iter().all(|v| v.id != erased));
+}
+
+/// Only what this phone erased is erased again: a vault another keeper of a
+/// child erased on purpose is not deleted by the phone that did not.
+#[tokio::test]
+async fn a_vault_another_keeper_erased_is_not_erased_again_by_this_phone() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    back_up_all(&family.server).await;
+    let erased = ben.vault(&tom, ILL).id;
+    ben.core
+        .health_delete_vault(tom.clone(), ILL)
+        .await
+        .unwrap();
+    ben.core.health_refresh().await.unwrap();
+    ben.core
+        .health_set_up_child(tom.clone(), vec![rosa.id()])
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa, &ben]).await;
+    restore_all(&family.server).await;
+    everybody_refreshes(&[&rosa, &ben]).await;
+    // Rosa did not erase it: whatever she does, the vault stays listed.
+    let _ = rosa.core.health_restore_vaults(tom.clone()).await;
+    assert!(listed(&family, &rosa).await.iter().any(|v| v.id == erased));
+    // Ben did: he erases it again, and the child's vaults are whole.
+    ben.core.health_restore_vaults(tom.clone()).await.unwrap();
+    assert!(listed(&family, &ben).await.iter().all(|v| v.id != erased));
+    ben.core.health_refresh().await.unwrap();
+    assert!(problems_of(&ben, &tom).iter().all(|(_, p)| p.is_none()));
+}

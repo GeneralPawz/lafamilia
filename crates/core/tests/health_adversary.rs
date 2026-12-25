@@ -111,17 +111,6 @@ const OPEN_INVARIANTS: [&str; 4] = [
     "3 NO SILENT LOSS (linked phone)",
 ];
 
-/// What the fixes of review 5 left: a phone that erased a vault cannot get
-/// another one for the area when the server is restored from before the
-/// erase (`vaults_exist`, and the erased vault is in its `gone`), found by
-/// this adversary. While `true`, block 12 is left out and `ways.rs` does not
-/// call that dead end; set it to `false` when that is fixed.
-const ERASER_STUCK: bool = true;
-
-pub fn eraser_stuck() -> bool {
-    ERASER_STUCK && std::env::var("LAFAMILIA_ADVERSARY_OPEN").is_err()
-}
-
 fn fixed() -> bool {
     FIXED || std::env::var("LAFAMILIA_ADVERSARY_OPEN").is_ok()
 }
@@ -622,8 +611,7 @@ impl Rng {
                 || (which == 2 && without("erased"))
                 || (which == 5 && without("burst"))
                 || (which == 6 && without("fork"))
-                || (OPEN_BLOCKS.contains(&which) && !fixed())
-                || (which == 12 && eraser_stuck()))
+                || (OPEN_BLOCKS.contains(&which) && !fixed()))
         {
             which = self.below(u64::from(BLOCKS));
         }

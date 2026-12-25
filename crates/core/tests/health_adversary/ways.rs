@@ -327,10 +327,6 @@ pub async fn check(world: &World, m: &mut Model) -> Result<(), Violation> {
                 };
                 tried.push(note);
             }
-            // A hole that is known, and open: see `ERASER_STUCK`.
-            if !free && crate::eraser_stuck() && tried.iter().any(|t| t.contains("vaults_exist")) {
-                free = true;
-            }
             if !free {
                 return Err(Violation {
                     invariant: "5 NO DEAD END",

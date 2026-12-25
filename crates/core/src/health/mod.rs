@@ -315,6 +315,13 @@ pub(crate) struct Pins {
     /// taken again.
     #[serde(default)]
     pub gone: BTreeSet<String>,
+    /// Of those in `gone`, the vaults this person erased on the server on
+    /// purpose (`health_delete_vault`), as against those they only let go of
+    /// on the phone. A server restored from before lists them again, and
+    /// bringing back deletes them once more. An older phone's memory has
+    /// none.
+    #[serde(default)]
+    pub erased: BTreeSet<String>,
     /// Who kept the vaults of each person last, and with which keys, also
     /// when the vaults themselves are forgotten: so that forgetting never
     /// leads back to a first contact. Only `health_forget_person` lets go.
@@ -546,6 +553,7 @@ impl Pins {
             self.keepers_of.entry(person).or_insert(keepers);
         }
         self.gone.extend(other.gone);
+        self.erased.extend(other.erased);
         for vault in &self.gone {
             self.vaults.remove(vault);
         }

@@ -41,6 +41,8 @@ struct LinkPayload {
     vaults: BTreeMap<String, super::VaultMemory>,
     gone: BTreeSet<String>,
     #[serde(default)]
+    erased: BTreeSet<String>,
+    #[serde(default)]
     keepers_of: BTreeMap<String, BTreeMap<String, String>>,
 }
 
@@ -646,6 +648,7 @@ impl Core {
             pins: payload.pins,
             vaults: payload.vaults,
             gone: payload.gone,
+            erased: payload.erased,
             keepers_of: payload.keepers_of,
             ..Pins::default()
         };
@@ -676,6 +679,7 @@ impl Core {
                 pins: stored.pins.pins.clone(),
                 vaults: stored.pins.vaults.clone(),
                 gone: stored.pins.gone.clone(),
+                erased: stored.pins.erased.clone(),
                 keepers_of: stored.pins.keepers_of.clone(),
             };
             let json =

@@ -1470,6 +1470,7 @@ impl Core {
         self.health_step(|_, stored| {
             stored.pins.vaults.remove(&id);
             stored.pins.gone.insert(id.clone());
+            stored.pins.erased.insert(id.clone());
             stored.kept.retain(|kept| kept.vault.id != id);
             self.local.forget_space(&id)
         })?;
@@ -1667,6 +1668,13 @@ impl Core {
                 .collect();
             Ok((of(HealthProblem::Missing), forked))
         })?;
+        // A server restored from before lists again what this phone erased
+        // on purpose, and the server counts it: a vault made since could not
+        // be brought back beside it. Erased once more, first; if that is
+        // refused, nothing else is done.
+        if !ids.is_empty() {
+            self.erase_again(&person).await?;
+        }
         let mut first = None;
         if !forked.is_empty() {
             let shown: Vaults = self.call("GET", health_paths::VAULTS, None::<&()>).await?;
@@ -1715,6 +1723,28 @@ impl Core {
 }
 
 impl Core {
+    /// Erases on the server the vaults of `person` that this phone erased on
+    /// purpose and that it lists again: the server was restored from before.
+    /// Only ids of this phone's own erasing: what another keeper erased, or
+    /// what this phone only let go of, is not touched. The server decides
+    /// whether this person may still erase it, and its refusal is returned.
+    async fn erase_again(&self, person: &str) -> Result<(), CoreError> {
+        let erased = self.unlocked(|_, stored| Ok(stored.pins.erased.clone()))?;
+        if erased.is_empty() {
+            return Ok(());
+        }
+        let shown: Vaults = self.call("GET", health_paths::VAULTS, None::<&()>).await?;
+        for vault in shown
+            .vaults
+            .iter()
+            .filter(|vault| vault.person_id == person && erased.contains(&vault.id))
+        {
+            self.call_empty("DELETE", &vault_path(&vault.id, ""))
+                .await?;
+        }
+        Ok(())
+    }
+
     /// One lost vault: copied into the vault that took its place, or made
     /// again.
     async fn restore_one(
