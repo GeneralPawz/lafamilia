@@ -48,7 +48,7 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
 
     companion object {
         private const val PERIODIC = "lafamilia-sync-periodic"
-        private const val SOON = "lafamilia-sync-soon"
+        internal const val SOON = "lafamilia-sync-soon"
         private const val MAX_ATTEMPTS = 5
 
         private fun online() = Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED)

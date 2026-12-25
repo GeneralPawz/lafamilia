@@ -350,10 +350,14 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         } finally {
             left = SystemClock.elapsedRealtime()
             // The core cannot lock on a timer: it learns when the app left, and the attack screen hides names two minutes later.
-            withContext(NonCancellable + Dispatchers.IO) { app.core.healthLeft(System.currentTimeMillis()) }
-            // What is there now the person has had before them.
-            withContext(NonCancellable) { quietly { core, space -> core.newsSeen(space, today()) } }
-            if (_state.value.waiting > 0) SyncWorker.soon(app)
+            // All of it in one block that cannot be cancelled: leaving the screen has already cancelled this coroutine, and
+            // coming back from another dispatcher would end it before the rest is done.
+            withContext(NonCancellable) {
+                withContext(Dispatchers.IO) { app.core.healthLeft(System.currentTimeMillis()) }
+                // What is there now the person has had before them.
+                quietly { core, space -> core.newsSeen(space, today()) }
+                if (_state.value.waiting > 0) SyncWorker.soon(app)
+            }
         }
     }
 
