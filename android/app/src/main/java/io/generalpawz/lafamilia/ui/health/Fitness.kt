@@ -1,6 +1,8 @@
 package io.generalpawz.lafamilia.ui.health
 
+import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,6 +41,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.HealthArea
@@ -242,12 +245,17 @@ private fun rememberConnect(scope: Scope, person: String): (@Composable () -> Un
             if (found.isNotEmpty()) scope.model.take(person, found)
         }
     }
-    val ask = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted -> if (granted.isNotEmpty()) allowed = true }
+    // Android stops asking after a few times "no": then only Health Connect's own page can change it.
+    var refused by rememberSaveable { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
+        if (granted.isNotEmpty()) allowed = true else refused = true
+    }
+    val settings = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { allowed = null }
     if (!mine || allowed != false) return null
     return {
         ListRow(
-            stringResource(R.string.health_connect), supporting = stringResource(R.string.health_connect_text), whole = true,
-            leading = { Badge(Icons.Filled.Watch) }, onClick = { ask.launch(HealthConnect.PERMISSIONS) }, modifier = Modifier.padding(top = Space.m),
+            stringResource(R.string.health_connect), supporting = stringResource(if (refused) R.string.health_connect_refused else R.string.health_connect_text), whole = true,
+            leading = { Badge(Icons.Filled.Watch) }, onClick = { if (refused) settings.launch(Intent(HealthConnectClient.ACTION_HEALTH_CONNECT_SETTINGS)) else ask.launch(HealthConnect.PERMISSIONS) }, modifier = Modifier.padding(top = Space.m),
         )
     }
 }
