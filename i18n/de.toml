@@ -968,6 +968,7 @@ odd_text = "Bei manchen Einträgen passt nicht, was der Server zeigt, zu dem, wa
 odd_look = "Ansehen"
 stranded = "Wer sich um diese Einträge gekümmert hat, ist nicht mehr im Haushalt. Du kannst sie noch lesen und die Gesundheit neu einrichten."
 stranded_erase = "Für alle löschen"
+erasable_text = "Dieses Handy kann die Einträge von {name} nicht öffnen, andere Handys in der Familie vielleicht schon. Frag dort zuerst nach. Löschst du sie, sind sie für alle weg, und du kannst die Gesundheit neu einrichten."
 set_up_elsewhere = "Die Gesundheit ist inzwischen von jemand anderem neu eingerichtet worden. Bitte die Person, dich dazuzunehmen. Was dieses Handy hat, bleibt solange hier."
 erased = "Jemand hat diese Einträge auf dem Server gelöscht. Auf diesem Handy bleiben sie, bis du sie auch hier löschst."
 stranded_text = "Die alten Einträge von {name} werden auf dem Server und auf allen Handys gelöscht. Das lässt sich nicht zurückholen."

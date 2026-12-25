@@ -969,6 +969,7 @@ odd_text = "For some entries, what the server shows does not fit what this phone
 odd_look = "Have a look"
 stranded = "Whoever looked after these entries is no longer in the household. You can still read them, and set up health anew."
 stranded_erase = "Delete for everybody"
+erasable_text = "This phone cannot open the entries of {name}, but other phones in the family may. Ask there first. If you delete them they are gone for everybody, and you can set up health anew."
 set_up_elsewhere = "Somebody else has set health up anew in the meantime. Ask them to add you. What this phone has stays here until then."
 erased = "Somebody deleted these entries on the server. They stay on this phone until you delete them here as well."
 stranded_text = "The old entries of {name} are deleted on the server and on every phone. That cannot be undone."

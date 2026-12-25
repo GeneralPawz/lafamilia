@@ -29,8 +29,8 @@ Everything works without a network and syncs when the server is in reach.
 
 **State:** early, and not released yet. The Android app and the server do
 the above. Health records, sealed so that the server cannot read them, work
-too, also when the server is restored from a backup. The iPhone app comes
-later, on the same core. The
+too; [docs/security.md](docs/security.md) says what they promise and what
+not. The iPhone app comes later, on the same core. The
 [issues](https://github.com/GeneralPawz/lafamilia/issues) say what is next.
 
 ## How it is built

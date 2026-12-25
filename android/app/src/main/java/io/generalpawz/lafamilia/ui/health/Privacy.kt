@@ -169,7 +169,9 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
                         }
                         if (vault.problem == HealthProblem.KEY_CHANGED) SideButton(stringResource(R.string.health_check), { checking = true })
                         // A key that is only on its way is no reason to delete anything.
-                        if (vault.problem in Leaves) QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm)
+                        if (vault.problem in Leaves && !vault.erasable) QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm)
+                        // The last way out for a child: gone for everybody, then set up anew.
+                        if (vault.erasable) QuietButton(stringResource(R.string.health_stranded_erase), { tidying = vault }, mood = Mood.Alarm)
                     }
                 },
             )
@@ -259,7 +261,7 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
         Sheet(stringResource(R.string.health_stranded_erase), onDismiss = { tidying = null }, save = stringResource(R.string.health_stranded_erase), onSave = {
             tidying = null
             scope.model.follow { core, _ -> core.healthEraseStranded(vault.personId) }
-        }) { Text(stringResource(R.string.health_stranded_text, vault.name.substringBefore(' ')), style = MaterialTheme.typography.bodyLarge) }
+        }) { Text(stringResource(if (vault.erasable) R.string.health_erasable_text else R.string.health_stranded_text, vault.name.substringBefore(' ')), style = MaterialTheme.typography.bodyLarge) }
     }
     forgetting?.let { vault ->
         var person by remember(vault) { mutableStateOf(false) }
