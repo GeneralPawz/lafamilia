@@ -90,6 +90,8 @@ private class DemoServer(private val household: Boolean) : Transport {
         val path = URI(request.url).path
         // The web outside the family: one waste calendar.
         if (request.url.startsWith("https://abfall.example.org/")) return HttpResponse(200u, listOf(HttpHeader("content-type", "text/calendar")), WASTE.toByteArray())
+        // A recipe page on the web, for the share menu's address.
+        if (request.url.startsWith("https://rezepte.example.org/")) return HttpResponse(200u, listOf(HttpHeader("content-type", "text/html; charset=utf-8")), RECIPE_PAGE.toByteArray())
         // Every photo has arrived already.
         if ("/blobs/" in path) return HttpResponse(200u, emptyList(), ByteArray(0))
         if (path.startsWith("/v1/keys") || path.startsWith("/v1/vaults")) {
@@ -192,6 +194,14 @@ private fun fill(core: Core) {
 /** Keeps a picture of `demo/photos` as the family's own and tells its name. */
 private fun photo(core: Core, name: String): String =
     core.addPhoto(SPACE, demoFile("photos/$name.jpg"))
+
+/** A recipe page as sites publish them: the recipe as JSON for search engines. */
+private val RECIPE_PAGE: String = """<html><head><title>Rote Linsensuppe</title>
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"Recipe","name":"Rote Linsensuppe","recipeYield":"4 Portionen","prepTime":"PT10M","totalTime":"PT30M",
+ "keywords":"Suppe, Linsen","recipeIngredient":["250 g rote Linsen","2 Zwiebeln","1 l Gemüsebrühe"],
+ "recipeInstructions":[{"@type":"HowToStep","text":"Zwiebeln anbraten."},{"@type":"HowToStep","text":"Linsen und Brühe dazugeben und 20 Minuten köcheln."}]}
+</script></head><body></body></html>"""
 
 /** A waste calendar as towns publish them. */
 private val WASTE: String = buildString {

@@ -21,6 +21,12 @@ fi
 
 "$adb" install -r -g android/app/build/outputs/apk/debug/app-debug.apk || exit 1
 "$adb" install -r -g android/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || exit 1
+# `-g` said yes to everything, health data included; the tests ask for that
+# through Android's own question (a yes that Health Connect did not hear of
+# keeps an app out of its sums), and taking it back from inside would end them.
+for kind in EXERCISE STEPS WEIGHT SLEEP; do
+  for way in READ WRITE; do "$adb" shell pm revoke "$id" "android.permission.health.${way}_$kind" || true; done
+done
 "$adb" shell rm -rf /data/local/tmp/lafamilia-shots /data/local/tmp/film
 "$adb" shell mkdir -p /data/local/tmp/film
 "$adb" logcat -c || true
