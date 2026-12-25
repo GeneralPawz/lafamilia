@@ -291,6 +291,13 @@ pub struct HealthVault {
     /// more. It can still be read by who has its key; an admin may erase it
     /// (`health_erase_stranded`), and the person can be set up anew beside it.
     pub stranded: bool,
+    /// A vault of a child that this phone does not believe (`Untrusted`, or
+    /// `KeyChanged` of who signed it), and that the server lists this person
+    /// as a keeper of: it blocks setting the child
+    /// up anew, and no keeper's phone that refuses it can use it. A keeper
+    /// who looks after the child may erase it for everybody
+    /// (`health_erase_stranded`); "delete from this phone" leaves it.
+    pub erasable: bool,
 }
 
 /// What this phone remembers: whose it is, its own public key, the keys of

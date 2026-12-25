@@ -1297,6 +1297,7 @@ impl Core {
                     unreadable,
                     rings,
                     stranded: found != Some(HealthProblem::Missing) && stranded(self, listed),
+                    erasable: self.refused_keeping(stored, &kept),
                 });
             }
             Ok(out)
@@ -1482,6 +1483,13 @@ impl Core {
     /// removed the only keeper, and left the vaults). Only an admin of a
     /// household of the person may; the server decides the same, and its
     /// answer is the last word. What the vaults held is gone for everybody.
+    ///
+    /// Also the vaults of a child that this phone does not believe while the
+    /// roster lists this person as a keeper (`HealthVault::erasable`): who
+    /// signed them has a new key since, and no phone that remembers who kept
+    /// the child's vaults will take them. Such a vault blocks the child's
+    /// new set-up on the server for good; a keeper who looks after the child
+    /// erases it, on their command, and the server decides here too.
     pub async fn health_erase_stranded(&self, person: String) -> Result<(), CoreError> {
         let is_admin = self.households()?.iter().any(|household| {
             let role = |id: &str| {
@@ -1494,27 +1502,37 @@ impl Core {
             role(&person).is_some()
                 && role(&self.me().unwrap_or_default()) == Some(MemberRole::Admin)
         });
-        if !is_admin {
+        if !is_admin && !self.is_guardian_of(&person, &self.me()?)? {
             return Err(problem(HealthProblem::NotAllowed));
         }
         let listing = self.hold_listing().await;
         self.fetch_health(&listing).await?;
-        let ids: Vec<String> = self
-            .peek()?
-            .kept
-            .iter()
-            .filter(|kept| {
-                kept.vault.person_id == person
-                    && kept.trusted
-                    && kept.problem != Some(HealthProblem::Missing)
-                    && stranded(self, &kept.vault)
-            })
-            .map(|kept| kept.vault.id.clone())
-            .collect();
+        let ids: Vec<String> = self.unlocked(|_, stored| {
+            Ok(stored
+                .kept
+                .iter()
+                .filter(|kept| kept.vault.person_id == person)
+                .filter(|kept| {
+                    self.refused_keeping(stored, kept)
+                        || (is_admin
+                            && kept.trusted
+                            && kept.problem != Some(HealthProblem::Missing)
+                            && stranded(self, &kept.vault))
+                })
+                .map(|kept| kept.vault.id.clone())
+                .collect())
+        })?;
+        // A guardian who is no admin has only what the phone refuses to erase.
+        if ids.is_empty() && !is_admin {
+            return Err(problem(HealthProblem::NotAllowed));
+        }
         let mut first = None;
         for id in ids {
             match self.call_empty("DELETE", &vault_path(&id, "")).await {
-                Ok(()) => self.health_step(|_, stored| self.let_go(stored, &id))?,
+                Ok(()) => self.health_step(|_, stored| {
+                    stored.pins.erased.insert(id.clone());
+                    self.let_go(stored, &id)
+                })?,
                 Err(error) => {
                     let stop =
                         matches!(error, CoreError::Offline { .. } | CoreError::SignInRequired);
@@ -1544,6 +1562,10 @@ impl Core {
                 .kept
                 .iter()
                 .filter(|kept| kept.vault.person_id == person)
+                // What a keeper of a child refuses stays, shown, until they
+                // erase it for everybody: the server lists it still, and
+                // letting go of it on the phone would only hide it.
+                .filter(|kept| !self.refused_keeping(stored, kept))
                 .filter(|kept| {
                     kept.problem == Some(HealthProblem::Missing)
                         || !kept.trusted
@@ -1723,6 +1745,28 @@ impl Core {
 }
 
 impl Core {
+    /// A vault of a child that this phone does not believe at all
+    /// (`Untrusted`, or `KeyChanged` of somebody who signed it, and never
+    /// trusted) while it holds a grant to it and its
+    /// roster lists this person as a keeper, and they look after the child
+    /// by the household. The server counts such a vault, and the phone can
+    /// use none of it: a keeper erases it for everybody
+    /// (`health_erase_stranded`) so that the child can be set up anew.
+    fn refused_keeping(&self, stored: &Stored, kept: &Kept) -> bool {
+        let vault = &kept.vault;
+        !kept.trusted
+            && matches!(
+                kept.problem,
+                Some(HealthProblem::Untrusted | HealthProblem::KeyChanged)
+            )
+            && vault.grant.is_some()
+            && vault.person_id != stored.person
+            && keeps(vault, &stored.person)
+            && self
+                .is_guardian_of(&vault.person_id, &stored.person)
+                .unwrap_or(false)
+    }
+
     /// Erases on the server the vaults of `person` that this phone erased on
     /// purpose and that it lists again: the server was restored from before.
     /// Only ids of this phone's own erasing: what another keeper erased, or

@@ -178,7 +178,7 @@ async fn apply(world: &World, p: usize, subject: &str, way: Way) -> Option<Strin
                 .await
         }
         Way::EraseStranded => {
-            if !matches!(ph.person, ROSA | ALMA) || !mine.iter().any(|v| v.stranded) {
+            if !matches!(ph.person, ROSA | ALMA) || !mine.iter().any(|v| v.stranded || v.erasable) {
                 return None;
             }
             core.health_erase_stranded(subject.to_owned()).await

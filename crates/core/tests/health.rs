@@ -6934,3 +6934,130 @@ async fn a_vault_another_keeper_erased_is_not_erased_again_by_this_phone() {
     ben.core.health_refresh().await.unwrap();
     assert!(problems_of(&ben, &tom).iter().all(|(_, p)| p.is_none()));
 }
+
+/// A guardian whose phone refuses all of a child's vaults, since those who
+/// signed them have a new key, is a keeper by the server's list. The vaults
+/// stay shown, so that she may erase them for everybody, and the child can
+/// be set up anew. "Delete from this phone" alone led to nothing: the server
+/// counted them (`vaults_exist`).
+#[tokio::test]
+async fn a_guardian_whose_phone_refuses_the_childs_vaults_may_erase_them_and_set_the_child_up_anew()
+{
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let alma = family.join(&rosa, "Alma", MemberRole::Adult).await;
+    alma.set_up().await;
+    everybody_refreshes(&[&rosa, &ben, &alma]).await;
+    let household = rosa.core.households().unwrap().remove(0).id;
+    rosa.core
+        .add_managed_member(household.clone(), "Tom".to_owned())
+        .await
+        .unwrap();
+    let tom = rosa
+        .core
+        .households()
+        .unwrap()
+        .remove(0)
+        .members
+        .into_iter()
+        .find(|member| member.name == "Tom")
+        .unwrap()
+        .person_id;
+    everybody_refreshes(&[&rosa, &ben, &alma]).await;
+    // Ben looks after Tom alone, and lets Alma read one area.
+    ben.core
+        .health_set_up_child(tom.clone(), Vec::new())
+        .await
+        .unwrap();
+    ben.core
+        .health_share(tom.clone(), ILL, alma.id())
+        .await
+        .unwrap();
+    ben.sync().await;
+    alma.sync().await;
+    // Ben leaves and leaves the vaults; Rosa sets Tom up anew with Alma.
+    rosa.core
+        .remove_member(household, ben.id(), true)
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa, &alma]).await;
+    rosa.core
+        .health_set_up_child(tom.clone(), vec![alma.id()])
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa, &alma]).await;
+    assert!(
+        problems_of(&alma, &tom).contains(&(None, Some(HealthProblem::Untrusted))),
+        "Alma remembers Ben as the keeper and refuses Rosa's vaults"
+    );
+    // Everybody who signed has a new key.
+    rosa.core.health_start_over().await.unwrap();
+    ben.core.health_start_over().await.unwrap();
+    everybody_refreshes(&[&rosa, &alma]).await;
+    let erasable = |member: &Member| {
+        member
+            .core
+            .health_vaults()
+            .unwrap()
+            .iter()
+            .filter(|v| v.person_id == tom && v.erasable)
+            .count()
+    };
+    assert_eq!(erasable(&alma), 4);
+    // "Forget" does not make them vanish: they are still listed.
+    alma.core.health_forget_person(tom.clone()).await.unwrap();
+    alma.core.health_forget_vaults(tom.clone()).await.unwrap();
+    assert_eq!(erasable(&alma), 4, "they stay shown until erased");
+    let error = alma
+        .core
+        .health_set_up_child(tom.clone(), Vec::new())
+        .await
+        .unwrap_err();
+    assert_eq!(Member::problem(error), HealthProblem::AlreadySetUp);
+    alma.core.health_erase_stranded(tom.clone()).await.unwrap();
+    assert!(
+        problems_of(&alma, &tom).is_empty(),
+        "nothing of Tom is left on Alma's phone"
+    );
+    assert!(
+        listed(&family, &alma)
+            .await
+            .iter()
+            .all(|v| v.person_id != tom)
+    );
+    alma.core
+        .health_set_up_child(tom.clone(), Vec::new())
+        .await
+        .unwrap();
+    assert!(alma.core.vault_of(&tom, ILL).unwrap().can_write);
+    assert!(problems_of(&alma, &tom).iter().all(|(_, p)| p.is_none()));
+}
+
+/// Only a keeper who looks after the child erases what the phone refuses:
+/// a reader of an adult's vaults, and an adult's own vaults, never.
+#[tokio::test]
+async fn what_a_phone_refuses_of_an_adults_vaults_is_never_offered_for_erasing() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    rosa.core
+        .health_share(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    rosa.sync().await;
+    // The key Ben knows of Rosa changes: Ben refuses what she makes.
+    rosa.core.health_start_over().await.unwrap();
+    everybody_refreshes(&[&rosa, &ben]).await;
+    assert!(
+        ben.core
+            .health_vaults()
+            .unwrap()
+            .iter()
+            .all(|v| !v.erasable)
+    );
+    let error = ben
+        .core
+        .health_erase_stranded(me.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(Member::problem(error), HealthProblem::NotAllowed);
+    let _ = family;
+}
