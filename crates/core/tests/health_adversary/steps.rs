@@ -870,11 +870,32 @@ pub async fn accept_keeper(world: &World, m: &mut Model, p: usize, subject: &str
     {
         return false;
     }
-    for member in core.health_members().unwrap_or_default() {
-        if member.trust == KeyTrust::New
-            && let Some(key) = member.key
+    // Whose key this phone has never used is not asked about before the two
+    // have compared codes, as the screen says: with the person themself, so
+    // with the key they really have.
+    let to_compare: std::collections::BTreeSet<String> = rows
+        .iter()
+        .filter(|v| v.person_id == subject)
+        .filter_map(|v| v.signer.as_ref())
+        .filter(|signer| signer.compare_first)
+        .map(|signer| signer.person_id.clone())
+        .collect();
+    for signer in to_compare {
+        let code = world
+            .live()
+            .into_iter()
+            .filter(|q| world.phones[*q].id() == signer)
+            .find_map(|q| world.phones[q].core.health_verify_code().ok());
+        if let Some(code) = code
+            && core.health_verify(code).is_ok()
+            && let Some(shown) = core
+                .health_members()
+                .unwrap_or_default()
+                .into_iter()
+                .find(|x| x.person_id == signer)
+            && let Some(key) = shown.key
         {
-            let _ = core.health_accept_key(member.person_id, key);
+            m.accept(p, &signer, &shown.name, key, true);
         }
     }
     let signers: std::collections::BTreeSet<String> = core
@@ -882,7 +903,9 @@ pub async fn accept_keeper(world: &World, m: &mut Model, p: usize, subject: &str
         .unwrap_or_default()
         .into_iter()
         .filter(|v| v.person_id == subject)
-        .filter_map(|v| v.signer.map(|signer| signer.person_id))
+        .filter_map(|v| v.signer)
+        .filter(|signer| !signer.compare_first)
+        .map(|signer| signer.person_id)
         .collect();
     let mut any = false;
     for keeper in signers {

@@ -155,14 +155,16 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
                 )
             }
         }
-        val strange = vaults.filter { it.odd(me) }.distinctBy { it.personId to it.problem }
+        val strange = vaults.filter { it.odd(me) }.distinctBy { Triple(it.personId, it.problem, it.signer?.personId) }
         if (strange.isNotEmpty()) section(odd)
-        group(strange, key = { "odd${it.personId}${it.problem}" }) { vault, shape ->
+        group(strange, key = { "odd${it.personId}${it.problem}${it.signer?.personId}" }) { vault, shape ->
             // Which entries it is about, as far as this phone has ever opened them.
             val about = vaults.filter { it.personId == vault.personId && it.problem == vault.problem }.mapNotNull { it.area }.distinct().sorted().map { areaName(it) }.joinToString(", ")
             ListRow(
                 listOf(if (vault.personId == me && about.isNotEmpty()) "" else vault.name, about).filter { it.isNotEmpty() }.joinToString(" · "),
-                supporting = stringResource(oddText(vault)),
+                supporting = vault.signer?.let { signer ->
+                    stringResource(if (signer.compareFirst) R.string.health_signer_compare else R.string.health_signer_ask, signer.name.substringBefore(' '), vault.name.substringBefore(' '))
+                } ?: stringResource(oddText(vault)),
                 whole = true, shape = shape, leading = { Avatar(vault.name, vault.personId) },
                 below = {
                     FlowRow(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -170,9 +172,18 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
                         if ((vault.problem == HealthProblem.MISSING || vault.problem == HealthProblem.WENT_BACK) && vault.canWrite) {
                             SideButton(stringResource(R.string.health_restore), { scope.model.follow { core, _ -> core.healthRestoreVaults(vault.personId) } })
                         }
-                        if (vault.problem == HealthProblem.KEY_CHANGED) SideButton(stringResource(R.string.health_check), { checking = true })
+                        // Before anything is deleted: whose entries are these?
+                        vault.signer?.let { signer ->
+                            if (signer.compareFirst) {
+                                SideButton(stringResource(R.string.health_check), { checking = true })
+                            } else {
+                                SideButton(stringResource(R.string.health_signer_yes), { scope.model.change(onDone = { changes++ }) { core, _ -> core.healthAcceptKeeper(vault.personId, signer.personId) } })
+                                if (!vault.erasable) QuietButton(stringResource(R.string.health_signer_no), { scope.model.change(onDone = { changes++ }) { core, _ -> core.healthDeclineKeeper(vault.personId, signer.personId) } })
+                            }
+                        }
+                        if (vault.problem == HealthProblem.KEY_CHANGED && vault.signer == null) SideButton(stringResource(R.string.health_check), { checking = true })
                         // A key that is only on its way is no reason to delete anything.
-                        if (vault.problem in Leaves && !vault.erasable) QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm)
+                        if (vault.problem in Leaves && !vault.erasable && vault.signer == null) QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm)
                         // The last way out for a child: gone for everybody, then set up anew.
                         if (vault.erasable) QuietButton(stringResource(R.string.health_stranded_erase), { tidying = vault }, mood = Mood.Alarm)
                     }

@@ -311,8 +311,9 @@ pub struct HealthVault {
     pub erasable: bool,
     /// Who signed a vault of a child that this phone refuses, if the person
     /// may be asked "did they set these up?" (`health_accept_keeper`): their
-    /// key is believed here (pinned, not `Changed`, no `Newcomer`) and they
-    /// look after the child by the household. Empty otherwise, and for every
+    /// key is believed here (pinned, not `Changed`, no `Newcomer`), or it is
+    /// new and the codes are to be compared first, and they look after the
+    /// child by the household. Empty otherwise, and for every
     /// vault that is not refused.
     pub signer: Option<VaultSigner>,
 }
@@ -325,6 +326,10 @@ pub struct VaultSigner {
     pub person_id: String,
     /// The name this phone pinned for them.
     pub name: String,
+    /// This phone has never used their key, and so has it on the server's
+    /// word alone: the screen sends the person to compare codes, and asks
+    /// afterwards. A yes before that is refused.
+    pub compare_first: bool,
 }
 
 /// What this phone remembers: whose it is, its own public key, the keys of

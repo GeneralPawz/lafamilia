@@ -7290,9 +7290,13 @@ async fn a_guardian_who_took_one_area_over_does_not_lock_his_other_phone_out_of_
         };
         let rows = rows_of(&ben_two, &tom);
         assert_eq!(refused(&rows), 4, "reversed={reversed}");
-        // Rosa's key is new to this phone: nobody can be asked about her yet.
-        assert!(rows.iter().all(|v| v.signer.is_none()));
-        assert_eq!(rows.iter().filter(|v| v.erasable).count(), 4);
+        // Rosa's key is new to this phone, on the server's word alone: she is
+        // named, but the codes come first, and nothing is offered for erasing.
+        for row in rows.iter().filter(|v| v.problem.is_some()) {
+            let signer = row.signer.as_ref().unwrap();
+            assert!(signer.compare_first && signer.person_id == rosa.id());
+        }
+        assert!(rows.iter().all(|v| !v.erasable));
         assert_eq!(
             Member::problem(
                 ben_two
@@ -7302,15 +7306,10 @@ async fn a_guardian_who_took_one_area_over_does_not_lock_his_other_phone_out_of_
             ),
             HealthProblem::NotAllowed
         );
-        let key = ben_two
+        ben_two
             .core
-            .health_members()
-            .unwrap()
-            .into_iter()
-            .find(|m| m.person_id == rosa.id())
-            .and_then(|m| m.key)
+            .health_verify(rosa.core.health_verify_code().unwrap())
             .unwrap();
-        ben_two.core.health_accept_key(rosa.id(), key).unwrap();
         // Still refused, but now the person is asked, and nothing is offered
         // for erasing.
         let rows = rows_of(&ben_two, &tom);
@@ -7321,7 +7320,7 @@ async fn a_guardian_who_took_one_area_over_does_not_lock_his_other_phone_out_of_
                 (signer.person_id.as_str(), signer.name.as_str()),
                 (rosa.id().as_str(), "Rosa")
             );
-            assert!(!row.erasable);
+            assert!(!signer.compare_first && !row.erasable);
         }
         assert_eq!(
             Member::problem(

@@ -1424,12 +1424,13 @@ impl Core {
                     rings,
                     stranded: found != Some(HealthProblem::Missing) && stranded(self, listed),
                     erasable: self.erasable(session, stored, &kept),
-                    signer: self
-                        .acceptable_signer(session, stored, &kept)
-                        .map(|(person, _)| VaultSigner {
+                    signer: self.acceptable_signer(session, stored, &kept).map(
+                        |(person, _, compare)| VaultSigner {
                             name: stored.pins.display_name(&person),
                             person_id: person,
-                        }),
+                            compare_first: compare,
+                        },
+                    ),
                 });
             }
             Ok(out)
@@ -1764,8 +1765,9 @@ impl Core {
     ///
     /// Only for a child this person looks after, and only for somebody who
     /// signed a vault of the child that this phone refuses and whose key is
-    /// believed (pinned, not `Changed`, no `Newcomer`) and who looks after
-    /// the child by the household; else `NotAllowed`. Nothing is copied and
+    /// believed (pinned, not `Changed`, no `Newcomer`; for one that is `New`
+    /// the codes are compared first, see `VaultSigner::compare_first`) and
+    /// who looks after the child by the household; else `NotAllowed`. Nothing is copied and
     /// nothing replaced: of two vaults of one area the first stays the vault.
     pub fn health_accept_keeper(&self, person: String, keeper: String) -> Result<(), CoreError> {
         self.keeper_answer(&person, &keeper, true)
@@ -1921,7 +1923,7 @@ impl Core {
         self.refused_keeping(stored, kept)
             && self
                 .acceptable_signer(session, stored, kept)
-                .is_none_or(|(keeper, key)| {
+                .is_none_or(|(keeper, key, _)| {
                     stored
                         .pins
                         .declined
@@ -1934,36 +1936,45 @@ impl Core {
     /// Who signed the newest roster of a refused vault of a child
     /// (`refused_keeping`), if the person may be asked about them: they keep
     /// the vault in that roster, their key is the one pinned here and the
-    /// server shows it still (`Unverified` or `Verified`, so not `New`,
-    /// `Changed` or `Newcomer`), they look after the child by the household,
+    /// server shows it still (`Unverified` or `Verified`), they look after
+    /// the child by the household,
     /// and taking them in gives every vault of theirs that this phone
     /// refuses an area of its own (see [`Core::areas_are_free`]): a yes that
     /// would only make second vaults of areas the phone has, or two vaults
-    /// of one area, leads nowhere and takes the erasing away. The person and
-    /// key.
+    /// of one area, leads nowhere and takes the erasing away.
+    ///
+    /// The person, their key, and whether the codes have to be compared
+    /// first: a phone that has never used their key (`New`) has it on the
+    /// server's word alone, and a yes to a name would then be a yes to
+    /// whatever key the server put beside it. `Changed` and `Newcomer` are
+    /// not asked about: their own question comes first.
     fn acceptable_signer(
         &self,
         session: &Session,
         stored: &Stored,
         kept: &Kept,
-    ) -> Option<(String, String)> {
+    ) -> Option<(String, String, bool)> {
         if !self.refused_keeping(stored, kept) {
             return None;
         }
         let (signer, key) = trust::newest_signer(&kept.vault)?;
-        let believed = matches!(
-            stored.trust(&signer),
-            KeyTrust::Unverified | KeyTrust::Verified
-        ) && stored
-            .pins
-            .pins
-            .get(&signer)
-            .is_some_and(|pin| pin.key == key);
+        let (believed, compare) = match stored.trust(&signer) {
+            KeyTrust::Unverified | KeyTrust::Verified => (
+                stored
+                    .pins
+                    .pins
+                    .get(&signer)
+                    .is_some_and(|pin| pin.key == key),
+                false,
+            ),
+            KeyTrust::New => (stored.server_key(&signer) == Some(key.as_str()), true),
+            _ => (false, false),
+        };
         (signer != stored.person
             && believed
             && self.is_guardian_of(&kept.vault.person_id, &signer).ok()?
             && Self::areas_are_free(session, stored, &kept.vault.person_id, &signer))
-        .then_some((signer, key))
+        .then_some((signer, key, compare))
     }
 
     /// Whether the vaults of `child` that `signer` signed and this phone
@@ -2010,8 +2021,9 @@ impl Core {
                 .iter()
                 .filter(|kept| kept.vault.person_id == child)
                 .filter_map(|kept| self.acceptable_signer(session, stored, kept))
-                .find(|(signer, _)| signer == keeper)
-                .map(|(_, key)| key)
+                // A no needs no proof, a yes does.
+                .find(|(signer, _, compare)| signer == keeper && !(yes && *compare))
+                .map(|(_, key, _)| key)
                 .ok_or_else(|| problem(HealthProblem::NotAllowed))?;
             if yes {
                 stored
