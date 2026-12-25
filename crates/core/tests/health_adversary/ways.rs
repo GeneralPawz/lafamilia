@@ -277,9 +277,20 @@ async fn usable(world: &World, m: &Model, p: usize, subject: &str, before: &Rows
         return true;
     }
     let held = world.held().await;
+    // A vault that nobody of the household but this person has a key to any
+    // more is an old one whose keepers have left: nothing to go back to.
+    let mut alive = std::collections::BTreeSet::new();
+    for vault in &held {
+        for (id, _) in &vault.holders {
+            if id == subject || (id != me && world.is_member(id).await) {
+                alive.insert(vault.id.clone());
+            }
+        }
+    }
     for area in crate::model::AREAS {
         let holds = held.iter().any(|h| {
             h.subject == subject
+                && alive.contains(&h.id)
                 && m.areas
                     .get(&h.id)
                     .is_some_and(|(_, no)| *no == crate::model::area_no(area))

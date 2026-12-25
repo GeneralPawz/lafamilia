@@ -164,7 +164,7 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
                 listOf(if (vault.personId == me && about.isNotEmpty()) "" else vault.name, about).filter { it.isNotEmpty() }.joinToString(" · "),
                 supporting = vault.signer?.let { signer ->
                     stringResource(if (signer.compareFirst) R.string.health_signer_compare else R.string.health_signer_ask, signer.name.substringBefore(' '), vault.name.substringBefore(' '))
-                } ?: stringResource(oddText(vault)),
+                } ?: stringResource(oddText(vault, me)),
                 whole = true, shape = shape, leading = { Avatar(vault.name, vault.personId) },
                 below = {
                     FlowRow(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -323,9 +323,15 @@ internal fun HealthVault.odd(me: String): Boolean = when (problem) {
     else -> true
 }
 
-private fun oddText(vault: HealthVault): Int = when (vault.problem) {
+private fun oddText(vault: HealthVault, me: String): Int = when (vault.problem) {
     // Without an area this phone has only heard of it, from the phone it was linked to.
-    HealthProblem.MISSING -> if (vault.area == null) R.string.health_problem_missing_elsewhere else R.string.health_problem_missing
+    HealthProblem.MISSING -> when {
+        vault.area == null -> R.string.health_problem_missing_elsewhere
+        // A child's: the server may have lost them, or another guardian has
+        // taken this person out. The phone cannot tell, and says so.
+        vault.personId != me -> R.string.health_problem_missing_child
+        else -> R.string.health_problem_missing
+    }
     HealthProblem.UNTRUSTED -> R.string.health_problem_untrusted
     HealthProblem.MORE_READERS -> R.string.health_problem_more_readers
     HealthProblem.WENT_BACK -> R.string.health_problem_back
