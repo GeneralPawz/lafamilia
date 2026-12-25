@@ -951,7 +951,7 @@ impl Core {
             };
             self.local.rekey_waiting(vault, |record, slot, sealed| {
                 if old(sealed) {
-                    rekey_slot(opened, vault, record, slot, sealed)
+                    rekey_slot(opened, opened, vault, record, slot, sealed)
                 } else {
                     Ok(None)
                 }
@@ -1023,10 +1023,12 @@ impl Core {
     }
 }
 
-/// A slot sealed with an older key of the vault, sealed with the newest one.
-/// What is inside, its stamps too, stays. `None` if it does not open.
+/// A slot that `from` opens, sealed with the newest key of `into` (the same
+/// state, when a key is replaced by a newer one of the same vault). What is
+/// inside, its stamps too, stays. `None` if it does not open.
 fn rekey_slot(
-    opened: &Opened,
+    from: &Opened,
+    into: &Opened,
     vault: &str,
     record: &str,
     slot: &str,
@@ -1044,15 +1046,34 @@ fn rekey_slot(
         slot,
         epoch,
     };
-    let (Some(key), Some(newest)) = (opened.keys.get(&epoch), opened.keys.get(&opened.epoch))
-    else {
+    let (Some(key), Some(newest)) = (from.keys.get(&epoch), into.keys.get(&into.epoch)) else {
         return Ok(None);
     };
     let Ok(plain) = open_entry(key, &place(epoch), &bytes) else {
         return Ok(None);
     };
-    let sealed = seal_entry(newest, &place(opened.epoch), &plain).map_err(crypto)?;
+    let sealed = seal_entry(newest, &place(into.epoch), &plain).map_err(crypto)?;
     Ok(Some(b64(&sealed)))
+}
+
+/// Whether a slot opens with the keys of `opened`.
+fn opens_with(opened: &Opened, vault: &str, record: &str, slot: &str, sealed: &str) -> bool {
+    let Ok(bytes) = URL_SAFE_NO_PAD.decode(sealed) else {
+        return false;
+    };
+    let Ok(epoch) = entry_epoch(&bytes) else {
+        return false;
+    };
+    let place = EntryPlace {
+        vault,
+        record,
+        slot,
+        epoch,
+    };
+    opened
+        .keys
+        .get(&epoch)
+        .is_some_and(|key| open_entry(key, &place, &bytes).is_ok())
 }
 
 /// A slot sealed again with the stamps of its edit moved to now: the stamps
@@ -1578,26 +1599,55 @@ impl Core {
     ///   the key, and what this phone holds of it is sent again. A reader who
     ///   has left, or has another key now, gets one more roster without
     ///   them first, so that the server accepts the grants.
+    /// - A vault that the server shows as a fork of what this phone holds (it
+    ///   went back, and is no true prefix), whose newest roster this person
+    ///   signed on another phone: what this phone holds is sealed anew with
+    ///   its keys and sent, and the listed chain is taken over.
+    ///
+    /// Where the vault to bring back into has readers that the lost one did
+    /// not have, the problem is `MoreReaders`: take them out first.
     ///
     /// The first error is returned at the end; the other areas are done.
     pub async fn health_restore_vaults(&self, person: String) -> Result<(), CoreError> {
         let listing = self.hold_listing().await;
         self.fetch_health(&listing).await?;
         let own = person == self.me()? && !self.is_child()?;
-        let ids: Vec<String> = self.unlocked(|_, stored| {
-            Ok(stored
-                .kept
-                .iter()
-                .filter(|kept| {
-                    kept.vault.person_id == person
-                        && kept.trusted
-                        && kept.problem == Some(HealthProblem::Missing)
-                        && !stored.pins.gone.contains(&kept.vault.id)
-                })
-                .map(|kept| kept.vault.id.clone())
-                .collect())
+        let (ids, forked): (Vec<String>, Vec<String>) = self.unlocked(|_, stored| {
+            let (kept, gone) = (&stored.kept, &stored.pins.gone);
+            let of = |wanted: HealthProblem| {
+                kept.iter()
+                    .filter(|kept| {
+                        kept.vault.person_id == person
+                            && kept.trusted
+                            && kept.problem == Some(wanted)
+                            && !gone.contains(&kept.vault.id)
+                    })
+                    .map(|kept| kept.vault.id.clone())
+                    .collect::<Vec<_>>()
+            };
+            // A vault that went back, and is no true prefix of what is held:
+            // a fork (see `take_over_fork`).
+            let forked = of(HealthProblem::WentBack)
+                .into_iter()
+                .filter(|id| stored.entry(id).is_some_and(|kept| kept.behind.is_none()))
+                .collect();
+            Ok((of(HealthProblem::Missing), forked))
         })?;
         let mut first = None;
+        if !forked.is_empty() {
+            let shown: Vaults = self.call("GET", health_paths::VAULTS, None::<&()>).await?;
+            for id in forked {
+                let Some(listed) = shown.vaults.iter().find(|vault| vault.id == id) else {
+                    continue;
+                };
+                if let Err(error) = self.take_over_fork(&listing, own, listed.clone()).await {
+                    if matches!(error, CoreError::Offline { .. } | CoreError::SignInRequired) {
+                        return Err(error);
+                    }
+                    first.get_or_insert(error);
+                }
+            }
+        }
         for id in ids {
             if let Err(error) = self.restore_one(&listing, &person, own, &id).await {
                 let stop = matches!(error, CoreError::Offline { .. } | CoreError::SignInRequired);
@@ -1832,6 +1882,71 @@ impl Core {
             self.copy_entries(session, id, &made)?;
             self.let_go(stored, id)
         })
+    }
+
+    /// A vault whose listed state is no step back from what this phone holds
+    /// but a fork of it: another phone of this person went on from an older
+    /// state, and the newest roster listed is this person's own. What this
+    /// phone holds is sealed anew with the keys of the listed state and
+    /// queued to be sent, and only then is the listed chain taken over. The
+    /// same rule as for a lost vault applies to its readers (`MoreReaders`).
+    /// Anything else is left as it is.
+    async fn take_over_fork(
+        &self,
+        listing: &Listing<'_>,
+        own: bool,
+        listed: Vault,
+    ) -> Result<(), CoreError> {
+        let id = listed.id.clone();
+        self.unlocked(|session, stored| {
+            let Some(held) = stored
+                .entry(&id)
+                .filter(|kept| {
+                    kept.trusted
+                        && kept.problem == Some(HealthProblem::WentBack)
+                        && kept.behind.is_none()
+                        && kept.listed.is_none()
+                })
+                .cloned()
+            else {
+                return Ok(());
+            };
+            let mine = trust::read(&listed).is_ok_and(|chain| {
+                trust::newest_signed_by(&chain, &stored.person, &stored.pins.key)
+            });
+            if !mine {
+                return Ok(());
+            }
+            trust::vouches(&listed, &held.vault, &stored.pins, own).map_err(problem)?;
+            let theirs = session
+                .open_vault(&listed, &stored.person)
+                .map_err(problem)?;
+            // Judged on a copy first: once the entries are sealed anew, the
+            // listed chain must be what this phone goes on with.
+            let mut pins = stored.pins.clone();
+            pins.vaults.remove(&id);
+            trust::judge(&listed, &mut pins).map_err(problem)?;
+            let ours = session.opened_raw(&id).map_err(problem)?;
+            if ours.area != theirs.area {
+                return Err(problem(HealthProblem::Unreadable));
+            }
+            let carry = |record: &str, slot: &str, sealed: &str| {
+                if opens_with(&theirs, &id, record, slot, sealed) {
+                    return Ok(None);
+                }
+                rekey_slot(ours, &theirs, &id, record, slot, sealed)
+            };
+            self.local.rekey_waiting(&id, carry)?;
+            self.local.rekey_records(&id, carry)?;
+            self.local.restart_vault(&id)?;
+            let area = ours.area;
+            stored.pins = pins;
+            if let Some(kept) = stored.kept.iter_mut().find(|kept| kept.vault.id == id) {
+                *kept = Kept::made(listed.clone(), Some(area));
+            }
+            Ok(())
+        })?;
+        self.fetch_health(listing).await
     }
 
     /// Lets go of a vault: its memory, the copy and what was not sent, and

@@ -71,6 +71,15 @@ pub(crate) fn signed_by(chain: &Chain, person: &str, key: &str) -> bool {
             .any(|roster| roster.signer == person && signer_key(roster) == key)
 }
 
+/// Whether the newest roster of the chain was signed by `person` with `key`.
+pub(crate) fn newest_signed_by(chain: &Chain, person: &str, key: &str) -> bool {
+    !key.is_empty()
+        && chain
+            .rosters
+            .last()
+            .is_some_and(|roster| roster.signer == person && signer_key(roster) == key)
+}
+
 /// Judges a listed vault, in this order:
 ///
 /// 1. The chain does not verify, or is for another vault or subject:
@@ -455,15 +464,6 @@ pub(crate) fn take_listing(
             effects.push(Effect::Forget(id));
         }
     }
-    // Those held come first, in the order they were, then the new ones.
-    let order: Vec<String> = old_order.into_iter().chain(listed_ids).collect();
-    stored.kept = order
-        .into_iter()
-        .filter_map(|id| next.remove(&id))
-        .collect();
-    effects
-}
-
     // A vault that this person keeps, by what the phone remembers of it, and
     // that is neither listed nor held: the server lost it, or hides it, and
     // this phone (linked to another one that knew it) has no copy. It is
@@ -481,6 +481,19 @@ pub(crate) fn take_listing(
             absent.push(id.clone());
         }
     }
+    // Those held come first, in the order they were, then the new ones.
+    let order: Vec<String> = old_order
+        .into_iter()
+        .chain(listed_ids)
+        .chain(absent)
+        .collect();
+    stored.kept = order
+        .into_iter()
+        .filter_map(|id| next.remove(&id))
+        .collect();
+    effects
+}
+
 /// What is kept of a vault the phone accepted. If the phone held a state of
 /// it that opened, the listing waits beside it until it opens too (see
 /// `Kept::listed`); the same state again clears what was wrong.

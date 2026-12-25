@@ -6580,3 +6580,67 @@ async fn a_linked_phone_does_not_let_a_vault_it_was_told_of_be_replaced_unnotice
     assert_eq!(shown(&two, ILL, &tom).problem, None);
 }
 
+/// Honest server, two honest phones of one person. One had not seen the last
+/// change when the server was restored, and repairs first. The other phone's
+/// vault is a fork of what the server shows, and it brings its entries over
+/// instead of having to forget them.
+#[tokio::test]
+async fn the_phone_that_repaired_second_takes_the_listed_chain_over_with_its_entries() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    let two = linked(&family, &rosa).await;
+    back_up_all(&family.server).await;
+    rosa.core
+        .health_share(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    two.sync().await;
+    two.core.health_refresh().await.unwrap();
+    rosa.core
+        .health_unshare(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    let vault = rosa.vault(&me, ILL);
+    rosa.write(&vault, "symptom", "seen by the first phone only");
+    rosa.sync().await;
+    restore_all(&family.server).await;
+    everybody_refreshes(&[&two, &rosa]).await;
+    everybody_refreshes(&[&two, &rosa]).await;
+    assert_eq!(shown(&two, ILL, &me).problem, None);
+    assert_eq!(
+        shown(&rosa, ILL, &me).problem,
+        Some(HealthProblem::WentBack)
+    );
+    assert!(rosa.core.waiting_edits().unwrap() > 0);
+    // Ben reads the listed state again, and nothing of the first phone's
+    // goes into it while he does.
+    assert!(!shown(&two, ILL, &me).readers.is_empty());
+    assert_eq!(
+        problem_of(rosa.core.health_restore_vaults(me.clone()).await),
+        HealthProblem::MoreReaders
+    );
+    assert_eq!(
+        shown(&rosa, ILL, &me).problem,
+        Some(HealthProblem::WentBack)
+    );
+    two.core
+        .health_unshare(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    rosa.core.health_restore_vaults(me.clone()).await.unwrap();
+    everybody_refreshes(&[&two, &rosa]).await;
+    assert_eq!(shown(&rosa, ILL, &me).problem, None);
+    assert_eq!(rosa.vault(&me, ILL).id, vault.id, "the same vault goes on");
+    assert!(
+        rosa.notes(&rosa.vault(&me, ILL))
+            .contains("seen by the first phone only")
+    );
+    assert!(
+        two.notes(&two.vault(&me, ILL))
+            .contains("seen by the first phone only")
+    );
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 0);
+    // Nothing of it is under a key that Ben holds.
+    let bens = listed(&family, &ben).await;
+    assert!(bens.iter().all(|v| v.id != vault.id), "Ben holds nothing");
+}

@@ -902,6 +902,62 @@ impl Local {
         outcome
     }
 
+    /// Hands every live slot of every record of a vault to `seal` (record,
+    /// slot, what is sealed) and keeps what it gives back in its place, in
+    /// the record only: the outbox is [`Local::rekey_waiting`]'s. The stamps
+    /// stay, and so does what is inside. Slots that `seal` leaves alone are
+    /// not touched.
+    pub fn rekey_records(
+        &self,
+        vault: &str,
+        mut seal: impl FnMut(&str, &str, &str) -> Result<Option<String>, CoreError>,
+    ) -> Result<(), CoreError> {
+        let mut outcome = Ok(());
+        self.with(|conn| {
+            let tx = conn.unchecked_transaction()?;
+            let text = |e: serde_json::Error| rusqlite::Error::ToSqlConversionFailure(e.into());
+            let rows = tx
+                .prepare("SELECT id, body FROM records WHERE space = ?1 ORDER BY id")?
+                .query_map([vault], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for (id, body) in rows {
+                let Ok(mut record) = serde_json::from_str::<Record>(&body) else {
+                    continue;
+                };
+                let slots: Vec<(String, Stamp, String)> = record
+                    .live_at()
+                    .filter_map(|(name, value, stamp)| {
+                        Some((name.to_owned(), stamp, value.as_str()?.to_owned()))
+                    })
+                    .collect();
+                let mut changed = false;
+                for (slot, stamp, sealed) in slots {
+                    match seal(&id, &slot, &sealed) {
+                        Ok(Some(again)) => {
+                            record.restamp_with(stamp, stamp, &slot, Value::String(again));
+                            changed = true;
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            outcome = Err(error);
+                            return Ok(());
+                        }
+                    }
+                }
+                if changed {
+                    tx.execute(
+                        "UPDATE records SET body = ?3 WHERE space = ?1 AND id = ?2",
+                        [vault, &id, &serde_json::to_string(&record).map_err(text)?],
+                    )?;
+                }
+            }
+            tx.commit()
+        })?;
+        outcome
+    }
+
     /// Gives the edits of vaults that this device made while its clock ran
     /// ahead, and that still wait, stamps of now, in the order they were
     /// made. `mend_clock` leaves them alone because their stamps are sealed
