@@ -964,7 +964,10 @@ async fn the_consent_page_cannot_be_framed_and_allows_only_the_apps_scheme() {
     let header = |name: &str| page.headers()[name].to_str().unwrap().to_owned();
     assert_eq!(header("x-frame-options"), "DENY");
     assert_eq!(header("cache-control"), "no-store");
-    assert_eq!(header("referrer-policy"), "no-referrer");
+    // A browser posts the answer with its real origin, which the server
+    // checks; under "no-referrer" it would say `Origin: null`. Other sites
+    // get no referrer either way.
+    assert_eq!(header("referrer-policy"), "same-origin");
     let policy = header("content-security-policy");
     assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
     assert!(

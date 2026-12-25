@@ -202,5 +202,12 @@ pub fn consent(
         headers.insert(header::CONTENT_SECURITY_POLICY, value);
     }
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    // Not "no-referrer" as the other pages: a browser then sends `Origin:
+    // null` with the form's post, and the server rightly refuses that as it
+    // would a form of another site. Nothing leaves the server's own address.
+    headers.insert(
+        header::REFERRER_POLICY,
+        HeaderValue::from_static("same-origin"),
+    );
     response
 }
