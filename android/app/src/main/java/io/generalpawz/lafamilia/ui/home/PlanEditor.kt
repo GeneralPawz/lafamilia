@@ -105,6 +105,7 @@ import io.generalpawz.lafamilia.ui.kit.Sheet
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.stock.shapeIcon
+import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
@@ -388,7 +389,7 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                     drawLine(colors.surface, from, to, wallWidth * 1.15f)
                     drawLine(
                         if (opening.kind == OpeningType.DOOR) DOOR else WINDOW,
-                        from, to, wallWidth * if (selected) 1.1f else 0.5f, StrokeCap.Round,
+                        from, to, max(wallWidth * if (selected) 1.1f else 0.8f, 4.dp.toPx()), StrokeCap.Round,
                     )
                     if (selected) drawLine(colors.primary, from, to, wallWidth * 0.3f, StrokeCap.Round)
                     taken += Rect(Offset(min(from.x, to.x), min(from.y, to.y)), Offset(max(from.x, to.x), max(from.y, to.y))).inflate(wallWidth)
@@ -401,7 +402,7 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                     val box = Size(thing.width * scale, thing.depth * scale)
                     rotate(thing.turn.toFloat(), centre) {
                         val corner = centre - Offset(box.width / 2, box.height / 2)
-                        drawRoundRect(colors.secondaryContainer, corner, box, CornerRadius(2.dp.toPx()))
+                        drawRoundRect(colors.surfaceContainerLowest, corner, box, CornerRadius(2.dp.toPx()))
                         drawRoundRect(
                             if (selected) colors.primary else colors.secondary, corner, box, CornerRadius(2.dp.toPx()),
                             style = Stroke(if (selected) 3.dp.toPx() else 1.dp.toPx()),
@@ -430,27 +431,21 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
             // The selected room shows how long its walls are and where to take hold of it.
             selectedRoom?.let { room ->
                 val n = room.outline.size
-                for (i in 0 until n) {
+                val picked = (selection as? Selection.Wall)?.wall
+                if (picked != null && picked < n) drawLine(colors.tertiary, at(room.outline[picked]), at(room.outline[(picked + 1) % n]), wallWidth * 1.4f, StrokeCap.Round)
+                room.outline.forEach { taken += Rect(at(it), 9.dp.toPx()) }
+                val pad = Offset(4.dp.toPx(), 1.dp.toPx())
+                // The chosen wall finds its place first: its length is what the person is after.
+                for (i in (0 until n).sortedBy { it != picked }) {
                     val (p, q) = room.outline[i] to room.outline[(i + 1) % n]
                     val (a, b) = at(p) to at(q)
                     val metres = hypot((q.x - p.x).toDouble(), (q.y - p.y).toDouble()) / 100
                     val text = measurer.measure(number(metres) + " m", smallStyle.copy(color = colors.onPrimary))
-                    val middle = (a + b) / 2f
-                    val pad = Offset(4.dp.toPx(), 1.dp.toPx())
-                    val corner = middle - Offset(text.size.width / 2f, text.size.height / 2f)
-                    val chip = Rect(corner - pad, Size(text.size.width + 2 * pad.x, text.size.height + 2 * pad.y))
-                    // A length that would cover a name, a door or another length is left out, so that nothing is cut off.
-                    if ((b - a).getDistance() > text.size.width * 1.4f && taken.none { it.overlaps(chip) }) {
-                        taken += chip
-                        drawRoundRect(
-                            colors.primary, corner - pad,
-                            Size(text.size.width + 2 * pad.x, text.size.height + 2 * pad.y), CornerRadius(6.dp.toPx()),
-                        )
-                        drawText(text, topLeft = corner)
-                    }
-                    (selection as? Selection.Wall)?.takeIf { it.wall == i }?.let {
-                        drawLine(colors.tertiary, a, b, wallWidth * 1.4f, StrokeCap.Round)
-                    }
+                    val size = Size(text.size.width + 2 * pad.x, text.size.height + 2 * pad.y)
+                    val chip = lengthSpot(a, b, size, wallWidth, taken, must = i == picked) ?: continue
+                    taken += chip
+                    drawRoundRect(if (i == picked) colors.tertiary else colors.primary, chip.topLeft, size, CornerRadius(6.dp.toPx()))
+                    drawText(text, if (i == picked) colors.onTertiary else colors.onPrimary, chip.topLeft + pad)
                 }
                 room.outline.forEachIndexed { i, point ->
                     val chosen = (selection as? Selection.Corner)?.corner == i
@@ -472,7 +467,7 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
         }
 
         if (scale > 0f) {
-            PlanNodes(shown.rooms.filter { it.level == level }, selection, selectedRoom, at = { Offset(offset.x + it.x * scale, offset.y + it.y * scale) }, scale) { selection = it }
+            PlanNodes(shown.rooms.filter { it.level == level }, selection, selectedRoom, at = { Offset(offset.x + it.x * scale, offset.y + it.y * scale) }, scale, size) { selection = it }
         }
 
         if (roomsHere == 0) {
@@ -551,6 +546,29 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
 }
 
 /**
+ * Where a wall's length is written: on the wall from [a] to [b], as near to
+ * its middle as nothing in [taken] is covered; else beside it. `null` when
+ * there is no room, unless it [must] be there.
+ */
+internal fun lengthSpot(a: Offset, b: Offset, size: Size, wallWidth: Float, taken: List<Rect>, must: Boolean): Rect? {
+    val length = (b - a).getDistance()
+    if (length <= 0f) return null
+    val along = (b - a) / length
+    val across = Offset(-along.y, along.x)
+    fun chip(share: Float, aside: Float) = (a + (b - a) * share + across * aside).let { Rect(it - Offset(size.width / 2, size.height / 2), size) }
+    // How much of the wall the chip takes, which depends on the way the wall runs.
+    val needs = abs(along.x) * size.width + abs(along.y) * size.height
+    val beside = abs(across.x) * size.width / 2 + abs(across.y) * size.height / 2 + wallWidth
+    if (length > needs * 1.2f) {
+        for (aside in listOf(0f, beside, -beside)) for (step in listOf(0f, 0.1f, -0.1f, 0.2f, -0.2f, 0.3f, -0.3f, 0.4f, -0.4f)) {
+            if ((0.5f - abs(step)) * length < needs / 2) continue
+            chip(0.5f + step, aside).let { spot -> if (taken.none { it.overlaps(spot) }) return spot }
+        }
+    }
+    return if (must) chip(0.5f, beside) else null
+}
+
+/**
  * The plan for whatever cannot see it, such as a screen reader, and for a
  * test that touches it from outside: a node over every room, and over each
  * part of the chosen room that a finger can take hold of, exactly where it
@@ -563,6 +581,7 @@ private fun PlanNodes(
     chosen: RoomInfo?,
     at: (PlanPoint) -> Offset,
     scale: Float,
+    view: IntSize,
     select: (Selection) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -573,10 +592,14 @@ private fun PlanNodes(
 
     @Composable
     fun Node(left: Float, top: Float, width: Float, height: Float, description: String, selected: Boolean, pick: () -> Unit) {
+        // Only what is on the screen: a room larger than it would else lie beside it for a screen reader.
+        val (x, y) = max(left, 0f) to max(top, 0f)
+        val (wide, high) = min(left + width, view.width.toFloat()) - x to min(top + height, view.height.toFloat()) - y
+        if (wide <= 0f || high <= 0f) return
         Box(
             Modifier
-                .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
-                .size(with(density) { width.roundToInt().toDp() }, with(density) { height.roundToInt().toDp() })
+                .offset { IntOffset(x.roundToInt(), y.roundToInt()) }
+                .size(with(density) { wide.roundToInt().toDp() }, with(density) { high.roundToInt().toDp() })
                 .semantics {
                     contentDescription = description
                     this.selected = selected

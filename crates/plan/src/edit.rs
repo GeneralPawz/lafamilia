@@ -85,15 +85,23 @@ pub fn fit_opening(outline: &Outline, wall: usize, at: i32, width: i32) -> Optio
 
 /// What is at `point` on a storey, within `reach`. Corners come before
 /// doors and windows, those before furniture, walls and floors. Where two
-/// rooms share a corner or a wall, the room in `prefer` wins.
+/// rooms share a corner or a wall, the room in `prefer` wins. Inside a room
+/// the reach ends at a quarter of its narrower side: the middle of a small
+/// room on a small screen is the room, not one of its walls.
 pub fn hit(plan: &Plan, level: i32, point: Point, reach: i32, prefer: Option<&str>) -> Hit {
-    let reach = f64::from(reach);
     let mut rooms: Vec<&Room> = plan
         .rooms
         .iter()
         .filter(|room| room.level == level)
         .collect();
     rooms.sort_by_key(|room| Some(room.id.as_str()) != prefer);
+    let reach = rooms
+        .iter()
+        .find(|room| room.outline.contains(point))
+        .map_or(f64::from(reach), |room| {
+            let (from, to) = room.outline.bounds();
+            f64::from(reach).min(f64::from((to.x - from.x).min(to.y - from.y)) / 4.0)
+        });
     // `min_by` keeps the first of equals, which is the preferred room's.
     let corner = rooms
         .iter()
@@ -400,6 +408,17 @@ mod tests {
                 room: "hall".into()
             }
         );
+        // Zoomed out a finger reaches a metre: the middle of the hall, two
+        // metres wide, is the hall all the same, and its edge still a wall.
+        let far = |x, y| hit(&plan, 0, Point::new(x, y), 100, None);
+        assert_eq!(
+            far(500, 150),
+            Hit::Room {
+                room: "hall".into()
+            }
+        );
+        assert!(matches!(far(570, 150), Hit::Wall { room, .. } if room == "hall"));
+        assert!(matches!(far(690, 150), Hit::Wall { room, .. } if room == "hall"));
         assert_eq!(at(900, 900, None), Hit::Nothing);
         assert_eq!(hit(&plan, 1, Point::new(200, 150), 15, None), Hit::Nothing);
     }
