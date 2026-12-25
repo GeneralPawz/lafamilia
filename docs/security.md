@@ -66,9 +66,14 @@ run it whom you would also hand your family calendar to.
   guardian whom a phone still lists as a keeper, because the removal has not
   reached it, can sign with the server's help until the phone has made a new
   key without them. A listing that does not open, whether it is locked or
-  garbled or withholds a grant, never replaces the keys a phone has; a vault
-  whose newer state a phone cannot open only receives, and no roster is
-  signed on the older one.
+  garbled or withholds a grant, never replaces the keys a phone has, and
+  neither does one that gives fewer keys than the phone holds (a wrong box of
+  the previous key); a vault whose newer state a phone cannot open only
+  receives, and no roster is signed on the older one. What waits under an
+  older key and does not open when it is sealed anew is not sent. A phone
+  that was linked to another one knows which vaults that one kept and for
+  what: a vault that the server hides from it is shown as missing, and one
+  that somebody else signed does not take its area.
 - **Who looks after a child's vaults** is decided when they are set up or a
   guardian is added. Changing a member's role later takes nothing away and
   gives nothing.
@@ -117,7 +122,11 @@ run it whom you would also hand your family calendar to.
   truth. A person brings lost health vaults back on command, area by area;
   one that another phone made anew meanwhile is not made twice, its entries
   are copied over, but only into a vault that somebody who keeps the lost one
-  signed, and never into one shown as a second vault of its area.
+  signed, that nobody reads who could not read the lost one (what was written
+  since must not reach a former reader), and never into one shown as a second
+  vault of its area. Only into the vault just made, when an id was taken.
+  After a restore a phone that repairs second takes the listed chain over
+  with its own entries if the newest roster is its person's own.
 - **A server whose clock was ahead** can make one record wait until that
   time has passed on the phone; other records go on.
 - **At most 500 epochs** per vault: a vault that would pass this must be made anew.
