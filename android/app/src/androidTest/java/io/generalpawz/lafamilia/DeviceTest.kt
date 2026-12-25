@@ -167,7 +167,7 @@ class DeviceTest {
     // --- the home in 3D ----------------------------------------------------------
 
     @Test
-    fun c_theHomeInThreeDimensions() {
+    fun y_theHomeInThreeDimensions() {
         open("home_view_3d")
         SystemClock.sleep(6_000)
         val before = picture("c1-home")
