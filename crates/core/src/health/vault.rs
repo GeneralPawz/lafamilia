@@ -765,7 +765,26 @@ impl Core {
             Ok(ids)
         })?;
         for id in ids {
-            let _ = self.change_members(listing, &id, Members::Repair).await;
+            let done = self.change_members(listing, &id, Members::Repair).await;
+            let lost = match &done {
+                Err(CoreError::Offline { .. } | CoreError::SignInRequired) => true,
+                Err(CoreError::Server { status, .. }) => *status >= 500,
+                _ => false,
+            };
+            if lost {
+                // The request did not get through: that was no try, and the
+                // next listing makes it again, also after the app was
+                // started anew.
+                self.health_step(|_, stored| {
+                    if let Some(kept) = stored.kept.iter_mut().find(|k| k.vault.id == id) {
+                        kept.tried = None;
+                    }
+                    if let Some(repairs) = stored.pins.repairs.get_mut(&id) {
+                        repairs.count = repairs.count.saturating_sub(1);
+                    }
+                    Ok(())
+                })?;
+            }
         }
         Ok(())
     }

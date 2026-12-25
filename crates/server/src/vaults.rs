@@ -237,30 +237,22 @@ fn check_epochs<'a>(
             )));
         }
     }
-    // Who is new among the keepers of each roster that arrives. A vault made
-    // again with the chain its keeper holds is judged by its last roster
-    // alone: the earlier ones were allowed when they were made.
-    let again = stored.is_empty() && new.len() > 1;
-    let before = if again {
-        chain.rosters.len() - 1
-    } else {
-        chain.rosters.len() - new.len()
-    };
-    for index in before..chain.rosters.len() {
-        let earlier = index
-            .checked_sub(1)
-            .filter(|_| !again)
-            .map(|i| &chain.rosters[i]);
-        for member in chain.rosters[index].members.iter().filter(|m| m.manages) {
-            let kept = earlier
-                .and_then(|r| r.member(&member.person))
-                .is_some_and(|m| m.manages);
-            if !kept && !may_keep(conn, subject, &member.person)? {
-                return Ok(Err(bad_request(
-                    "invalid_keeper",
-                    "this person may not look after this person's vaults",
-                )));
-            }
+    // Who is new among the keepers of the newest roster: only that one gives
+    // anybody anything, the ones before it are passed on as they are. So a
+    // vault made again, or sent the epochs a restored server lost, is judged
+    // by the roster it ends in, against the newest one the server has stored:
+    // somebody who was a keeper then, but has left since, would otherwise
+    // block the repair for ever.
+    let earlier = stored.len().checked_sub(1).map(|i| &chain.rosters[i]);
+    for member in last.members.iter().filter(|m| m.manages) {
+        let kept = earlier
+            .and_then(|r| r.member(&member.person))
+            .is_some_and(|m| m.manages);
+        if !kept && !may_keep(conn, subject, &member.person)? {
+            return Ok(Err(bad_request(
+                "invalid_keeper",
+                "this person may not look after this person's vaults",
+            )));
         }
     }
     check_grants(conn, subject, last, grants)

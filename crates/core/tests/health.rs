@@ -6107,3 +6107,145 @@ async fn taking_somebody_out_while_a_vault_is_missing_takes_him_out_of_the_liste
     );
     assert!(shown(&rosa, ILL, &tom).readers.is_empty());
 }
+
+// --- the fifth look ------------------------------------------------------------
+// Each test turns a proof of the fifth review round: what it showed to happen
+// must not happen now.
+
+const VAULT_TABLES: [&str; 5] = [
+    "vaults",
+    "vault_epochs",
+    "vault_holders",
+    "vault_ops",
+    "erased_vaults",
+];
+
+/// A backup of everything the server holds of vaults, entries included.
+async fn back_up_all(server: &TestServer) {
+    server
+        .state
+        .db
+        .call(|conn| {
+            for table in VAULT_TABLES {
+                conn.execute_batch(&format!(
+                    "DROP TABLE IF EXISTS full_{table}; CREATE TABLE full_{table} AS SELECT * FROM {table};"
+                ))?;
+            }
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// An honest restore of it, with the new name a restore gives the data.
+async fn restore_all(server: &TestServer) {
+    server
+        .state
+        .db
+        .call(|conn| {
+            conn.execute_batch("DELETE FROM vaults; DELETE FROM erased_vaults;")?;
+            for table in VAULT_TABLES {
+                conn.execute_batch(&format!("INSERT INTO {table} SELECT * FROM full_{table};"))?;
+            }
+            lafamilia_server::store::renew_generation(conn).map(drop)
+        })
+        .await
+        .unwrap();
+}
+
+async fn everybody_refreshes(phones: &[&Member]) {
+    for _ in 0..2 {
+        for phone in phones {
+            let _ = phone.core.refresh_households().await;
+            let _ = phone.core.health_refresh().await;
+            let _ = phone.core.sync().await;
+        }
+    }
+}
+
+/// After a restore the phone sends the epochs the server lost. If that request
+/// does not get through, it is tried again, also after the app was started
+/// anew.
+#[tokio::test]
+async fn a_repair_that_did_not_get_through_is_tried_again_when_the_network_is_back() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    rosa.core
+        .health_share(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    back_up_all(&family.server).await;
+    rosa.core
+        .health_unshare(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    let vault = rosa.vault(&me, ILL);
+    rosa.write(&vault, "symptom", "before the restore");
+    rosa.sync().await;
+    restore_all(&family.server).await;
+    rosa.phone.http.rewrite(|request| {
+        if request.url.ends_with("/epochs") {
+            request.url = "http://127.0.0.1:1/none".to_owned();
+        }
+    });
+    let _ = rosa.core.health_refresh().await;
+    rosa.phone.http.honest();
+    let again = rosa.phone.start();
+    again.health_unlock().unwrap();
+    for _ in 0..3 {
+        again.health_refresh().await.unwrap();
+        again.sync().await.unwrap();
+    }
+    let rosa = Member {
+        core: again,
+        ..rosa
+    };
+    assert_eq!(shown(&rosa, ILL, &me).problem, None);
+    rosa.write(&vault, "symptom", "after the restore");
+    rosa.sync().await;
+    assert_eq!(rosa.core.waiting_edits().unwrap(), 0, "everything is sent");
+    assert!(
+        !listed(&family, &ben).await.iter().any(|v| v.id == vault.id),
+        "Ben, taken out, holds nothing on the server"
+    );
+}
+
+/// A guardian who joined and was added after the backup is no keeper of the
+/// restored server's chain, but of a roster in the middle of the one the phone
+/// sends. Only the last roster decides.
+#[tokio::test]
+async fn a_guardian_added_after_the_backup_does_not_block_the_repair() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    back_up_all(&family.server).await;
+    let cy = family.join(&rosa, "Cy", MemberRole::Adult).await;
+    cy.set_up().await;
+    everybody_refreshes(&[&rosa, &ben, &cy]).await;
+    rosa.core
+        .health_add_guardian(tom.clone(), cy.id())
+        .await
+        .unwrap();
+    let vault = rosa.vault(&tom, ILL);
+    rosa.write(&vault, "symptom", "fever");
+    rosa.sync().await;
+    ben.sync().await;
+    // The restored server knows nothing of Cy.
+    let gone = cy.id();
+    family
+        .server
+        .state
+        .db
+        .call(move |conn| conn.execute("DELETE FROM members WHERE person_id = ?1", [gone]))
+        .await
+        .unwrap();
+    restore_all(&family.server).await;
+    everybody_refreshes(&[&rosa, &ben]).await;
+    for phone in [&rosa, &ben] {
+        assert_eq!(shown(phone, ILL, &tom).problem, None);
+    }
+    assert!(rosa.notes(&vault).contains("fever"));
+    rosa.write(&vault, "symptom", "better");
+    everybody_refreshes(&[&rosa, &ben]).await;
+    assert!(ben.notes(&ben.vault(&tom, ILL)).contains("better"));
+}
+
