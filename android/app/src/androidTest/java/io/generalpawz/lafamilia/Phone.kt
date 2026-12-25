@@ -10,6 +10,7 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -28,6 +29,10 @@ abstract class Phone {
         shell("mkdir -p $SHOTS")
         shell("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
         shell("cmd locale set-app-locales ${context.packageName} --locales de-DE")
+        // The app hears of its language a moment later; what it writes until then is in the phone's.
+        val until = SystemClock.uptimeMillis() + 15_000
+        while (context.resources.configuration.locales[0].language != "de" && SystemClock.uptimeMillis() < until) SystemClock.sleep(200)
+        assertEquals("the app's language", "de", context.resources.configuration.locales[0].language)
         if (!device.isScreenOn) device.wakeUp()
         shell("wm dismiss-keyguard")
         device.setOrientationNatural()
