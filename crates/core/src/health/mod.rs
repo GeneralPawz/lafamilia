@@ -1120,6 +1120,8 @@ pub(crate) struct Live {
     /// The person agreed that the health records of somebody else may be
     /// wiped by the next sign-in. Used once; memory only.
     pub allow_wipe: bool,
+    /// When the app last left the screen (milliseconds), until it is back.
+    pub left_ms: Option<i64>,
 }
 
 pub(crate) struct Link {

@@ -754,6 +754,7 @@ async fn no_medicine_has_a_name_while_the_phone_asks_for_the_screen_lock() {
         .unwrap();
     let shown = |rosa: &Member| now_of(rosa);
     assert!(!shown(&rosa).names_hidden);
+    assert!(shown(&rosa).own_enabled);
 
     rosa.core
         .set_health_prefs(HealthPrefs {
@@ -791,6 +792,29 @@ async fn no_medicine_has_a_name_while_the_phone_asks_for_the_screen_lock() {
     let seen = shown(&rosa);
     assert!(!seen.names_hidden);
     assert_eq!(seen.running[0].medicines[0].name, "Ibuprofen");
+}
+
+#[tokio::test]
+async fn names_are_hidden_two_minutes_after_the_app_left_even_though_the_session_is_still_open() {
+    let (_family, rosa, me) = rosa().await;
+    medicine(&rosa, &me, "Ibuprofen", true);
+    start(&rosa, &me, now() - HOUR);
+    rosa.core
+        .set_health_prefs(HealthPrefs {
+            discreet: false,
+            ask_to_unlock: true,
+        })
+        .unwrap();
+    let left = now();
+    rosa.core.health_left(left);
+    let at = |ms: i64| rosa.core.migraine_now(left + ms).unwrap();
+    assert!(!at(119_000).names_hidden);
+    assert!(at(120_000).names_hidden);
+    // A clock that went back is not trusted.
+    assert!(at(-1).names_hidden);
+    // Back on screen: the open session counts again.
+    rosa.core.health_back();
+    assert!(!at(10 * 60_000).names_hidden);
 }
 
 #[tokio::test]
@@ -1085,6 +1109,11 @@ async fn a_child_who_has_four_vaults_gets_the_fifth_with_the_same_keepers() {
         .migraine_start(tom.clone(), now() - HOUR, ZONE.to_owned(), false)
         .unwrap();
     ben.core.migraine_still(key, now()).unwrap();
+    // Rosa's own diary is off: the child's is not a reason to begin one for her.
+    ben.sync().await;
+    rosa.sync().await;
+    let seen = now_of(&rosa);
+    assert!(seen.enabled && !seen.own_enabled && seen.running.len() == 1);
 }
 
 #[tokio::test]

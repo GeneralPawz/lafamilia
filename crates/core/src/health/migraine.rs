@@ -46,6 +46,8 @@ const MEDICINE: &str = "migraine_medicine";
 const DOSE: &str = "migraine_dose";
 
 const MINUTE_MS: i64 = 60_000;
+/// How long the app may be away before names stay hidden for a person who asks for the screen lock (the app locks the records after the same time).
+const AWAY_MS: i64 = 2 * MINUTE_MS;
 /// How far ahead of the clock a time may be: a phone's clock is not exact.
 const AHEAD_MS: i64 = 5 * MINUTE_MS;
 /// A resumed attack must have ended less than this long ago.
@@ -335,6 +337,9 @@ pub struct MigraineNow {
     /// keeper's key checked, is left out (see `trust::accepted_by_self`), also
     /// though it is on.
     pub enabled: bool,
+    /// The person's own diary is on (not only a child's): only then can an
+    /// attack be begun for them from the widget.
+    pub own_enabled: bool,
     /// Notifications name nothing of health (the phone's setting).
     pub discreet: bool,
     /// The phone is locked and asks for the screen lock before it shows
@@ -1017,15 +1022,23 @@ impl Core {
     pub fn migraine_now(&self, now_ms: i64) -> Result<MigraineNow, CoreError> {
         let now = moment(now_ms, "now")?;
         let prefs = self.health_prefs()?;
-        let hide = prefs.ask_to_unlock && self.live().session.is_none();
-        let (enabled, running, infos) = self.with_keys(|session, stored| {
+        let hide = prefs.ask_to_unlock && {
+            let live = self.live();
+            // A clock set back counts as time up: the phone fails closed.
+            live.session.is_none()
+                || live
+                    .left_ms
+                    .is_some_and(|left| now_ms < left || now_ms - left >= AWAY_MS)
+        };
+        let (enabled, own_enabled, running, infos) = self.with_keys(|session, stored| {
             let mine: Vec<String> = stored
                 .kept
                 .iter()
                 .filter(|kept| kept.trusted && trust::accepted_by_self(&stored.pins, &kept.vault))
                 .map(|kept| kept.vault.id.clone())
                 .collect();
-            let (mut enabled, mut running, mut infos) = (false, Vec::new(), Vec::new());
+            let (mut enabled, mut own_enabled, mut running, mut infos) =
+                (false, false, Vec::new(), Vec::new());
             for vault in mine {
                 let Ok(opened) = session.opened(&vault) else {
                     continue;
@@ -1044,6 +1057,7 @@ impl Core {
                     continue;
                 }
                 enabled = true;
+                own_enabled |= diary.person == stored.person;
                 let offered: Vec<MigraineMedicineInfo> = if hide {
                     Vec::new()
                 } else {
@@ -1057,10 +1071,11 @@ impl Core {
                     infos.push(info);
                 }
             }
-            Ok((enabled, running, infos))
+            Ok((enabled, own_enabled, running, infos))
         })?;
         Ok(MigraineNow {
             enabled,
+            own_enabled,
             discreet: prefs.discreet,
             names_hidden: hide,
             running,

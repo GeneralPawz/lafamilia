@@ -567,7 +567,22 @@ impl Core {
 
     /// Closes the vaults: the keys and everything read are dropped.
     pub fn health_lock(&self) {
-        self.live().session = None;
+        let mut live = self.live();
+        live.session = None;
+        live.left_ms = None;
+    }
+
+    /// The app left the screen. The core cannot lock by itself on a timer,
+    /// so what is shown without a session (the attack screen, its
+    /// notification) treats an unlocked session as closed once
+    /// two minutes have passed since this call.
+    pub fn health_left(&self, at_ms: i64) {
+        self.live().left_ms = Some(at_ms);
+    }
+
+    /// The app is on screen again.
+    pub fn health_back(&self) {
+        self.live().left_ms = None;
     }
 
     /// A new phone shows a code. Only a phone that has no key yet may.
