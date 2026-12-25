@@ -1568,19 +1568,53 @@ impl Core {
 
     /// Lets go of what the phone remembers of who kept the vaults of a
     /// person: after this the next vault of theirs that the server lists is
-    /// a first contact again, believed on the server's word. The person
-    /// does this on purpose, after [`Core::health_forget_vaults`], when they
-    /// know that the vaults were made anew.
+    /// a first contact again, believed on the server's word, and what was
+    /// refused for want of it is judged again. The person does this on
+    /// purpose, when they know that the vaults were made anew, and before
+    /// [`Core::health_forget_vaults`], which would bar what is refused for
+    /// ever.
+    ///
+    /// The vaults of the person that others kept, and that this phone only
+    /// reads, are let go of when something of theirs is refused: they are
+    /// what the new ones replace, and they are the memory that refuses them.
+    /// What this person keeps stays, with its memory.
     pub async fn health_forget_person(&self, person: String) -> Result<(), CoreError> {
         let listing = self.hold_listing().await;
         self.health_step(|_, stored| {
+            let mine = super::keeping(&stored.kept, &stored.pins);
+            let refused = stored
+                .kept
+                .iter()
+                .any(|kept| kept.vault.person_id == person && !kept.trusted);
+            if refused {
+                let read_only: Vec<String> = stored
+                    .kept
+                    .iter()
+                    .filter(|kept| {
+                        kept.vault.person_id == person
+                            && kept.trusted
+                            && !mine.contains(&kept.vault.id)
+                    })
+                    .map(|kept| kept.vault.id.clone())
+                    .collect();
+                for id in read_only {
+                    self.let_go(stored, &id)?;
+                }
+            }
             stored.pins.keepers_of.remove(&person);
-            let held: HashSet<String> = stored.kept.iter().map(|k| k.vault.id.clone()).collect();
-            stored
-                .pins
-                .vaults
-                .retain(|id, memory| memory.subject != person || held.contains(id));
-            Ok(())
+            // What is lost stays on the phone, but its memory does not
+            // refuse the new vaults.
+            let lost: HashSet<String> = stored
+                .kept
+                .iter()
+                .filter(|kept| kept.problem == Some(HealthProblem::Missing))
+                .map(|kept| kept.vault.id.clone())
+                .collect();
+            stored.pins.vaults.retain(|id, memory| {
+                memory.subject != person || (mine.contains(id) && !lost.contains(id))
+            });
+            let effects = trust::rejudge(stored);
+            self.apply(effects)
         })?;
         self.fetch_health(&listing).await
     }

@@ -347,13 +347,11 @@ fn prefix_of(listed: &Vault, held: &Vault) -> Option<u32> {
     (n > 0 && n < held.epochs.len() && same).then_some(n as u32)
 }
 
-/// Whether the memory names this person, with their key, as a keeper.
-fn kept_by_me(pins: &Pins, vault: &str) -> bool {
-    !pins.key.is_empty()
-        && pins
-            .vaults
-            .get(vault)
-            .is_some_and(|memory| memory.keepers.get(&pins.person) == Some(&pins.key))
+/// Whether the roster this phone holds of the vault names this person, with
+/// their key, as a keeper. Not what the phone remembers of it: that may be
+/// forgotten on purpose (`health_forget_person`) while the copy stays.
+fn kept_by_me(pins: &Pins, kept: &Kept) -> bool {
+    super::keeping(std::slice::from_ref(kept), pins).contains(&kept.vault.id)
 }
 
 /// Whether the listed grant or box is there and could be one: base64url
@@ -452,7 +450,7 @@ pub(crate) fn take_listing(
         next.insert(id, kept);
     }
     for (id, kept) in held {
-        if kept.trusted && kept_by_me(&stored.pins, &id) && !stored.pins.gone.contains(&id) {
+        if kept_by_me(&stored.pins, &kept) && !stored.pins.gone.contains(&id) {
             next.insert(
                 id,
                 Kept {
@@ -583,6 +581,7 @@ pub(crate) fn rejudge(stored: &mut Stored) -> Vec<Effect> {
 /// after every key that is believed, since the last of the keepers to be
 /// accepted is the one that completes it.
 pub(crate) fn forget_old_key(pins: &mut Pins, person: &str, key: &str) {
+    let believed = pins.pins.clone();
     let only_old = |keepers: &BTreeMap<String, String>| {
         keepers.get(person).is_some_and(|known| known != key)
             && keepers

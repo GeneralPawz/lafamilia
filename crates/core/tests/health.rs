@@ -6696,3 +6696,148 @@ async fn a_reader_who_accepts_the_new_keys_of_both_guardians_who_started_over_re
     let _ = record;
 }
 
+/// Honest server. The only guardian left, the admin sets the child up anew
+/// with somebody who read before. On that phone the new vaults are refused,
+/// the memory of the old ones is what refuses them. Forgetting the person
+/// lets go of that memory and of the old vaults, and the new ones are taken;
+/// "delete from this phone" afterwards does not bar them.
+#[tokio::test]
+async fn a_new_guardian_who_read_before_gets_the_vaults_made_anew_by_forgetting_the_person() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let cy = family.join(&rosa, "Cy", MemberRole::Adult).await;
+    cy.set_up().await;
+    let household = rosa.core.households().unwrap().remove(0).id;
+    rosa.core
+        .add_managed_member(household.clone(), "Max".to_owned())
+        .await
+        .unwrap();
+    let max = rosa
+        .core
+        .households()
+        .unwrap()
+        .remove(0)
+        .members
+        .into_iter()
+        .find(|m| m.name == "Max")
+        .unwrap()
+        .person_id;
+    everybody_refreshes(&[&rosa, &ben, &cy]).await;
+    ben.core
+        .health_set_up_child(max.clone(), Vec::new())
+        .await
+        .unwrap();
+    ben.core
+        .health_share(max.clone(), ILL, cy.id())
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa, &ben, &cy]).await;
+    rosa.core
+        .remove_member(household, ben.id(), true)
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa, &cy]).await;
+    rosa.core
+        .health_set_up_child(max.clone(), vec![cy.id()])
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa, &cy]).await;
+    cy.core
+        .health_verify(rosa.core.health_verify_code().unwrap())
+        .unwrap();
+    everybody_refreshes(&[&cy]).await;
+    assert!(
+        problems_of(&cy, &max)
+            .iter()
+            .any(|(_, p)| *p == Some(HealthProblem::Untrusted)),
+        "refused for the memory of the old ones"
+    );
+    cy.core.health_forget_person(max.clone()).await.unwrap();
+    // What the app does next, with the same switch.
+    cy.core.health_forget_vaults(max.clone()).await.unwrap();
+    everybody_refreshes(&[&rosa, &cy]).await;
+    for area in [HealthArea::Fitness, ILL] {
+        let vault = cy.core.vault_of(&max, area).unwrap();
+        assert!(vault.can_write, "{area:?}");
+    }
+    assert!(
+        problems_of(&cy, &max).iter().all(|(_, p)| p.is_none()),
+        "{:?}",
+        problems_of(&cy, &max)
+    );
+    cy.write(&cy.vault(&max, ILL), "symptom", "from the new guardian");
+    everybody_refreshes(&[&rosa, &cy]).await;
+    assert!(
+        rosa.notes(&rosa.vault(&max, ILL))
+            .contains("from the new guardian")
+    );
+}
+
+/// Honest server that lost everything. The other parent, who knew of nothing,
+/// sets the child up anew with Rosa. Her phone keeps its copy of the old
+/// vaults as missing, and shows the new ones as second vaults of their areas;
+/// forgetting the person makes them trusted, and "delete from this phone" then
+/// lets go of the old copy only, not of the new vaults.
+#[tokio::test]
+async fn after_a_total_loss_the_other_parents_set_up_is_taken_when_the_old_copy_is_let_go() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let household = rosa.core.households().unwrap().remove(0).id;
+    rosa.core
+        .add_managed_member(household, "Max".to_owned())
+        .await
+        .unwrap();
+    let max = rosa
+        .core
+        .households()
+        .unwrap()
+        .remove(0)
+        .members
+        .into_iter()
+        .find(|m| m.name == "Max")
+        .unwrap()
+        .person_id;
+    everybody_refreshes(&[&rosa, &ben]).await;
+    rosa.core
+        .health_set_up_child(max.clone(), Vec::new())
+        .await
+        .unwrap();
+    let old = rosa.vault(&max, ILL);
+    rosa.write(&old, "symptom", "old");
+    rosa.sync().await;
+    lose_vaults(&family).await;
+    everybody_refreshes(&[&ben]).await;
+    ben.core
+        .health_set_up_child(max.clone(), vec![rosa.id()])
+        .await
+        .unwrap();
+    ben.write(&ben.vault(&max, ILL), "symptom", "new");
+    everybody_refreshes(&[&rosa, &ben]).await;
+    let refused = |member: &Member| {
+        member
+            .core
+            .health_vaults()
+            .unwrap()
+            .iter()
+            .filter(|v| v.person_id == max && v.problem == Some(HealthProblem::Untrusted))
+            .count()
+    };
+    assert_eq!(refused(&rosa), 4, "the new ones are not used");
+    assert_eq!(rosa.vault(&max, ILL).id, old.id);
+    // The person forgets whom they trusted, as the app asks first: the old
+    // copy stays, and so does what is in it.
+    rosa.core.health_forget_person(max.clone()).await.unwrap();
+    everybody_refreshes(&[&rosa, &ben]).await;
+    assert_eq!(rosa.vault(&max, ILL).id, old.id, "the copy stays the vault");
+    assert!(rosa.notes(&old).contains("old"));
+    assert_eq!(
+        shown(&rosa, ILL, &max).problem,
+        Some(HealthProblem::Missing)
+    );
+    // Then "delete from this phone" lets go of the copy and not of the new.
+    rosa.core.health_forget_vaults(max.clone()).await.unwrap();
+    everybody_refreshes(&[&rosa, &ben]).await;
+    let new = rosa.vault(&max, ILL);
+    assert_ne!(new.id, old.id);
+    assert!(new.can_write);
+    assert!(rosa.notes(&new).contains("new"));
+    assert!(problems_of(&rosa, &max).iter().all(|(_, p)| p.is_none()));
+}
