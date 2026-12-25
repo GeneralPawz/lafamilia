@@ -34,11 +34,11 @@ use super::fields::{
     Fields, Held, MAX_NAME, MAX_NOTE, day_at, day_of, invalid, moment, name_of, no_such, of_kind,
     one_of, pairs, range, short,
 };
-use super::vault::find_vault;
+use super::vault::{find_vault, stranded};
 use super::{HealthArea, HealthProblem, Session, Stored, VaultEntry, problem, trust};
 use crate::calendar::zone_of;
 use crate::family::now_millis;
-use crate::{Core, CoreError};
+use crate::{Core, CoreError, MemberRole};
 
 const SETTINGS: &str = "migraine_settings";
 const ATTACK: &str = "migraine_attack";
@@ -346,6 +346,26 @@ pub struct MigraineNow {
     /// The first moment after now at which something about a running
     /// attack changes by itself, so that the screen is drawn again.
     pub next_change_ms: Option<i64>,
+}
+
+/// Somebody whose migraine diary the page can be opened for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MigrainePerson {
+    pub person_id: String,
+    pub name: String,
+    /// The migraine vault is there and opens on this phone.
+    pub usable: bool,
+    /// The caller may turn the diary on: it is theirs, or a child's they
+    /// look after, and it is off or the vault is still to be made. Never for
+    /// a reader, never while something is wrong with the vault.
+    pub can_turn_on: bool,
+    /// For a vault that is still to be made for a child: the names of the
+    /// other guardians who will keep it with the caller. The others can be
+    /// added later. Empty otherwise.
+    pub keepers: Vec<String>,
+    /// What stops the diary being used or turned on, if it is known.
+    pub problem: Option<HealthProblem>,
 }
 
 /// The ticks an attack may carry, in a fixed order.
@@ -1866,6 +1886,77 @@ impl Core {
         .map_or_else(|error| error, problem)
     }
 
+    /// What the page can do for one person, from the vaults this phone has.
+    fn person_in(
+        &self,
+        session: &mut Session,
+        stored: &mut Stored,
+        me: &str,
+        person: &str,
+    ) -> Result<MigrainePerson, CoreError> {
+        let mut out = MigrainePerson {
+            person_id: person.to_owned(),
+            name: stored.pins.display_name(person),
+            usable: false,
+            can_turn_on: false,
+            keepers: Vec::new(),
+            problem: None,
+        };
+        match find_vault(session, stored, person, HealthArea::Migraine) {
+            Ok(handle) => match self.diary(session, stored, &handle.id, false) {
+                Ok(diary) => {
+                    out.usable = true;
+                    out.can_turn_on = diary.can_write && !diary.enabled();
+                }
+                Err(CoreError::Health { problem }) => out.problem = Some(problem),
+                Err(other) => return Err(other),
+            },
+            Err(CoreError::Health {
+                problem: HealthProblem::NotAllowed,
+            }) => {
+                // No vault that opens. Is there one that does not?
+                let wrong = stored
+                    .kept
+                    .iter()
+                    .filter(|kept| kept.vault.person_id == person)
+                    .find_map(|kept| {
+                        let area = session
+                            .opened_raw(&kept.vault.id)
+                            .map(|opened| opened.area)
+                            .ok()
+                            .or(kept.area);
+                        let error = kept
+                            .problem
+                            .or_else(|| session.opened_raw(&kept.vault.id).err());
+                        (area == Some(HealthArea::Migraine))
+                            .then_some(error)
+                            .flatten()
+                    });
+                if wrong.is_some() {
+                    out.problem = wrong;
+                } else if person == me {
+                    // Turning on makes it, as the next refresh would.
+                    out.can_turn_on = true;
+                } else {
+                    match self.child_keepers(session, stored, person) {
+                        Ok(keepers) => {
+                            out.can_turn_on = true;
+                            out.keepers = keepers
+                                .iter()
+                                .map(|keeper| stored.pins.display_name(keeper))
+                                .collect();
+                        }
+                        Err(CoreError::Health { problem }) => out.problem = Some(problem),
+                        Err(other) => return Err(other),
+                    }
+                }
+            }
+            Err(CoreError::Health { problem }) => out.problem = Some(problem),
+            Err(other) => return Err(other),
+        }
+        Ok(out)
+    }
+
     /// Writes whether the diary is on into the settings record that phones
     /// share. A day it was turned on from goes into a record of its own, so
     /// that two phones that turn it on apart each keep theirs and the
@@ -1952,6 +2043,62 @@ impl Core {
                 return Ok(());
             }
             self.write_settings(session, stored, &diary, true, earlier.then_some(today))
+        })
+    }
+
+    /// For whom the page can be opened, in order: oneself, then the others by
+    /// name. Others are those whose migraine vault this phone knows, and the
+    /// children the caller looks after who have health vaults but no
+    /// migraine vault yet. Needs the phone unlocked.
+    pub fn migraine_people(&self) -> Result<Vec<MigrainePerson>, CoreError> {
+        self.unlocked(|session, stored| {
+            let me = stored.person.clone();
+            let mut others: Vec<String> = Vec::new();
+            let mut children: Vec<String> = Vec::new();
+            for household in self.households()? {
+                for member in household.members {
+                    if member.role == MemberRole::Child
+                        && self.is_guardian_of(&member.person_id, &me)?
+                        && !children.contains(&member.person_id)
+                    {
+                        children.push(member.person_id);
+                    }
+                }
+            }
+            for kept in &stored.kept {
+                let person = &kept.vault.person_id;
+                let area = session
+                    .opened_raw(&kept.vault.id)
+                    .map(|opened| opened.area)
+                    .ok()
+                    .or(kept.area);
+                if *person != me
+                    && area == Some(HealthArea::Migraine)
+                    && !others.contains(person)
+                    && !stranded(self, &kept.vault)
+                {
+                    others.push(person.clone());
+                }
+            }
+            for child in children {
+                let has_vaults = stored
+                    .kept
+                    .iter()
+                    .any(|kept| kept.vault.person_id == child && !stranded(self, &kept.vault));
+                if has_vaults && !others.contains(&child) {
+                    others.push(child);
+                }
+            }
+            let mut named: Vec<(String, String)> = others
+                .into_iter()
+                .map(|person| (stored.pins.display_name(&person), person))
+                .collect();
+            named.sort();
+            let mut people = Vec::new();
+            for person in std::iter::once(me.clone()).chain(named.into_iter().map(|(_, id)| id)) {
+                people.push(self.person_in(session, stored, &me, &person)?);
+            }
+            Ok(people)
         })
     }
 

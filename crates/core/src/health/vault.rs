@@ -1236,6 +1236,75 @@ impl Core {
         })
     }
 
+    /// Who would keep a vault made now for `child`, besides this person:
+    /// see `make_child_vaults`. The problem that would stop it, if any.
+    pub(super) fn child_keepers(
+        &self,
+        session: &mut Session,
+        stored: &mut Stored,
+        child: &str,
+    ) -> Result<Vec<String>, CoreError> {
+        let me = stored.person.clone();
+        // Each keeper with the key the rosters give them.
+        let mut keepers: Option<Vec<(String, String)>> = None;
+        for kept in stored
+            .kept
+            .clone()
+            .iter()
+            .filter(|kept| kept.vault.person_id == child && !stranded(self, &kept.vault))
+        {
+            match kept.problem {
+                None => {}
+                // The server lost it: what it lists no longer counts.
+                Some(HealthProblem::Missing) => continue,
+                Some(found) => return Err(problem(found)),
+            }
+            let opened = session.opened(&kept.vault.id).map_err(problem)?;
+            if kept.listed.is_some()
+                || stored
+                    .pins
+                    .vaults
+                    .get(&kept.vault.id)
+                    .is_some_and(|memory| memory.epoch != opened.epoch)
+            {
+                return Err(problem(HealthProblem::WentBack));
+            }
+            let roster = trust::read(&kept.vault)
+                .map_err(problem)?
+                .rosters
+                .last()
+                .cloned()
+                .ok_or_else(|| problem(HealthProblem::Unreadable))?;
+            let listed: Vec<(String, String)> = roster
+                .members
+                .iter()
+                .filter(|member| member.manages && member.given && member.person != me)
+                .map(|member| (member.person.clone(), member.key.clone()))
+                .collect();
+            keepers = Some(match keepers {
+                None => listed,
+                Some(so_far) => so_far
+                    .into_iter()
+                    .filter(|person| listed.contains(person))
+                    .collect(),
+            });
+        }
+        let Some(mut keepers) = keepers else {
+            return Err(problem(HealthProblem::NotSetUp));
+        };
+        keepers.sort();
+        keepers.dedup();
+        let mut kept = Vec::new();
+        for (person, key) in keepers {
+            if self.is_given(stored, child, &person, &key)?
+                && self.is_guardian_of(child, &person)?
+            {
+                kept.push(person);
+            }
+        }
+        Ok(kept)
+    }
+
     /// Makes the Migraine vault of a child who was set up before the area
     /// existed, for a guardian who turns on the diary. Its keepers are those
     /// of the child's vaults that open without a problem, and only those
@@ -1261,67 +1330,8 @@ impl Core {
         if !lacking.contains(&HealthArea::Migraine) {
             return Ok(());
         }
-        let keepers = self.unlocked(|session, stored| {
-            let me = stored.person.clone();
-            // Each keeper with the key the rosters give them.
-            let mut keepers: Option<Vec<(String, String)>> = None;
-            for kept in stored
-                .kept
-                .clone()
-                .iter()
-                .filter(|kept| kept.vault.person_id == child && !stranded(self, &kept.vault))
-            {
-                match kept.problem {
-                    None => {}
-                    // The server lost it: what it lists no longer counts.
-                    Some(HealthProblem::Missing) => continue,
-                    Some(found) => return Err(problem(found)),
-                }
-                let opened = session.opened(&kept.vault.id).map_err(problem)?;
-                if kept.listed.is_some()
-                    || stored
-                        .pins
-                        .vaults
-                        .get(&kept.vault.id)
-                        .is_some_and(|memory| memory.epoch != opened.epoch)
-                {
-                    return Err(problem(HealthProblem::WentBack));
-                }
-                let roster = trust::read(&kept.vault)
-                    .map_err(problem)?
-                    .rosters
-                    .last()
-                    .cloned()
-                    .ok_or_else(|| problem(HealthProblem::Unreadable))?;
-                let listed: Vec<(String, String)> = roster
-                    .members
-                    .iter()
-                    .filter(|member| member.manages && member.given && member.person != me)
-                    .map(|member| (member.person.clone(), member.key.clone()))
-                    .collect();
-                keepers = Some(match keepers {
-                    None => listed,
-                    Some(so_far) => so_far
-                        .into_iter()
-                        .filter(|person| listed.contains(person))
-                        .collect(),
-                });
-            }
-            let Some(mut keepers) = keepers else {
-                return Err(problem(HealthProblem::NotSetUp));
-            };
-            keepers.sort();
-            keepers.dedup();
-            let mut kept = Vec::new();
-            for (person, key) in keepers {
-                if self.is_given(stored, child, &person, &key)?
-                    && self.is_guardian_of(child, &person)?
-                {
-                    kept.push(person);
-                }
-            }
-            Ok(kept)
-        })?;
+        let keepers =
+            self.unlocked(|session, stored| self.child_keepers(session, stored, child))?;
         match self
             .vault_create(listing, child, &keepers, &[HealthArea::Migraine])
             .await
@@ -1410,8 +1420,7 @@ impl Core {
                 }
                 let rings = opened.as_ref().is_ok_and(|(area, _)| {
                     matches!(*area, HealthArea::Illness | HealthArea::Migraine)
-                })
-                    && kept.trusted
+                }) && kept.trusted
                     && trust::accepted_by_self(&stored.pins, listed);
                 out.push(HealthVault {
                     person_id: listed.person_id.clone(),

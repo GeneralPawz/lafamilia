@@ -435,12 +435,24 @@ fn merge(cluster: &[&Attack]) -> Attack {
     // taken back: that stamp is what makes it win over an older answer of
     // another record, which a field that was never said has none of.
     let says_kind = latest("type", &|a| a.kind.is_some());
-    let says_pain = latest("pain", &|a| a.pain != Pain::NotSaid || a.said.contains_key("pain"));
-    let says_side = latest("side", &|a| a.side != Side::NotSaid || a.said.contains_key("side"));
-    let says_aura = latest("aura", &|a| a.aura != Said::NotSaid || a.said.contains_key("aura"));
-    let says_nausea = latest("nausea", &|a| a.nausea != Said::NotSaid || a.said.contains_key("nausea"));
-    let says_light = latest("light", &|a| a.light != Said::NotSaid || a.said.contains_key("light"));
-    let says_sound = latest("sound", &|a| a.sound != Said::NotSaid || a.said.contains_key("sound"));
+    let says_pain = latest("pain", &|a| {
+        a.pain != Pain::NotSaid || a.said.contains_key("pain")
+    });
+    let says_side = latest("side", &|a| {
+        a.side != Side::NotSaid || a.said.contains_key("side")
+    });
+    let says_aura = latest("aura", &|a| {
+        a.aura != Said::NotSaid || a.said.contains_key("aura")
+    });
+    let says_nausea = latest("nausea", &|a| {
+        a.nausea != Said::NotSaid || a.said.contains_key("nausea")
+    });
+    let says_light = latest("light", &|a| {
+        a.light != Said::NotSaid || a.said.contains_key("light")
+    });
+    let says_sound = latest("sound", &|a| {
+        a.sound != Said::NotSaid || a.said.contains_key("sound")
+    });
     let says_triggers = latest("triggers", &|a| a.triggers.is_some());
     let says_note = latest("note", &|a| a.note.is_some());
     // Every record has a zone; it needs a stamp only where they differ.

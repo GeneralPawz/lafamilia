@@ -10,7 +10,7 @@ use common::family::{Family, Member, rosa_and_ben};
 use lafamilia_core::{
     AttackDraft, AttackState, CoreError, CycleDayDraft, CycleSettings, Effect, HealthArea,
     HealthPrefs, HealthProblem, HealthState, MedicationDraft, MigraineDoseDraft,
-    MigraineMedicineDraft, MigraineNow, Pain, RepeatRule, Said, VaultEntry,
+    MigraineMedicineDraft, MigraineNow, MigrainePerson, Pain, RepeatRule, Said, VaultEntry,
 };
 use lafamilia_crypto::Identity;
 use lafamilia_model::{Day, Time, local_day, local_ms};
@@ -2713,7 +2713,8 @@ async fn the_effect_of_a_dose_is_taken_back_on_every_phone() {
 }
 
 #[tokio::test]
-async fn a_migraine_vault_taken_on_the_servers_word_does_not_ring_until_the_keepers_key_is_checked() {
+async fn a_migraine_vault_taken_on_the_servers_word_does_not_ring_until_the_keepers_key_is_checked()
+{
     let (_family, rosa, ben, tom) = tom_with_four_vaults().await;
     on(&rosa, &tom).await;
     rosa.sync().await;
@@ -2740,4 +2741,71 @@ async fn a_migraine_vault_taken_on_the_servers_word_does_not_ring_until_the_keep
         .unwrap();
     ben.core.health_unlock().unwrap();
     assert!(rings(&ben));
+}
+
+fn person<'a>(people: &'a [MigrainePerson], id: &str) -> &'a MigrainePerson {
+    people.iter().find(|p| p.person_id == id).unwrap()
+}
+
+#[tokio::test]
+async fn the_page_knows_for_whom_it_opens_without_guessing_from_errors() {
+    let (_family, rosa, ben, tom) = tom_with_four_vaults().await;
+    let (rosa_id, ben_id) = (rosa.id(), ben.id());
+
+    // Oneself first, then the others; her own diary is off, Tom has none yet.
+    let people = rosa.core.migraine_people().unwrap();
+    assert_eq!(
+        people.iter().map(|p| &p.person_id).collect::<Vec<_>>(),
+        [&rosa_id, &tom]
+    );
+    let mine = person(&people, &rosa_id);
+    assert!(mine.usable && mine.can_turn_on && mine.problem.is_none());
+    let child = person(&people, &tom);
+    assert_eq!(child.name, "Tom");
+    assert!(!child.usable && child.can_turn_on);
+    assert_eq!(child.keepers, ["Ben"]);
+
+    // Turned on, there is nothing left to turn on, and Tom opens.
+    on(&rosa, &rosa_id).await;
+    on(&rosa, &tom).await;
+    let people = rosa.core.migraine_people().unwrap();
+    for id in [&rosa_id, &tom] {
+        let one = person(&people, id);
+        assert!(one.usable && !one.can_turn_on && one.keepers.is_empty());
+    }
+    // Turned off again, it can be turned on again.
+    rosa.core.migraine_turn_off(tom.clone()).unwrap();
+    let people = rosa.core.migraine_people().unwrap();
+    assert!(person(&people, &tom).usable && person(&people, &tom).can_turn_on);
+
+    // The other guardian sees Tom's vault as soon as it is there, and that his
+    // own may be turned on.
+    rosa.sync().await;
+    ben.refresh().await;
+    ben.sync().await;
+    ben.sync().await;
+    let people = ben.core.migraine_people().unwrap();
+    assert_eq!(people[0].person_id, ben_id);
+    assert!(person(&people, &tom).usable && person(&people, &tom).can_turn_on);
+}
+
+#[tokio::test]
+async fn somebody_who_only_reads_cannot_turn_the_diary_on_and_a_stranger_is_not_listed() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    turn_on(&rosa, &me);
+    // Before it is shared, Ben's list is his own diary only.
+    let people = ben.core.migraine_people().unwrap();
+    assert_eq!(people.len(), 1);
+    assert_eq!(people[0].person_id, ben.id());
+
+    rosa.share(&me, HealthArea::Migraine, &ben).await;
+    rosa.sync().await;
+    ben.sync().await;
+    ben.refresh().await;
+    let people = ben.core.migraine_people().unwrap();
+    assert_eq!(people.len(), 2);
+    let hers = person(&people, &me);
+    assert!(hers.usable);
+    assert!(!hers.can_turn_on, "a reader writes nothing");
 }
