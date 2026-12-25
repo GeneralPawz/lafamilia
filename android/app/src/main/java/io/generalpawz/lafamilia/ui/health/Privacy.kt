@@ -183,7 +183,7 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
                         }
                         if (vault.problem == HealthProblem.KEY_CHANGED && vault.signer == null) SideButton(stringResource(R.string.health_check), { checking = true })
                         // A key that is only on its way is no reason to delete anything.
-                        if (vault.problem in Leaves && !vault.erasable && vault.signer == null) QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm)
+                        if ((vault.problem in Leaves || vault.problem == HealthProblem.KEY_CHANGED) && !vault.erasable && vault.signer == null) QuietButton(stringResource(R.string.health_forget), { forgetting = vault }, mood = Mood.Alarm)
                         // The last way out for a child: gone for everybody, then set up anew.
                         if (vault.erasable) QuietButton(stringResource(R.string.health_stranded_erase), { tidying = vault }, mood = Mood.Alarm)
                     }

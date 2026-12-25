@@ -3641,27 +3641,30 @@ async fn forgetting_a_forked_vault_does_not_let_the_removed_guardian_back_in() {
         shown(&rosa, HealthArea::Illness, &tom).problem,
         Some(HealthProblem::WentBack)
     );
-    rosa.core.health_forget_vaults(tom.clone()).await.unwrap();
-    // The vault is gone from this phone and does not come back.
-    assert_eq!(
-        problem_of(rosa.core.vault_of(&tom, HealthArea::Illness)),
-        HealthProblem::NotAllowed
-    );
-    rosa.core.health_refresh().await.unwrap();
-    assert!(
-        rosa.core
-            .health_vaults()
-            .unwrap()
-            .iter()
-            .all(|v| !(v.person_id == tom && v.area == Some(HealthArea::Illness)))
-    );
-    // Not even after the memory of who kept the child's vaults is let go
-    // of: that is another call, and the forked id stays forgotten.
-    rosa.core.health_forget_person(tom.clone()).await.unwrap();
-    assert_eq!(
-        problem_of(rosa.core.vault_of(&tom, HealthArea::Illness)),
-        HealthProblem::NotAllowed
-    );
+    // His version is never taken, whatever the person taps: not by deleting,
+    // and not after the memory of who kept the child's vaults is let go of.
+    // Hers stays, what she writes waits in it, and nothing goes out under a
+    // key he holds. The way on is to erase the area for everybody.
+    let hers = rosa.vault(&tom, HealthArea::Illness);
+    for forget_person in [false, true] {
+        if forget_person {
+            rosa.core.health_forget_person(tom.clone()).await.unwrap();
+        }
+        rosa.core.health_forget_vaults(tom.clone()).await.unwrap();
+        rosa.core.health_refresh().await.unwrap();
+        let now = rosa.vault(&tom, HealthArea::Illness);
+        assert_eq!((now.id.as_str(), now.epoch), (hers.id.as_str(), hers.epoch));
+        let row = shown(&rosa, HealthArea::Illness, &tom);
+        assert_eq!(row.problem, Some(HealthProblem::WentBack));
+        assert!(row.erasable && row.readers.iter().all(|r| r.person_id != ben_id));
+        rosa.write(&now, "symptom", "not for him");
+        let _ = rosa.core.sync().await;
+        assert!(
+            sent_ops(&rosa, &vault)
+                .iter()
+                .all(|op| !opened_with(&key, &vault, op) && !opened_with(&old, &vault, op))
+        );
+    }
 }
 
 /// N3: every vault of a child hidden by the server and forgotten does not
@@ -7602,4 +7605,55 @@ async fn saying_yes_lets_a_vault_hers_take_an_area_the_server_shows_no_other_of(
         .unwrap();
     assert_eq!(ben_two.vault(&tom, HealthArea::Fitness).id, FORGED);
     assert_ne!(ben_two.vault(&tom, ILL).id, FORGED);
+}
+
+/// Alma reads an area of the child that Ben keeps. Ben leaves the household:
+/// nobody is left to vouch for his key, and she lets go of what she read. The
+/// row would otherwise ask her for ever to compare codes with nobody.
+#[tokio::test]
+async fn a_reader_lets_go_of_a_childs_vault_whose_signer_has_left() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let household = rosa.core.households().unwrap().remove(0).id;
+    rosa.core
+        .add_managed_member(household.clone(), "Max".to_owned())
+        .await
+        .unwrap();
+    let max = rosa
+        .core
+        .households()
+        .unwrap()
+        .remove(0)
+        .members
+        .into_iter()
+        .find(|m| m.name == "Max")
+        .unwrap()
+        .person_id;
+    everybody_refreshes(&[&rosa, &ben]).await;
+    ben.core
+        .health_set_up_child(max.clone(), Vec::new())
+        .await
+        .unwrap();
+    ben.core
+        .health_share(max.clone(), ILL, rosa.id())
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa, &ben]).await;
+    assert_eq!(shown(&rosa, ILL, &max).problem, None);
+    rosa.core
+        .remove_member(household, ben.id(), true)
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa]).await;
+    // She can read on, until she forgets whom she trusted for the child.
+    rosa.core.health_forget_person(max.clone()).await.unwrap();
+    everybody_refreshes(&[&rosa]).await;
+    let rows = rows_of(&rosa, &max);
+    assert!(
+        rows.iter()
+            .any(|v| v.problem == Some(HealthProblem::KeyChanged) && !v.erasable)
+    );
+    rosa.core.health_forget_vaults(max.clone()).await.unwrap();
+    everybody_refreshes(&[&rosa]).await;
+    assert!(rows_of(&rosa, &max).is_empty());
+    drop(family);
 }

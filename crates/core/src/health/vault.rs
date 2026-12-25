@@ -1666,27 +1666,42 @@ impl Core {
     /// who kept the person's vaults stays, so that a vault nobody it knows
     /// signed is still refused; [`Core::health_forget_person`] lets go of
     /// that too.
+    ///
+    /// One exception: of a vault that two keepers made anew apart after the
+    /// server lost it (a fork), only this phone's version goes, and what the
+    /// server lists is taken instead; barred by its id, the area would be
+    /// dead on this phone. Only if somebody signed it who keeps the version
+    /// that goes, with the key it lists: somebody taken out could otherwise
+    /// put their own in its place.
     pub async fn health_forget_vaults(&self, person: String) -> Result<(), CoreError> {
         let listing = self.hold_listing().await;
         self.fetch_health(&listing).await?;
         self.health_step(|_, stored| {
-            let forgotten: Vec<String> = stored
+            let forgotten: Vec<(String, bool)> = stored
                 .kept
                 .iter()
                 .filter(|kept| kept.vault.person_id == person)
                 // What a keeper of a child refuses stays, shown, until they
                 // erase it for everybody: the server lists it still, and
                 // letting go of it on the phone would only hide it.
-                .filter(|kept| !self.refused_keeping(stored, kept))
+                .filter(|kept| {
+                    !self.refused_keeping(stored, kept) && !self.foreign_fork(stored, kept)
+                })
                 .filter(|kept| {
                     kept.problem == Some(HealthProblem::Missing)
                         || !kept.trusted
                         || (kept.problem == Some(HealthProblem::WentBack) && kept.behind.is_none())
+                        // Only read, and nobody left who can vouch for it:
+                        // its signer has gone, or has another key.
+                        || (kept.problem == Some(HealthProblem::KeyChanged)
+                            && !keeps(&kept.vault, &stored.person))
                 })
-                .map(|kept| kept.vault.id.clone())
+                .map(|kept| (kept.vault.id.clone(), kept.fork_by_keeper == Some(true)))
                 .collect();
-            for id in forgotten {
-                stored.pins.gone.insert(id.clone());
+            for (id, take_listed) in forgotten {
+                if !take_listed {
+                    stored.pins.gone.insert(id.clone());
+                }
                 stored.pins.vaults.remove(&id);
                 stored.kept.retain(|kept| kept.vault.id != id);
                 self.local.forget_space(&id)?;
@@ -1915,11 +1930,31 @@ impl Core {
                 .unwrap_or(false)
     }
 
+    /// A vault of a child that this person keeps, of which the server shows a
+    /// version that somebody signed who is no keeper in the one held here:
+    /// they were taken out of it, and it is not taken on their word. Neither
+    /// version leads anywhere on this phone, so a keeper who looks after the
+    /// child may erase the vault for everybody and set the area up anew.
+    fn foreign_fork(&self, stored: &Stored, kept: &Kept) -> bool {
+        let vault = &kept.vault;
+        kept.trusted
+            && kept.problem == Some(HealthProblem::WentBack)
+            && kept.fork_by_keeper == Some(false)
+            && vault.person_id != stored.person
+            && keeps(vault, &stored.person)
+            && self
+                .is_guardian_of(&vault.person_id, &stored.person)
+                .unwrap_or(false)
+    }
+
     /// A refused vault of a child that the person may erase for everybody
     /// (`health_erase_stranded`): this phone refuses it as in
     /// [`Core::refused_keeping`], and it was not signed by somebody whom the
     /// person could be asked about, or they said no to that.
     fn erasable(&self, session: &Session, stored: &Stored, kept: &Kept) -> bool {
+        if self.foreign_fork(stored, kept) {
+            return true;
+        }
         self.refused_keeping(stored, kept)
             && self
                 .acceptable_signer(session, stored, kept)

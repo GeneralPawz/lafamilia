@@ -670,6 +670,12 @@ pub(crate) struct Kept {
     /// unlocked phone tries it, and it replaces `vault` only if it opens.
     #[serde(default)]
     pub listed: Option<Vault>,
+    /// The server shows a fork of this vault (`WentBack`, and no prefix):
+    /// whether somebody signed its newest roster who keeps the version held
+    /// here, with the key it lists for them. Only then may the listed one be
+    /// taken instead of this one, on the person's command.
+    #[serde(default)]
+    pub fork_by_keeper: Option<bool>,
 }
 
 impl Kept {
@@ -682,6 +688,7 @@ impl Kept {
             tried: None,
             area: None,
             listed: None,
+            fork_by_keeper: None,
         }
     }
 

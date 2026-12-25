@@ -41,9 +41,10 @@ const WAYS: [Way; 8] = [
     Way::AcceptKeeper,
     Way::TakeOut,
     Way::SetUpChild,
-    Way::EraseStranded,
     Way::ForgetWithPerson,
     Way::Forget,
+    // For everybody, so last of all.
+    Way::EraseStranded,
 ];
 
 /// A vault the person may bring back: lost, or gone back with a roster they
@@ -210,7 +211,14 @@ async fn apply(world: &World, m: &mut Model, p: usize, subject: &str, way: Way) 
             if !mine.iter().any(|v| v.erasable || (admin && v.stranded)) {
                 return None;
             }
-            core.health_erase_stranded(subject.to_owned()).await
+            let erased = core.health_erase_stranded(subject.to_owned()).await;
+            if erased.is_ok() {
+                // What is lacking is made anew, as the page offers next.
+                let _ = core
+                    .health_set_up_child(subject.to_owned(), Vec::new())
+                    .await;
+            }
+            erased
         }
         Way::Forget | Way::ForgetWithPerson => {
             if !mine.iter().any(|v| {
@@ -219,7 +227,8 @@ async fn apply(world: &World, m: &mut Model, p: usize, subject: &str, way: Way) 
                     Some(
                         HealthProblem::Missing | HealthProblem::Untrusted | HealthProblem::WentBack
                     )
-                )
+                ) && !v.erasable
+                    || (v.problem == Some(HealthProblem::KeyChanged) && !v.erasable)
             }) {
                 return None;
             }
@@ -277,6 +286,13 @@ async fn usable(world: &World, m: &Model, p: usize, subject: &str, before: &Rows
                 && h.holders.iter().any(|(id, _)| id == me)
         });
         if !holds {
+            continue;
+        }
+        // Whoever only read it, and lets go of it because its signer cannot
+        // be vouched for any more, is done with it: that is what they chose.
+        if before.iter().any(|(a, problem, can)| {
+            *a == Some(area) && *problem == HealthProblem::KeyChanged && !*can
+        }) {
             continue;
         }
         let writes = me == subject || before.iter().any(|(a, _, can)| *a == Some(area) && *can);
@@ -357,7 +373,10 @@ pub async fn check(world: &World, m: &mut Model) -> Result<(), Violation> {
                     );
                 }
                 let lost = entries.difference(&kept(m, world, p, &subject)).count();
-                let deleting = matches!(way, Way::Forget | Way::ForgetWithPerson);
+                let deleting = matches!(
+                    way,
+                    Way::Forget | Way::ForgetWithPerson | Way::EraseStranded
+                );
                 let note = if !now.is_empty() {
                     format!(
                         "{way:?}: {result}, still {:?}",

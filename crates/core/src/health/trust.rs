@@ -524,6 +524,7 @@ fn accepted(before: Option<Kept>, vault: Vault) -> Kept {
                 problem,
                 behind: None,
                 tried: None,
+                fork_by_keeper: None,
                 ..held
             }
         }
@@ -547,10 +548,13 @@ fn refused(before: Option<Kept>, vault: Vault, problem: HealthProblem) -> Kept {
             } else {
                 None
             };
+            let fork = problem == HealthProblem::WentBack && behind.is_none();
+            let fork_by_keeper = fork.then(|| signed_by_a_keeper_of(&vault, &kept.vault));
             Kept {
                 problem: Some(problem),
                 behind,
                 tried,
+                fork_by_keeper,
                 ..kept
             }
         }
@@ -562,8 +566,23 @@ fn refused(before: Option<Kept>, vault: Vault, problem: HealthProblem) -> Kept {
             tried: None,
             area: None,
             listed: None,
+            fork_by_keeper: None,
         },
     }
+}
+
+/// Whether the newest roster of `listed` was signed by somebody who keeps
+/// `held` in its last roster, with the key it lists for them.
+fn signed_by_a_keeper_of(listed: &Vault, held: &Vault) -> bool {
+    newest_signer(listed).is_some_and(|(signer, key)| {
+        read(held).is_ok_and(|chain| {
+            chain
+                .rosters
+                .last()
+                .and_then(|last| last.member(&signer))
+                .is_some_and(|member| member.manages && member.key == key)
+        })
+    })
 }
 
 /// Judges again what was refused, after a key was accepted or verified.
@@ -996,6 +1015,42 @@ mod tests {
         take_listing(&mut stored, Vec::new(), &HashSet::new());
         assert_eq!(stored.kept[0].problem, Some(HealthProblem::Missing));
         assert_eq!(stored.kept[0].listed, Some(two));
+    }
+
+    /// Two keepers made a lost vault anew apart. The other one's version may
+    /// be taken on command; one by somebody who was taken out may not.
+    #[test]
+    fn a_fork_says_whether_a_keeper_of_the_version_held_signed_it() {
+        let (ada, bea) = (who(1), who(2));
+        let of = |bea_keeps: bool| {
+            let mut stored = Stored {
+                person: "ada".to_owned(),
+                keys: None,
+                kept: Vec::new(),
+                pins: pins_of("ada", &ada),
+            };
+            stored.pins.pin("bea", &bea.public().to_text(), true);
+            let held = if bea_keeps {
+                vault(A, "dan", &[("ada", &ada), ("bea", &bea)], &[])
+            } else {
+                vault(A, "dan", &[("ada", &ada), ("ada", &ada)], &[])
+            };
+            take_listing(&mut stored, vec![held], &HashSet::new());
+            stored.kept[0].area = Some(super::super::HealthArea::Illness);
+            take_listing(
+                &mut stored,
+                vec![vault(A, "dan", &[("bea", &bea), ("bea", &bea)], &[])],
+                &HashSet::new(),
+            );
+            let kept = &stored.kept[0];
+            assert_eq!(
+                (kept.problem, kept.behind),
+                (Some(HealthProblem::WentBack), None)
+            );
+            kept.fork_by_keeper
+        };
+        assert_eq!(of(true), Some(true));
+        assert_eq!(of(false), Some(false));
     }
 
     #[test]
