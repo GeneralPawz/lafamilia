@@ -154,10 +154,10 @@ fun PageTitle(
 
 /** A quiet round button with an icon, for a title's side. */
 @Composable
-fun RoundButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier, chosen: Boolean = false) {
+fun RoundButton(icon: ImageVector, description: String, onClick: () -> Unit, modifier: Modifier = Modifier, chosen: Boolean = false, size: Dp = 44.dp) {
     Box(
         modifier
-            .size(44.dp)
+            .size(size)
             .clip(CircleShape)
             .background(if (chosen) Look.tones.accent else Look.tones.raised)
             .clickable(role = Role.Button, onClick = onClick)

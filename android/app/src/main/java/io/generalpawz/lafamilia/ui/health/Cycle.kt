@@ -19,8 +19,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.outlined.WaterDrop
 import androidx.compose.material3.MaterialTheme
@@ -69,17 +67,13 @@ import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
 import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.QuietButton
-import io.generalpawz.lafamilia.ui.kit.RoundButton
 import io.generalpawz.lafamilia.ui.kit.SideButton
 import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.section
 import io.generalpawz.lafamilia.ui.loaded
 import io.generalpawz.lafamilia.ui.longDay
-import io.generalpawz.lafamilia.ui.weekdayText
 import java.time.LocalDate
 import java.time.YearMonth
-import java.time.format.DateTimeFormatter
-import java.time.format.TextStyle
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -191,52 +185,37 @@ private fun CycleForecastInfo.fertile(day: String) = fertile?.let { day in it.st
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MonthOfCycle(scope: Scope, person: String, month: YearMonth, forecast: CycleForecastInfo?, onMonth: (YearMonth) -> Unit, onDay: ((String) -> Unit)?) {
-    val first = month.atDay(1).minusDays((month.atDay(1).dayOfWeek.value - 1).toLong())
-    val weeks = if (first.plusDays(35).month == month.month) 6 else 5
+    val first = gridStart(month)
     val days = scope.loaded(person, month) { core, _ -> core.cycleDays(person, first.toString(), first.plusDays(41).toString()) }.orEmpty().associateBy { it.day }
     val now = LocalDate.now()
     Column(Modifier.padding(top = Space.l)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(month.format(DateTimeFormatter.ofPattern("LLLL y")).replaceFirstChar { it.titlecase() }, style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            RoundButton(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.health_month_before), { onMonth(month.minusMonths(1)) })
-            Box(Modifier.width(Space.s))
-            RoundButton(Icons.AutoMirrored.Filled.KeyboardArrowRight, stringResource(R.string.health_month_after), { onMonth(month.plusMonths(1)) })
-        }
-        Row(Modifier.fillMaxWidth().padding(top = Space.s)) {
-            for (day in 1..7) Text(weekdayText(day, TextStyle.SHORT), style = MaterialTheme.typography.labelMedium, color = Look.tones.inkSoft, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f))
-        }
-        for (week in 0 until weeks) {
-            Row(Modifier.fillMaxWidth()) {
-                for (weekday in 0 until 7) {
-                    val date = first.plusDays((week * 7 + weekday).toLong())
-                    val day = date.toString()
-                    val entry = days[day]
-                    val flow = entry?.flow?.toInt() ?: 0
-                    val expected = forecast?.expects(day) == true && date >= now && flow < 2
-                    val fertile = forecast?.fertile(day) == true
-                    val words = listOfNotNull(
-                        longDay(date), stringResource(Flows[flow]).takeIf { flow > 0 },
-                        stringResource(R.string.health_legend_expected).takeIf { expected }, stringResource(R.string.health_legend_fertile).takeIf { fertile },
-                    ).joinToString(", ")
-                    val ground = if (flow >= 2) Look.tones.accent.copy(alpha = listOf(0.42f, 0.8f, 1f)[flow - 2]) else if (YearMonth.from(date) == month) Look.tones.surface else Color.Transparent
-                    Box(
-                        Modifier.weight(1f).aspectRatio(1f).padding(2.dp).clip(RoundedCornerShape(14.dp)).background(ground)
-                            .then(if (expected) Modifier.border(2.dp, Look.tones.accent, RoundedCornerShape(14.dp)) else Modifier)
-                            .clickable(enabled = onDay != null && date <= now, role = Role.Button) { onDay?.invoke(day) }
-                            .semantics { contentDescription = words },
-                    ) {
-                        Text(
-                            date.dayOfMonth.toString(), style = MaterialTheme.typography.labelLarge,
-                            color = if (flow >= 3) Look.tones.onAccent else if (YearMonth.from(date) == month) Look.tones.ink else Look.tones.inkSoft.copy(alpha = 0.6f),
-                            modifier = Modifier.align(Alignment.Center),
-                        )
-                        Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                            if (flow == 1) Box(Modifier.size(5.dp).clip(CircleShape).background(Look.tones.accent))
-                            if (fertile) Box(Modifier.size(width = 14.dp, height = 3.dp).clip(CircleShape).background(Look.of("inventory").accent))
-                        }
-                        if (date == now) Box(Modifier.align(Alignment.TopCenter).padding(top = 4.dp).size(5.dp).clip(CircleShape).background(if (flow >= 3) Look.tones.onAccent else Look.tones.ink))
-                    }
+        MonthGrid(month, onMonth) { date ->
+            val day = date.toString()
+            val entry = days[day]
+            val flow = entry?.flow?.toInt() ?: 0
+            val expected = forecast?.expects(day) == true && date >= now && flow < 2
+            val fertile = forecast?.fertile(day) == true
+            val words = listOfNotNull(
+                longDay(date), stringResource(Flows[flow]).takeIf { flow > 0 },
+                stringResource(R.string.health_legend_expected).takeIf { expected }, stringResource(R.string.health_legend_fertile).takeIf { fertile },
+            ).joinToString(", ")
+            val ground = if (flow >= 2) Look.tones.accent.copy(alpha = listOf(0.42f, 0.8f, 1f)[flow - 2]) else if (YearMonth.from(date) == month) Look.tones.surface else Color.Transparent
+            Box(
+                Modifier.weight(1f).aspectRatio(1f).padding(2.dp).clip(RoundedCornerShape(14.dp)).background(ground)
+                    .then(if (expected) Modifier.border(2.dp, Look.tones.accent, RoundedCornerShape(14.dp)) else Modifier)
+                    .clickable(enabled = onDay != null && date <= now, role = Role.Button) { onDay?.invoke(day) }
+                    .semantics { contentDescription = words },
+            ) {
+                Text(
+                    date.dayOfMonth.toString(), style = MaterialTheme.typography.labelLarge,
+                    color = if (flow >= 3) Look.tones.onAccent else if (YearMonth.from(date) == month) Look.tones.ink else Look.tones.inkSoft.copy(alpha = 0.6f),
+                    modifier = Modifier.align(Alignment.Center),
+                )
+                Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    if (flow == 1) Box(Modifier.size(5.dp).clip(CircleShape).background(Look.tones.accent))
+                    if (fertile) Box(Modifier.size(width = 14.dp, height = 3.dp).clip(CircleShape).background(Look.of("inventory").accent))
                 }
+                if (date == now) Box(Modifier.align(Alignment.TopCenter).padding(top = 4.dp).size(5.dp).clip(CircleShape).background(if (flow >= 3) Look.tones.onAccent else Look.tones.ink))
             }
         }
         FlowRow(Modifier.padding(top = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.l), verticalArrangement = Arrangement.spacedBy(Space.s)) {
