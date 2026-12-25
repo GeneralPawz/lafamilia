@@ -37,6 +37,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -77,8 +79,15 @@ fun Page(
     beside: (LazyListScope.() -> Unit)? = null,
     content: LazyListScope.() -> Unit,
 ) {
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + Space.xl
+    val bar = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val ground = Look.tones.wash
+    // What scrolls away goes under the clock and the battery, not through them.
+    val covered = Modifier.drawWithContent {
+        drawContent()
+        drawRect(ground.copy(alpha = 0.94f), size = Size(size.width, bar.toPx()))
+    }
+    BoxWithConstraints(modifier.fillMaxSize().then(covered)) {
+        val top = bar + Space.xl
         if (beside != null && maxWidth >= TWO_COLUMNS) {
             val side = maxOf(Space.page, (maxWidth - WIDEST * 2) / 2)
             Row(Modifier.fillMaxSize().padding(horizontal = side), horizontalArrangement = Arrangement.spacedBy(Space.xl * 2)) {
