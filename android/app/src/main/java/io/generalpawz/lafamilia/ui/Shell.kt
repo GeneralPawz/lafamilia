@@ -407,6 +407,7 @@ fun shellProblem(state: UiState): String? = when (val error = state.error) {
         "forbidden" -> stringResource(R.string.shell_not_allowed)
         "last_admin" -> stringResource(R.string.shell_last_admin)
         "vaults_left_behind" -> stringResource(R.string.health_left_behind)
+        "erased" -> stringResource(R.string.health_erased)
         else -> stringResource(R.string.app_error_generic, "${error.status} ${error.code}")
     }
     is CoreException.Storage -> stringResource(R.string.app_error_generic, error.reason)

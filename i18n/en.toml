@@ -967,6 +967,7 @@ odd_text = "For some entries, what the server shows does not fit what this phone
 odd_look = "Have a look"
 stranded = "Whoever looked after these entries is no longer in the household. You can still read them, and set up health anew."
 stranded_erase = "Delete for everybody"
+erased = "Somebody deleted these entries on the server. They stay on this phone until you delete them here as well."
 stranded_text = "The old entries of {name} are deleted on the server and on every phone. That cannot be undone."
 problem_waiting = "There is a new key for these, and this phone does not have it yet. What you enter waits here. Open La Familia on the phone that was last used for sharing."
 problem_keeper = "Somebody who looks after these too has a new key. Compare your codes, then it goes on."

@@ -966,6 +966,7 @@ odd_text = "Bei manchen Einträgen passt nicht, was der Server zeigt, zu dem, wa
 odd_look = "Ansehen"
 stranded = "Wer sich um diese Einträge gekümmert hat, ist nicht mehr im Haushalt. Du kannst sie noch lesen und die Gesundheit neu einrichten."
 stranded_erase = "Für alle löschen"
+erased = "Jemand hat diese Einträge auf dem Server gelöscht. Auf diesem Handy bleiben sie, bis du sie auch hier löschst."
 stranded_text = "Die alten Einträge von {name} werden auf dem Server und auf allen Handys gelöscht. Das lässt sich nicht zurückholen."
 problem_waiting = "Dafür gibt es einen neuen Schlüssel, den dieses Handy noch nicht hat. Was du einträgst, wartet hier. Öffne La Familia auf dem Handy, auf dem zuletzt geteilt wurde."
 problem_keeper = "Jemand, der sich mit darum kümmert, hat einen neuen Schlüssel. Vergleicht eure Codes, dann geht es weiter."
