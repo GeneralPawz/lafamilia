@@ -159,12 +159,12 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
             val about = vaults.filter { it.personId == vault.personId && it.problem == vault.problem }.mapNotNull { it.area }.distinct().sorted().map { areaName(it) }.joinToString(", ")
             ListRow(
                 listOf(if (vault.personId == me && about.isNotEmpty()) "" else vault.name, about).filter { it.isNotEmpty() }.joinToString(" · "),
-                supporting = stringResource(oddText(vault.problem)),
+                supporting = stringResource(oddText(vault)),
                 whole = true, shape = shape, leading = { Avatar(vault.name, vault.personId) },
                 below = {
                     FlowRow(Modifier.padding(top = Space.s), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
                         // Another who looks after them may have erased it on purpose: so only on command.
-                        if (vault.problem == HealthProblem.MISSING && vault.canWrite) {
+                        if ((vault.problem == HealthProblem.MISSING || vault.problem == HealthProblem.WENT_BACK) && vault.canWrite) {
                             SideButton(stringResource(R.string.health_restore), { scope.model.follow { core, _ -> core.healthRestoreVaults(vault.personId) } })
                         }
                         if (vault.problem == HealthProblem.KEY_CHANGED) SideButton(stringResource(R.string.health_check), { checking = true })
@@ -306,8 +306,9 @@ internal fun HealthVault.odd(me: String): Boolean = when (problem) {
     else -> true
 }
 
-private fun oddText(problem: HealthProblem?): Int = when (problem) {
-    HealthProblem.MISSING -> R.string.health_problem_missing
+private fun oddText(vault: HealthVault): Int = when (vault.problem) {
+    // Without an area this phone has only heard of it, from the phone it was linked to.
+    HealthProblem.MISSING -> if (vault.area == null) R.string.health_problem_missing_elsewhere else R.string.health_problem_missing
     HealthProblem.UNTRUSTED -> R.string.health_problem_untrusted
     HealthProblem.MORE_READERS -> R.string.health_problem_more_readers
     HealthProblem.WENT_BACK -> R.string.health_problem_back
