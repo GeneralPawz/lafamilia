@@ -7092,11 +7092,11 @@ async fn a_guardian_whose_phone_refuses_the_childs_vaults_may_erase_them_and_set
             .filter(|v| v.person_id == tom && v.erasable)
             .count()
     };
-    assert_eq!(erasable(&alma), 4);
+    assert_eq!(erasable(&alma), 5);
     // "Forget" does not make them vanish: they are still listed.
     alma.core.health_forget_person(tom.clone()).await.unwrap();
     alma.core.health_forget_vaults(tom.clone()).await.unwrap();
-    assert_eq!(erasable(&alma), 4, "they stay shown until erased");
+    assert_eq!(erasable(&alma), 5, "they stay shown until erased");
     let error = alma
         .core
         .health_set_up_child(tom.clone(), Vec::new())

@@ -240,25 +240,39 @@ fn by_saved<'a>(entries: &'a [VaultEntry], kind: &'a str) -> Vec<&'a VaultEntry>
     found
 }
 
-/// The fields of a day that a draft can set.
-const DAY_FIELDS: [&str; 7] = [
-    "flow",
-    "symptoms",
-    "mood",
-    "centi",
-    "lh",
-    "pregnancy",
-    "note",
-];
+/// What several records say of one field: the answer that was given last.
+/// Each answer carries when it was given (`said_<field>`), since the `saved`
+/// of a whole record would lift its old answers above newer ones of another
+/// record. Where that is not there, it is as old as its record.
+fn last_said<T>(
+    entries: &[&VaultEntry],
+    field: &str,
+    read: impl Fn(&Fields<'_>) -> Option<T>,
+) -> Option<T> {
+    let said = format!("said_{field}");
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let f = Fields(entry);
+            let at = f.int(&said).or_else(|| f.int("saved")).unwrap_or(0);
+            read(&f).map(|value| ((at, entry.id.as_str()), value))
+        })
+        .max_by(|(a, _), (b, _)| a.cmp(b))
+        .map(|(_, value)| value)
+}
 
 /// What each day of the diary says, the records of a day merged field by
 /// field. A day that says nothing is left out.
 fn merged_days(entries: &[VaultEntry]) -> BTreeMap<Day, CycleDayInfo> {
     let mut days: BTreeMap<Day, CycleDayInfo> = BTreeMap::new();
-    for entry in by_saved(entries, CYCLE_DAY) {
-        let f = Fields(entry);
-        let Some(day) = f.day("day") else { continue };
-        let info = days.entry(day).or_insert_with(|| CycleDayInfo {
+    let mut of_day: BTreeMap<Day, Vec<&VaultEntry>> = BTreeMap::new();
+    for entry in of_kind(entries, CYCLE_DAY) {
+        if let Some(day) = Fields(entry).day("day") {
+            of_day.entry(day).or_default().push(entry);
+        }
+    }
+    for (day, entries) in of_day {
+        let mut info = CycleDayInfo {
             day: day.to_string(),
             flow: 0,
             symptoms: Vec::new(),
@@ -267,34 +281,41 @@ fn merged_days(entries: &[VaultEntry]) -> BTreeMap<Day, CycleDayInfo> {
             lh: String::new(),
             pregnancy: String::new(),
             note: String::new(),
-        });
-        if let Some(flow) = f.small("flow", MAX_FLOW) {
+        };
+        // For each field what was said last, of what can be read.
+        if let Some(flow) = last_said(&entries, "flow", |f| f.small("flow", MAX_FLOW)) {
             info.flow = u8::try_from(flow).unwrap_or(0);
         }
-        if f.has("symptoms") {
-            info.symptoms = f
-                .list("symptoms")
+        if let Some(symptoms) = last_said(&entries, "symptoms", |f| {
+            f.has("symptoms").then(|| f.list("symptoms"))
+        }) {
+            info.symptoms = symptoms
                 .into_iter()
                 .filter(|id| SYMPTOMS.contains(&id.as_str()))
                 .collect();
         }
-        if let Some(mood) = f.small("mood", 5) {
+        if let Some(mood) = last_said(&entries, "mood", |f| f.small("mood", 5)) {
             info.mood = u8::try_from(mood).unwrap_or(0);
         }
-        if let Some(centi) = f
-            .small("centi", MAX_CENTI)
-            .filter(|c| *c == 0 || *c >= MIN_CENTI)
-        {
+        if let Some(centi) = last_said(&entries, "centi", |f| {
+            f.small("centi", MAX_CENTI)
+                .filter(|c| *c == 0 || *c >= MIN_CENTI)
+        }) {
             info.centi = centi;
         }
         for (field, slot) in [("lh", &mut info.lh), ("pregnancy", &mut info.pregnancy)] {
-            if TESTS.contains(&f.str(field)) && f.has(field) {
-                f.str(field).clone_into(slot);
+            if let Some(test) = last_said(&entries, field, |f| {
+                (f.has(field) && TESTS.contains(&f.str(field))).then(|| f.str(field).to_owned())
+            }) {
+                *slot = test;
             }
         }
-        if f.has("note") {
-            f.str("note").clone_into(&mut info.note);
+        if let Some(note) = last_said(&entries, "note", |f| {
+            f.has("note").then(|| f.str("note").to_owned())
+        }) {
+            info.note = note;
         }
+        days.insert(day, info);
     }
     days.retain(|_, info| {
         info.flow > 0
@@ -565,37 +586,29 @@ impl Core {
         if !enabled_in(&entries) {
             return Err(invalid("the cycle diary is turned off"));
         }
-        fields.push(("day".to_owned(), json!(day.to_string())));
-        fields.push((
-            "saved".to_owned(),
-            json!(i64::try_from(now_millis()).unwrap_or(0)),
-        ));
+        let now = json!(i64::try_from(now_millis()).unwrap_or(0));
+        for said in fields
+            .iter()
+            .map(|(name, _)| format!("said_{name}"))
+            .collect::<Vec<_>>()
+        {
+            fields.push((said, now.clone()));
+        }
         // The first record of the day is the one to add to, so that phones
         // that have synced share it; phones that were apart each made one,
         // and a read merges them.
-        let mut of_day: Vec<&VaultEntry> = of_kind(&entries, CYCLE_DAY)
+        let id = of_kind(&entries, CYCLE_DAY)
             .filter(|entry| Fields(entry).day("day") == Some(day))
-            .collect();
-        of_day.sort_by_key(|entry| saved_at(entry));
-        let id = of_day
-            .iter()
             .map(|entry| entry.id.as_str())
             .min()
             .unwrap_or_default()
             .to_owned();
-        // Raising `saved` on this record makes it win every field it has.
-        // What another record said later must go in with it, or the older
-        // answer would beat the newer one.
-        for field in DAY_FIELDS {
-            if fields.iter().any(|(name, _)| name == field) {
-                continue;
-            }
-            if let Some(last) = of_day.iter().rev().find(|entry| Fields(entry).has(field))
-                && last.id != id
-                && let Some(value) = last.fields.get(field)
-            {
-                fields.push(((*field).to_owned(), value.clone()));
-            }
+        // Only what was said now is written: nothing else gets a new date,
+        // neither here nor by the merge between two phones. `saved` dates
+        // the answers of a record that carry none, so it is never raised.
+        if id.is_empty() {
+            fields.push(("day".to_owned(), json!(day.to_string())));
+            fields.push(("saved".to_owned(), now));
         }
         self.put_kind(&vault, &entries, CYCLE_DAY, &id, fields)?;
         self.publish_forecast(&person)

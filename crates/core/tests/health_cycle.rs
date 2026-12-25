@@ -342,6 +342,49 @@ async fn two_phones_that_write_one_day_apart_lose_nothing_and_the_later_wins_a_f
 /// record with the smallest id and raises its `saved`: what the other
 /// record said later must not lose to what the smaller one said before. The
 /// ids are random, so several days are tried; in some of them the older
+/// Two records of one day are there, and each phone, apart, says something
+/// else of it: neither answer is dated anew by the other's edit. Twelve days,
+/// since which record comes first is chance.
+#[tokio::test]
+async fn an_edit_does_not_repeat_what_it_did_not_change() {
+    let (family, one, me) = rosa().await;
+    let two = family.another_phone(&one).await;
+    one.sync().await;
+    two.sync().await;
+    let days: Vec<String> = (1..=12).map(|day| format!("2026-03-{day:02}")).collect();
+    one.offline(true);
+    two.offline(true);
+    for day in &days {
+        one.core.save_cycle_day(me.clone(), flow(day, 2)).unwrap();
+        two.core.save_cycle_day(me.clone(), flow(day, 3)).unwrap();
+    }
+    for phone in [&one, &two, &one, &two] {
+        phone.offline(false);
+        phone.sync().await;
+    }
+    one.offline(true);
+    two.offline(true);
+    for day in &days {
+        one.core.save_cycle_day(me.clone(), flow(day, 4)).unwrap();
+        let mut mood = blank(day);
+        mood.mood = Some(5);
+        two.core.save_cycle_day(me.clone(), mood).unwrap();
+    }
+    for phone in [&one, &two, &one, &two] {
+        phone.offline(false);
+        phone.sync().await;
+    }
+    for phone in [&one, &two] {
+        for day in phone
+            .core
+            .cycle_days(me.clone(), days[0].clone(), days[11].clone())
+            .unwrap()
+        {
+            assert_eq!((day.flow, day.mood), (4, 5), "{}", day.day);
+        }
+    }
+}
+
 /// note sits in the smaller record.
 #[tokio::test]
 async fn an_edit_of_one_field_keeps_the_newer_answer_of_another_phone() {

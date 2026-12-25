@@ -426,7 +426,7 @@ All live in the vault. Integers for units, days as `YYYY-MM-DD`, moments as mill
 | | `migraine_medicine` | `name`, `dose`, `counts` |
 | | `migraine_dose` | `medicine` (or `""`), `name`, `dose`, `counts`, `at`, `zone`, `by`, `effect` |
 
-- Two `cycle_day` records for one day (phones apart) are merged when read; for each field the later record wins.
+- Two `cycle_day` records for one day (phones apart) are merged when read; for each field the answer given last wins. Each answer carries when it was given (`said_<field>`), and an edit writes only what was said: an answer that is copied along would get a new date and beat what another phone said meanwhile.
 - `intake` is append-only. Two intakes for one dose are **both** shown, because a double dose matters.
 - `AfterDone` is refused for medication. No `times` means "as needed".
 - Import: `fitness_import(person, Vec<ImportedEntry>) -> u32` skips known `source` ids.
