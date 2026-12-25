@@ -337,19 +337,20 @@ impl Core {
     /// Makes the vaults of `subject` for `areas`, in random order, each with
     /// a first roster signed by the person that names them and every one of
     /// `guardians` as keepers, and a grant for each. The vaults count on
-    /// this phone once the server has said yes.
+    /// this phone once the server has said yes. Returns their ids.
     pub(crate) async fn vault_create(
         &self,
         listing: &Listing<'_>,
         subject: &str,
         guardians: &[String],
         areas: &[HealthArea],
-    ) -> Result<(), CoreError> {
+    ) -> Result<Vec<String>, CoreError> {
         let own = subject == self.me()? && !self.is_child()?;
         let (body, entries) = self.unlocked(|session, stored| {
             self.build_vaults(session, stored, subject, guardians, areas, own)
         })?;
         self.post_empty(health_paths::VAULTS, &body).await?;
+        let made = entries.iter().map(|(entry, _)| entry.id.clone()).collect();
         self.health_step(|_, stored| {
             for (entry, area) in entries {
                 trust::judge(&entry, &mut stored.pins).map_err(problem)?;
@@ -358,7 +359,8 @@ impl Core {
             }
             Ok(())
         })?;
-        self.fetch_health(listing).await
+        self.fetch_health(listing).await?;
+        Ok(made)
     }
 
     fn build_vaults(
@@ -461,7 +463,7 @@ impl Core {
             Err(CoreError::Server {
                 status: 409, code, ..
             }) if code == "vaults_exist" => self.fetch_health(listing).await,
-            other => other,
+            other => other.map(drop),
         }
     }
 
@@ -1423,7 +1425,7 @@ impl Core {
             Err(CoreError::Server {
                 status: 409, code, ..
             }) if code == "vaults_exist" => Err(problem(HealthProblem::AlreadySetUp)),
-            other => other,
+            other => other.map(drop),
         }
     }
 
@@ -1803,23 +1805,21 @@ impl Core {
             }
             Ok((area, keepers))
         })?;
-        self.vault_create(listing, person, &keepers, &[area])
+        let new = self
+            .vault_create(listing, person, &keepers, &[area])
             .await?;
         self.unlocked(|session, stored| {
-            // The vault just made: this phone signed it, and nothing else of
-            // the area is beside the lost one.
+            // Only the vault just made: a server that hides it and lists
+            // another of the area would have the entries sealed under a key
+            // it holds.
             let made = stored
                 .kept
                 .iter()
                 .find(|other| {
-                    other.vault.id != id
-                        && other.vault.person_id == person
+                    new.contains(&other.vault.id)
                         && other.trusted
                         && other.problem.is_none()
                         && other.area == Some(area)
-                        && trust::read(&other.vault).is_ok_and(|chain| {
-                            trust::signed_by(&chain, &stored.person, &stored.pins.key)
-                        })
                 })
                 .map(|other| other.vault.id.clone())
                 .ok_or_else(|| problem(HealthProblem::Untrusted))?;

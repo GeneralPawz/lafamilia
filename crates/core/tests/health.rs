@@ -6429,3 +6429,94 @@ async fn bringing_back_never_hands_private_entries_to_a_former_reader() {
             .contains("for nobody but me")
     );
 }
+
+/// "Bring back" is told that the id is taken, and while the new vault is made
+/// the server hides it and shows an erased one that Ben kept. A phone
+/// recovered from paper does not know that it was erased: nothing is copied
+/// into a vault it did not make.
+#[tokio::test]
+async fn restoring_under_a_new_id_copies_only_into_the_vault_it_just_made() {
+    let (family, rosa) = Family::start().await;
+    let ben = family.join(&rosa, "Ben", MemberRole::Adult).await;
+    let paper = rosa.set_up().await;
+    ben.set_up().await;
+    everybody_refreshes(&[&rosa, &ben]).await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    let erased = rosa.vault(&tom, ILL).id;
+    let old = listed(&family, &rosa)
+        .await
+        .into_iter()
+        .find(|v| v.id == erased)
+        .unwrap();
+    rosa.core
+        .health_delete_vault(tom.clone(), ILL)
+        .await
+        .unwrap();
+    rosa.core
+        .health_set_up_child(tom.clone(), Vec::new())
+        .await
+        .unwrap();
+    let lost = rosa.vault(&tom, ILL).id;
+    rosa.write(&rosa.vault(&tom, ILL), "symptom", "after Ben");
+    rosa.sync().await;
+    let new = family.another_phone(&rosa).await;
+    new.core.health_refresh().await.unwrap();
+    new.core.health_recover(paper).await.unwrap();
+    everybody_refreshes(&[&new]).await;
+    assert_eq!(new.vault(&tom, ILL).id, lost);
+    let (bi, ri, ben_id, me) = (identity_of(&ben), identity_of(&rosa), ben.id(), rosa.id());
+    let k1 = grant_key(&old, &me, &ri);
+    let key = VaultKey::from_bytes([0x99; 32]);
+    let mut forked = old.clone();
+    extend(
+        &mut forked,
+        2,
+        (&ben_id, &bi),
+        &[(&ben_id, bi.public(), true), (&me, ri.public(), true)],
+        &key,
+        Some(&k1),
+        &me,
+    );
+    let known: BTreeSet<String> = listed(&family, &rosa)
+        .await
+        .into_iter()
+        .map(|v| v.id)
+        .collect();
+    let made = Arc::new(AtomicBool::new(false));
+    let l = lost.clone();
+    new.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/vaults") && request.method == "GET" {
+            let mut listing: Vaults = serde_json::from_slice(&response.body).unwrap();
+            listing
+                .vaults
+                .retain(|v| v.id != l && known.contains(&v.id));
+            if made.load(Ordering::Relaxed) {
+                listing.vaults.push(forked.clone());
+            }
+            response.body = text(&listing);
+        } else if request.url.ends_with("/v1/vaults") && request.method == "POST" {
+            let body = String::from_utf8_lossy(request.body.as_ref().unwrap()).into_owned();
+            if body.contains(&l) {
+                response.status = 409;
+                response.body = text(&ErrorBody {
+                    code: "vault_id_taken".to_owned(),
+                    reason: String::new(),
+                });
+            } else {
+                made.store(true, Ordering::Relaxed);
+                response.status = 201;
+                response.body = Vec::new();
+            }
+        }
+        response
+    });
+    new.core.health_refresh().await.unwrap();
+    assert!(new.core.health_restore_vaults(tom.clone()).await.is_err());
+    let _ = new.core.sync().await;
+    assert!(
+        sent_ops(&new, &erased)
+            .iter()
+            .all(|op| !opened_with(&key, &erased, op)),
+        "nothing goes out under the key of a vault this phone did not make"
+    );
+}
