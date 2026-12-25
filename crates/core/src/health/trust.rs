@@ -576,11 +576,18 @@ pub(crate) fn rejudge(stored: &mut Stored) -> Vec<Effect> {
     effects
 }
 
-/// Forgets what was remembered of a person's vaults whose only keeper was
-/// that person under another key: it cannot vouch for the new key.
+/// Forgets what was remembered of a person's vaults whose keepers all
+/// started over: the person has another key now than the one remembered, and
+/// so has everybody else who kept them. None of the old keys can vouch for
+/// anything, and a keeper who is still the same would keep the memory. Run
+/// after every key that is believed, since the last of the keepers to be
+/// accepted is the one that completes it.
 pub(crate) fn forget_old_key(pins: &mut Pins, person: &str, key: &str) {
     let only_old = |keepers: &BTreeMap<String, String>| {
-        keepers.len() == 1 && keepers.get(person).is_some_and(|known| known != key)
+        keepers.get(person).is_some_and(|known| known != key)
+            && keepers
+                .iter()
+                .all(|(who, known)| believed.get(who).is_some_and(|pin| pin.key != *known))
     };
     pins.vaults.retain(|_, memory| !only_old(&memory.keepers));
     pins.keepers_of.retain(|_, keepers| !only_old(keepers));

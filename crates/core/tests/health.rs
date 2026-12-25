@@ -6644,3 +6644,55 @@ async fn the_phone_that_repaired_second_takes_the_listed_chain_over_with_its_ent
     let bens = listed(&family, &ben).await;
     assert!(bens.iter().all(|v| v.id != vault.id), "Ben holds nothing");
 }
+
+/// Honest server. Both guardians start over; somebody who read the child's
+/// entries accepts both new keys, and the new vaults open without anything
+/// else to do: the old memory had two keepers, and both have another key now.
+#[tokio::test]
+async fn a_reader_who_accepts_the_new_keys_of_both_guardians_who_started_over_reads_on() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let cy = family.join(&rosa, "Cy", MemberRole::Adult).await;
+    cy.set_up().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    everybody_refreshes(&[&rosa, &ben, &cy]).await;
+    rosa.core
+        .health_share(tom.clone(), ILL, cy.id())
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa, &ben, &cy]).await;
+    assert!(cy.core.vault_of(&tom, ILL).is_ok());
+    rosa.core.health_start_over().await.unwrap();
+    ben.core.health_start_over().await.unwrap();
+    everybody_refreshes(&[&rosa, &ben, &cy]).await;
+    let accept = |who: &Member, of: &Member| {
+        who.core
+            .health_verify(of.core.health_verify_code().unwrap())
+            .unwrap();
+    };
+    accept(&rosa, &ben);
+    rosa.core
+        .health_set_up_child(tom.clone(), vec![ben.id()])
+        .await
+        .unwrap();
+    rosa.core
+        .health_share(tom.clone(), ILL, cy.id())
+        .await
+        .unwrap();
+    everybody_refreshes(&[&rosa, &cy]).await;
+    // Accepting one of them is not enough, the other one still stands for the
+    // old vaults.
+    accept(&cy, &rosa);
+    everybody_refreshes(&[&cy]).await;
+    assert!(cy.core.vault_of(&tom, ILL).is_err());
+    accept(&cy, &ben);
+    everybody_refreshes(&[&cy]).await;
+    assert_eq!(shown(&cy, ILL, &tom).problem, None);
+    let record = rosa.write(&rosa.vault(&tom, ILL), "symptom", "after both started over");
+    everybody_refreshes(&[&rosa, &cy]).await;
+    assert!(
+        cy.notes(&cy.vault(&tom, ILL))
+            .contains("after both started over")
+    );
+    let _ = record;
+}
+
