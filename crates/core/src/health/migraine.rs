@@ -52,6 +52,9 @@ const AHEAD_MS: i64 = 5 * MINUTE_MS;
 const RESUME_MS: i64 = 24 * 60 * MINUTE_MS;
 /// The same medicine by the same person within this is one tap.
 const TWICE_MS: i64 = 2 * MINUTE_MS;
+/// For a dose whose medicine is not named, which the core cannot tell from
+/// another: only a double tap, not two medicines taken together.
+const TWICE_UNNAMED_MS: i64 = 5_000;
 /// How many medicines a running attack offers.
 const OFFERED: usize = 5;
 
@@ -268,6 +271,8 @@ pub struct AttackInfo {
     pub sound: Said,
     /// Ids of `migraine_triggers`.
     pub triggers: Vec<String>,
+    /// Empty in `migraine_now` while names are hidden: a note may name a
+    /// medicine.
     pub note: String,
     /// By time.
     pub doses: Vec<MigraineDoseInfo>,
@@ -324,13 +329,17 @@ pub struct RunningAttack {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct MigraineNow {
-    /// Some diary of the person, or of a child they look after, is on.
+    /// Some diary of the person, or of a child they look after, is on and is
+    /// read here. One that the person took on the server's word, without its
+    /// keeper's key checked, is left out (see `trust::accepted_by_self`), also
+    /// though it is on.
     pub enabled: bool,
     /// Notifications name nothing of health (the phone's setting).
     pub discreet: bool,
     /// The phone is locked and asks for the screen lock before it shows
-    /// health: no medicine has a name in this answer, and the dose button
-    /// says only that a medicine was taken. The core decides, not the app.
+    /// health: no medicine has a name in this answer and no attack a note,
+    /// which may name one, and the dose button says only that a medicine was
+    /// taken. The core decides, not the app.
     pub names_hidden: bool,
     pub running: Vec<RunningAttack>,
     /// The first moment after now at which something about a running
@@ -489,7 +498,12 @@ fn attack_info(info: &mm::AttackInfo, hide: bool) -> AttackInfo {
         light: info.light.into(),
         sound: info.sound.into(),
         triggers: info.triggers.clone(),
-        note: info.note.clone(),
+        // A note may name a medicine as well as a dose does.
+        note: if hide {
+            String::new()
+        } else {
+            info.note.clone()
+        },
         doses: info.doses.iter().map(|d| dose_info(d, hide)).collect(),
     }
 }
@@ -1005,8 +1019,12 @@ impl Core {
                 if opened.area != HealthArea::Migraine || !opened.can_write {
                     continue;
                 }
-                let Ok(diary) = self.diary(session, stored, &vault, true) else {
-                    continue;
+                // A vault that does not open is not this person's to show; any
+                // other failure is not to be passed over in silence.
+                let diary = match self.diary(session, stored, &vault, true) {
+                    Ok(diary) => diary,
+                    Err(CoreError::Health { .. }) => continue,
+                    Err(other) => return Err(other),
                 };
                 if !diary.enabled() {
                     continue;
@@ -1151,10 +1169,15 @@ impl Core {
             };
             let mut next = found.attack.clone();
             sign(&mut next, &found, now);
+            let window = if medicine.is_empty() {
+                TWICE_UNNAMED_MS
+            } else {
+                TWICE_MS
+            };
             let twice = diary
                 .doses()
                 .into_iter()
-                .find(|d| d.medicine == medicine && d.by == me && (d.at - at).abs() <= TWICE_MS);
+                .find(|d| d.medicine == medicine && d.by == me && (d.at - at).abs() <= window);
             let id = match twice {
                 Some(first) => first.id,
                 None => {
@@ -1669,11 +1692,6 @@ fn overview_of(diary: &Diary, now: i64, zone: &str) -> Result<MigraineOverview, 
         .filter(|a| a.first_day >= window_start)
         .cloned()
         .collect();
-    let doses_in_window: Vec<mm::Dose> = doses
-        .iter()
-        .filter(|d| local_day_of(d).is_some_and(|day| day >= window_start))
-        .cloned()
-        .collect();
     let offered: Vec<MigraineMedicineInfo> = diary.offered().iter().map(medicine_info).collect();
     let lately = mm::painkiller_days_lately(&doses, now, zone)
         .ok_or_else(|| invalid("the time zone is not known"))?;
@@ -1716,7 +1734,7 @@ fn overview_of(diary: &Diary, now: i64, zone: &str) -> Result<MigraineOverview, 
                 attacks: *attacks,
             })
             .collect(),
-        effects: mm::effect_counts(&doses_in_window).into(),
+        effects: mm::effect_counts(&doses, window_start, today).into(),
         medicines,
     })
 }
@@ -2059,6 +2077,10 @@ impl Core {
     ) -> Result<Vec<MigraineMedicineInfo>, CoreError> {
         self.unlocked(|session, stored| {
             let diary = self.diary_for(session, stored, &person, false)?;
+            // Everything is refused or empty while the diary is off.
+            if !diary.enabled() {
+                return Ok(Vec::new());
+            }
             let mut all: Vec<MigraineMedicineInfo> =
                 diary.medicines().iter().map(medicine_info).collect();
             all.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
@@ -2084,10 +2106,27 @@ impl Core {
         })
     }
 
-    /// Takes a medicine away. Its old doses keep their name.
+    /// Takes a medicine away. Its old doses keep their name, and whether they
+    /// count as the medicine said when it went: the days of a figure that a
+    /// doctor reads do not change by tidying up the list.
     pub fn delete_migraine_medicine(&self, person: String, id: String) -> Result<(), CoreError> {
         self.unlocked(|session, stored| {
             let diary = self.diary_of(session, stored, &person, true)?;
+            if let Some(medicine) = diary.medicines().into_iter().find(|m| m.id == id) {
+                for dose in of_kind(&diary.entries, DOSE) {
+                    let f = Fields(dose);
+                    if f.str("medicine") == id && f.flag("counts") != Some(medicine.counts) {
+                        self.put_in(
+                            session,
+                            stored,
+                            &diary.held(),
+                            DOSE,
+                            &dose.id,
+                            pairs([("counts", json!(medicine.counts))]),
+                        )?;
+                    }
+                }
+            }
             self.delete_in(session, stored, &diary.held(), MEDICINE, &id)
         })
     }
@@ -2110,12 +2149,30 @@ impl Core {
                     draft.counts,
                 )
             } else {
-                let medicine = diary
+                match diary
                     .medicines()
                     .into_iter()
                     .find(|m| m.id == draft.medicine)
-                    .ok_or_else(|| no_such("medicine"))?;
-                (medicine.name, medicine.dose, medicine.counts)
+                {
+                    Some(medicine) => (medicine.name, medicine.dose, medicine.counts),
+                    // A dose of a medicine that was taken away is still
+                    // changed (its time, its effect), and keeps what it holds.
+                    None => {
+                        let held = of_kind(&diary.entries, DOSE)
+                            .find(|e| {
+                                !draft.id.is_empty()
+                                    && e.id == draft.id
+                                    && Fields(e).str("medicine") == draft.medicine
+                            })
+                            .ok_or_else(|| no_such("medicine"))?;
+                        let f = Fields(held);
+                        (
+                            f.str("name").to_owned(),
+                            f.str("dose").to_owned(),
+                            f.flag("counts").unwrap_or(true),
+                        )
+                    }
+                }
             };
             let mut fields = dose_fields(&mm::Dose {
                 id: String::new(),

@@ -793,11 +793,17 @@ fn alone(doses: &[Dose]) -> Vec<&Dose> {
         .collect()
 }
 
-/// How the doses that stand alone worked. Doses with another dose near them
-/// are left out of the count, since the answer cannot tell which one helped.
-pub fn effect_counts(doses: &[Dose]) -> EffectCounts {
+/// How the doses that stand alone worked, of the doses on the days `from` to
+/// `to`. Doses with another dose near them are left out of the count, since
+/// the answer cannot tell which one helped; that is judged among all the
+/// doses given, not only those in the range, so that a page and a paper over
+/// the same days agree at the edge.
+pub fn effect_counts(doses: &[Dose], from: Day, to: Day) -> EffectCounts {
     let mut counts = EffectCounts::default();
-    for d in alone(doses) {
+    for d in alone(doses)
+        .into_iter()
+        .filter(|d| local_day(d.at, &d.zone).is_some_and(|day| (from..=to).contains(&day)))
+    {
         tally(&mut counts, d.effect);
     }
     counts
@@ -932,6 +938,9 @@ pub fn months(since: Day, today: Day, attacks: &[AttackInfo], doses: &[Dose]) ->
         .filter(|d| d.valid())
         .filter_map(|d| local_day(d.at, &d.zone))
         .collect();
+    // A record dated far ahead, malformed or from another version, would
+    // make a row for every month up to it. A day after today covers the zones.
+    let ceiling = today.plus_days(1).unwrap_or(today);
     let first = attacks
         .iter()
         .map(|a| a.first_day)
@@ -943,7 +952,8 @@ pub fn months(since: Day, today: Day, attacks: &[AttackInfo], doses: &[Dose]) ->
         .map(|a| a.last_day)
         .chain(dose_days.iter().copied())
         .max()
-        .map_or(today, |d| d.max(today));
+        .map_or(today, |d| d.max(today))
+        .min(ceiling.max(today));
     let (since_month, last_month) = (Month::of(since), Month::of(last));
     let mut rows = Vec::new();
     let mut month = Some(Month::of(first));
@@ -1429,7 +1439,11 @@ mod tests {
         unanswered.effect = Effect::NotSaid;
         let mut worse = dose("e", "2026-05-06 08:00", true);
         worse.effect = Effect::None;
-        let got = effect_counts(&[lone, pair1, pair2, unanswered, worse]);
+        let got = effect_counts(
+            &[lone, pair1, pair2, unanswered, worse],
+            day("2026-05-01"),
+            day("2026-05-31"),
+        );
         assert_eq!(
             got,
             EffectCounts {
@@ -1447,7 +1461,32 @@ mod tests {
         let a = dose("a", "2026-05-04 08:00", true);
         let b = dose("b", "2026-05-04 10:00", true);
         let c = dose("c", "2026-05-04 12:01", true);
-        assert_eq!(effect_counts(&[a, b, c]).alone, 1);
+        let (from, to) = (day("2026-05-01"), day("2026-05-31"));
+        assert_eq!(effect_counts(&[a, b, c], from, to).alone, 1);
+    }
+
+    #[test]
+    fn standing_alone_is_judged_among_the_doses_outside_the_range_too() {
+        // 23:30 the evening before the range and 00:30 on its first day.
+        let before = dose("a", "2026-05-03 23:30", true);
+        let first = dose("b", "2026-05-04 00:30", true);
+        let doses = [before, first];
+        let range = effect_counts(&doses, day("2026-05-04"), day("2026-05-31"));
+        assert_eq!(range.alone, 0);
+        assert_eq!(
+            effect_counts(&doses, day("2026-05-01"), day("2026-05-31")).alone,
+            0
+        );
+    }
+
+    #[test]
+    fn a_record_dated_far_ahead_makes_no_rows_beyond_tomorrow() {
+        let today = day("2026-05-04");
+        let far = dose("a", "2026-05-04 08:00", true);
+        let mut ahead = dose("b", "2026-05-04 08:00", true);
+        ahead.at = berlin("2099-01-01 08:00");
+        let rows = months(today, today, &[], &[far, ahead]);
+        assert_eq!(rows.last().map(|r| r.month), Some(Month::of(today)));
     }
 
     #[test]

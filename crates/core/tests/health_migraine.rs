@@ -1996,9 +1996,9 @@ async fn taking_back_a_new_attack_gives_the_old_one_back() {
         .core
         .migraine_start(me.clone(), now(), ZONE.to_owned(), true)
         .unwrap();
-    assert_eq!(running_keys(&rosa), [new.clone()]);
+    assert_eq!(running_keys(&rosa), std::slice::from_ref(&new));
     rosa.core.migraine_cancel(new).unwrap();
-    assert_eq!(running_keys(&rosa), [old.clone()]);
+    assert_eq!(running_keys(&rosa), std::slice::from_ref(&old));
     assert_eq!(
         rosa.core
             .migraine_start(me.clone(), now(), ZONE.to_owned(), false)
@@ -2246,4 +2246,143 @@ async fn editing_one_attack_does_not_delete_a_record_that_lies_in_another() {
         .find(|x| x.id == a.clone().min(b.clone()))
         .unwrap();
     assert_eq!(first.pain, Pain::Severe);
+}
+
+// --- review: medicines, notes, figures -------------------------------------------
+
+#[tokio::test]
+async fn taking_a_medicine_away_does_not_change_the_days_of_its_old_doses() {
+    let (_family, rosa, me) = rosa_on().await;
+    let save = |counts: bool, id: &str| {
+        rosa.core
+            .save_migraine_medicine(
+                me.clone(),
+                MigraineMedicineDraft {
+                    id: id.to_owned(),
+                    name: "Ibuprofen".to_owned(),
+                    dose: "400 mg".to_owned(),
+                    counts,
+                },
+            )
+            .unwrap()
+    };
+    let id = save(true, "");
+    let when = at("2026-12-20", "09:00");
+    let dose = rosa
+        .core
+        .save_migraine_dose(me.clone(), dose_draft(&id, when))
+        .unwrap();
+    let lately = || overview(&rosa, &me, at("2026-12-24", "12:00")).painkiller_days_lately;
+    assert_eq!(lately(), 1);
+    save(false, &id);
+    assert_eq!(lately(), 0);
+    rosa.core
+        .delete_migraine_medicine(me.clone(), id.clone())
+        .unwrap();
+    assert_eq!(lately(), 0);
+    // The dose can still be changed with the id it gives back, and keeps its
+    // name.
+    let mut edit = dose_draft(&id, when + HOUR);
+    edit.id = dose;
+    edit.name = "something else".to_owned();
+    edit.effect = Effect::Better;
+    rosa.core.save_migraine_dose(me.clone(), edit).unwrap();
+    let kept = records(&rosa, &me, "migraine_dose");
+    assert_eq!(kept[0].fields.get("name"), Some(&json!("Ibuprofen")));
+    assert_eq!(kept[0].fields.get("effect"), Some(&json!("better")));
+    // A new dose of it is still refused.
+    assert!(is_invalid(
+        rosa.core
+            .save_migraine_dose(me.clone(), dose_draft(&id, when))
+    ));
+}
+
+#[tokio::test]
+async fn a_note_is_not_shown_while_names_are_hidden() {
+    let (_family, rosa, me) = rosa().await;
+    let key = start(&rosa, &me, now() - HOUR);
+    let mut says = draft();
+    says.note = Some("Sumatriptan nasal 20 mg genommen".to_owned());
+    rosa.core.migraine_note(key, says).unwrap();
+    rosa.core
+        .set_health_prefs(HealthPrefs {
+            discreet: false,
+            ask_to_unlock: true,
+        })
+        .unwrap();
+    assert_eq!(
+        now_of(&rosa).running[0].attack.note,
+        "Sumatriptan nasal 20 mg genommen"
+    );
+    rosa.core.health_lock();
+    let seen = now_of(&rosa);
+    assert!(seen.names_hidden);
+    assert_eq!(seen.running[0].attack.note, "");
+}
+
+#[tokio::test]
+async fn two_unnamed_doses_a_minute_apart_are_two_and_a_double_tap_is_one() {
+    let (_family, rosa, me) = rosa().await;
+    let key = start(&rosa, &me, now() - 2 * HOUR);
+    let take = |ago: i64| {
+        rosa.core
+            .migraine_take(key.clone(), String::new(), now() - ago, ZONE.to_owned())
+            .unwrap()
+    };
+    let first = take(10 * MINUTE);
+    assert_eq!(take(10 * MINUTE - 1_000), first);
+    assert_ne!(take(9 * MINUTE), first);
+}
+
+#[tokio::test]
+async fn the_medicines_are_empty_while_the_diary_is_off() {
+    let (_family, rosa, me) = rosa_on().await;
+    medicine(&rosa, &me, "Sumatriptan", true);
+    assert_eq!(rosa.core.migraine_medicines(me.clone()).unwrap().len(), 1);
+    rosa.core.migraine_turn_off(me.clone()).unwrap();
+    assert!(rosa.core.migraine_medicines(me.clone()).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_overview_and_the_report_judge_a_dose_standing_alone_among_all_doses() {
+    let (_family, rosa, me) = rosa_on().await;
+    // The window of the overview begins on the first day of the month twelve
+    // months back: 2026-01-01 at 2026-12-24.
+    save_dose(&rosa, &me, at("2025-12-31", "23:30"));
+    save_dose(&rosa, &me, at("2026-01-01", "00:30"));
+    let seen = overview(&rosa, &me, at("2026-12-24", "12:00"));
+    assert_eq!(seen.effects.alone, 0);
+    let report = rosa
+        .core
+        .migraine_report(
+            me.clone(),
+            "2026-01-01".to_owned(),
+            "2026-01-31".to_owned(),
+            at("2026-12-24", "12:00"),
+            ZONE.to_owned(),
+            false,
+            false,
+        )
+        .unwrap();
+    assert!(report.medicines.iter().all(|m| m.effects.alone == 0));
+}
+
+#[tokio::test]
+async fn a_dose_dated_far_ahead_does_not_make_the_overview_slow_or_long() {
+    let (_family, rosa, me) = rosa_on().await;
+    put(
+        &rosa,
+        &me,
+        vec![
+            ("kind", json!("migraine_dose")),
+            ("name", json!("x")),
+            ("at", json!(250_000_000_000_000_i64)),
+            ("zone", json!(ZONE)),
+            ("counts", json!(true)),
+        ],
+    );
+    let began = std::time::Instant::now();
+    let seen = overview(&rosa, &me, at("2026-12-24", "12:00"));
+    assert!(seen.months.len() <= 13);
+    assert!(began.elapsed() < Duration::from_secs(5));
 }
