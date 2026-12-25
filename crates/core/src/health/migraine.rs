@@ -280,8 +280,9 @@ pub struct AttackInfo {
 
 /// What a draft says of an attack; `None` is not touched.
 ///
-/// Said answers cannot be taken back to "not said": a draft that tries is
-/// refused. `end` of `Some(0)` says that it is not over.
+/// An answer is taken back with "not said"; that is stored with its time and
+/// wins over the older answer on other phones too. `end` of `Some(0)` says
+/// that it is not over.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AttackDraft {
@@ -684,7 +685,8 @@ fn attack_pairs(attack: &mm::Attack) -> Vec<(String, Value)> {
         ("sound", said_word(attack.sound)),
     ];
     for (name, word) in said {
-        if !word.is_empty() {
+        // An answer that was taken back is there, empty, with its moment.
+        if !word.is_empty() || attack.said.contains_key(name) {
             fields.push((name.to_owned(), json!(word)));
         }
     }
@@ -752,19 +754,12 @@ fn apply_draft(
             mm::Kind::Migraine
         });
     }
-    let said = |taken_back: bool| {
-        if taken_back {
-            Err(invalid("an answer that was given cannot be taken back"))
-        } else {
-            Ok(())
-        }
-    };
+    // "Not said" takes an answer back: the change is stamped like any other,
+    // so that it wins over the older answer on every phone.
     if let Some(pain) = draft.pain {
-        said(pain == Pain::NotSaid)?;
         attack.pain = pain.into();
     }
     if let Some(side) = draft.side {
-        said(side == Side::NotSaid)?;
         attack.side = side.into();
     }
     for (new, old) in [
@@ -774,7 +769,6 @@ fn apply_draft(
         (draft.sound, &mut attack.sound),
     ] {
         if let Some(answer) = new {
-            said(answer == Said::NotSaid)?;
             *old = answer.into();
         }
     }
@@ -1225,8 +1219,11 @@ impl Core {
     }
 
     /// How the doses that are due worked: one answer for all of them, two to
-    /// 24 hours after each. Works while locked. When none waits, because
-    /// another phone answered, nothing is written.
+    /// 24 hours after each. With `NotSaid` the answers given in that time are
+    /// taken back, stored as "not said" with their time, so that the question
+    /// is due again and a wrong tap is undone on other phones too. Works while
+    /// locked. When nothing waits, because another phone answered, nothing is
+    /// written.
     pub fn migraine_effect(
         &self,
         key: String,
@@ -1234,16 +1231,20 @@ impl Core {
         now_ms: i64,
     ) -> Result<(), CoreError> {
         let now = not_ahead(now_ms, clock(), "now")?;
-        if effect == Effect::NotSaid {
-            return Err(invalid("an answer says something"));
-        }
         self.with_keys(|session, stored| {
             let (diary, found) = self.attack_in(session, stored, &key, now)?;
+            let back = effect == Effect::NotSaid;
             let due: Vec<&mm::Dose> = found
                 .info
                 .doses
                 .iter()
-                .filter(|d| mm::effect_due(d, now))
+                .filter(|d| {
+                    if back {
+                        mm::effect_given(d, now)
+                    } else {
+                        mm::effect_due(d, now)
+                    }
+                })
                 .collect();
             if due.is_empty() {
                 return Ok(());

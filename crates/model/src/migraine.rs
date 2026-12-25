@@ -431,13 +431,16 @@ fn merge(cluster: &[&Attack]) -> Attack {
             merged.said.insert(field.to_owned(), a.said_at(field));
         }
     };
+    // An answer that was taken back is "not said", with the moment it was
+    // taken back: that stamp is what makes it win over an older answer of
+    // another record, which a field that was never said has none of.
     let says_kind = latest("type", &|a| a.kind.is_some());
-    let says_pain = latest("pain", &|a| a.pain != Pain::NotSaid);
-    let says_side = latest("side", &|a| a.side != Side::NotSaid);
-    let says_aura = latest("aura", &|a| a.aura != Said::NotSaid);
-    let says_nausea = latest("nausea", &|a| a.nausea != Said::NotSaid);
-    let says_light = latest("light", &|a| a.light != Said::NotSaid);
-    let says_sound = latest("sound", &|a| a.sound != Said::NotSaid);
+    let says_pain = latest("pain", &|a| a.pain != Pain::NotSaid || a.said.contains_key("pain"));
+    let says_side = latest("side", &|a| a.side != Side::NotSaid || a.said.contains_key("side"));
+    let says_aura = latest("aura", &|a| a.aura != Said::NotSaid || a.said.contains_key("aura"));
+    let says_nausea = latest("nausea", &|a| a.nausea != Said::NotSaid || a.said.contains_key("nausea"));
+    let says_light = latest("light", &|a| a.light != Said::NotSaid || a.said.contains_key("light"));
+    let says_sound = latest("sound", &|a| a.sound != Said::NotSaid || a.said.contains_key("sound"));
     let says_triggers = latest("triggers", &|a| a.triggers.is_some());
     let says_note = latest("note", &|a| a.note.is_some());
     // Every record has a zone; it needs a stamp only where they differ.
@@ -642,6 +645,13 @@ pub fn attacks(records: &[Attack], doses: &[Dose], now: i64) -> Vec<AttackInfo> 
 pub fn effect_due(dose: &Dose, now: i64) -> bool {
     let age = now.saturating_sub(dose.at);
     dose.effect == Effect::NotSaid && (EFFECT_FROM_MS..=EFFECT_UNTIL_MS).contains(&age)
+}
+
+/// Whether a dose has an answer to the question of its effect that can still
+/// be taken back: asked within the same time as [`effect_due`].
+pub fn effect_given(dose: &Dose, now: i64) -> bool {
+    let age = now.saturating_sub(dose.at);
+    dose.effect != Effect::NotSaid && (EFFECT_FROM_MS..=EFFECT_UNTIL_MS).contains(&age)
 }
 
 /// Whether the end of a running attack needs a time: no sign for
@@ -1116,6 +1126,31 @@ mod tests {
         old.pain = Pain::Moderate;
         old.saved = 15;
         assert_eq!(join(&[again, old])[0].pain, Pain::Severe);
+    }
+
+    #[test]
+    fn an_answer_taken_back_wins_over_an_older_one_and_loses_to_a_newer_one() {
+        let mut said = record("a", "2026-05-04 14:00", None);
+        said.pain = Pain::Mild;
+        said.nausea = Said::Yes;
+        said.saved = 10;
+        // Taken back at 20 on another phone's record, which holds no pain.
+        let mut back = record("b", "2026-05-04 14:02", None);
+        back.saved = 20;
+        back.said = BTreeMap::from([("pain".to_owned(), 20), ("nausea".to_owned(), 20)]);
+        let merged = &join(&[said.clone(), back.clone()])[0];
+        assert_eq!((merged.pain, merged.nausea), (Pain::NotSaid, Said::NotSaid));
+        // The stamp is kept, so that a later tidy-up does not bring the old
+        // answer back.
+        assert_eq!(merged.said_at("pain"), 20);
+        let mut again = merged.clone();
+        again.saved = 30;
+        assert_eq!(join(&[again, said.clone()])[0].pain, Pain::NotSaid);
+        // Said again later, it is an answer once more.
+        let mut newer = record("c", "2026-05-04 14:03", None);
+        newer.pain = Pain::Severe;
+        newer.saved = 25;
+        assert_eq!(join(&[said, back, newer])[0].pain, Pain::Severe);
     }
 
     #[test]

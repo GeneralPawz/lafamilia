@@ -223,11 +223,16 @@ async fn every_action_of_a_running_attack_works_locked_and_offline() {
         now_of(&rosa).running[0].attack.doses[0].effect,
         Effect::Better
     );
-    assert!(is_invalid(rosa.core.migraine_effect(
-        key.clone(),
-        Effect::NotSaid,
-        now()
-    )));
+    // A wrong tap is taken back: the question is due again.
+    rosa.core
+        .migraine_effect(key.clone(), Effect::NotSaid, now())
+        .unwrap();
+    let shown = now_of(&rosa);
+    assert_eq!(shown.running[0].attack.doses[0].effect, Effect::NotSaid);
+    assert!(shown.running[0].asks_effect);
+    rosa.core
+        .migraine_effect(key.clone(), Effect::Better, now())
+        .unwrap();
 
     rosa.core.migraine_untake(key.clone(), unnamed).unwrap();
     assert_eq!(now_of(&rosa).running[0].attack.doses.len(), 1);
@@ -1236,15 +1241,10 @@ async fn an_attack_is_entered_afterwards_changed_and_taken_back_and_may_not_run_
         bad.end = Some(end);
         assert!(is_invalid(rosa.core.save_migraine_attack(me.clone(), bad)));
     }
-    // No start, no zone, an answer taken back, a trigger that is none.
+    // No start, no zone, a trigger that is none.
     for bad in [
         AttackDraft {
             start: Some(began),
-            ..draft()
-        },
-        AttackDraft {
-            id: id.clone(),
-            pain: Some(Pain::NotSaid),
             ..draft()
         },
         AttackDraft {
@@ -2566,4 +2566,148 @@ async fn turning_on_a_vault_the_server_lost_is_not_success() {
         .await
         .unwrap();
     assert!(overview(&two, &me, now()).enabled);
+}
+
+/// What the record of an attack holds of a field, `None` if it holds none.
+fn held(member: &Member, person: &str, field: &str) -> Option<Value> {
+    let all = attacks(member, person);
+    assert_eq!(all.len(), 1);
+    all[0].fields.get(field).cloned()
+}
+
+#[tokio::test]
+async fn an_answer_is_taken_back_and_nothing_else_changes() {
+    let (_family, rosa, me) = rosa().await;
+    let key = start(&rosa, &me, now() - 30 * MINUTE);
+    let mut says = draft();
+    says.pain = Some(Pain::Severe);
+    says.side = Some(lafamilia_core::Side::Left);
+    says.aura = Some(Said::Yes);
+    says.nausea = Some(Said::No);
+    says.light = Some(Said::Yes);
+    says.sound = Some(Said::Yes);
+    rosa.core.migraine_note(key.clone(), says).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let mut back = draft();
+    back.pain = Some(Pain::NotSaid);
+    back.side = Some(lafamilia_core::Side::NotSaid);
+    back.aura = Some(Said::NotSaid);
+    back.nausea = Some(Said::NotSaid);
+    back.light = Some(Said::NotSaid);
+    rosa.core.migraine_note(key.clone(), back).unwrap();
+    let attack = &now_of(&rosa).running[0].attack;
+    assert_eq!(attack.pain, Pain::NotSaid);
+    assert_eq!(attack.side, lafamilia_core::Side::NotSaid);
+    assert_eq!(attack.aura, Said::NotSaid);
+    assert_eq!(attack.nausea, Said::NotSaid);
+    assert_eq!(attack.light, Said::NotSaid);
+    // What was not touched stays.
+    assert_eq!(attack.sound, Said::Yes);
+    // Stored as "not said", with its time.
+    assert_eq!(held(&rosa, &me, "pain"), Some(json!("")));
+    assert!(held(&rosa, &me, "said_pain").is_some());
+    // Taking back what is not said already is no new answer.
+    let mut nothing = draft();
+    nothing.pain = Some(Pain::NotSaid);
+    let before = held(&rosa, &me, "said_pain");
+    rosa.core.migraine_note(key.clone(), nothing).unwrap();
+    assert_eq!(held(&rosa, &me, "said_pain"), before);
+    // And an answer can be said again.
+    let mut again = draft();
+    again.pain = Some(Pain::Mild);
+    rosa.core.migraine_note(key, again).unwrap();
+    assert_eq!(now_of(&rosa).running[0].attack.pain, Pain::Mild);
+}
+
+#[tokio::test]
+async fn an_answer_taken_back_on_one_phone_wins_over_the_older_one_on_the_other() {
+    let (_family, one, two, me) = two_phones().await;
+    let key = start(&one, &me, now() - 60 * MINUTE);
+    settle(&[&one, &two]).await;
+    let mut says = draft();
+    says.pain = Some(Pain::Severe);
+    says.nausea = Some(Said::Yes);
+    one.core.migraine_note(key.clone(), says).unwrap();
+    settle(&[&one, &two]).await;
+    // The second phone takes the answer back; the first has not heard of it
+    // when it says another one, which is older than the taking back.
+    two.offline(true);
+    std::thread::sleep(Duration::from_millis(5));
+    let mut back = draft();
+    back.pain = Some(Pain::NotSaid);
+    two.core
+        .migraine_note(running_keys(&two)[0].clone(), back)
+        .unwrap();
+    two.offline(false);
+    settle(&[&one, &two]).await;
+    for phone in [&one, &two] {
+        let attack = &now_of(phone).running[0].attack;
+        assert_eq!(attack.pain, Pain::NotSaid);
+        assert_eq!(attack.nausea, Said::Yes);
+    }
+    // A later answer on the first phone is an answer again, on both.
+    std::thread::sleep(Duration::from_millis(5));
+    let mut says = draft();
+    says.pain = Some(Pain::Moderate);
+    one.core
+        .migraine_note(running_keys(&one)[0].clone(), says)
+        .unwrap();
+    settle(&[&one, &two]).await;
+    for phone in [&one, &two] {
+        assert_eq!(now_of(phone).running[0].attack.pain, Pain::Moderate);
+    }
+}
+
+#[tokio::test]
+async fn an_answer_taken_back_stays_back_when_two_records_are_tidied_up() {
+    let (_family, big, small, me, big_key, small_key) = apart().await;
+    let mut says = draft();
+    says.pain = Some(Pain::Mild);
+    big.core.migraine_note(big_key, says).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let mut back = draft();
+    back.pain = Some(Pain::NotSaid);
+    // The small phone's record holds no pain at all: taking back what it does
+    // not hold is no change, so the mild answer is only taken back by a phone
+    // that has it. Here it first learns of it.
+    big.offline(false);
+    small.offline(false);
+    settle(&[&big, &small]).await;
+    small.core.migraine_note(small_key, back).unwrap();
+    settle(&[&big, &small]).await;
+    assert_eq!(attacks(&big, &me).len(), 1);
+    for phone in [&big, &small] {
+        assert_eq!(now_of(phone).running[0].attack.pain, Pain::NotSaid);
+    }
+}
+
+#[tokio::test]
+async fn the_effect_of_a_dose_is_taken_back_on_every_phone() {
+    let (_family, one, two, me) = two_phones().await;
+    let key = start(&one, &me, now() - 4 * HOUR);
+    let medicine = medicine(&one, &me, "Ibuprofen", true);
+    one.core
+        .migraine_take(key.clone(), medicine, now() - 3 * HOUR, ZONE.to_owned())
+        .unwrap();
+    one.core
+        .migraine_effect(key.clone(), Effect::Free, now())
+        .unwrap();
+    settle(&[&one, &two]).await;
+    assert_eq!(now_of(&two).running[0].attack.doses[0].effect, Effect::Free);
+    std::thread::sleep(Duration::from_millis(5));
+    two.core
+        .migraine_effect(running_keys(&two)[0].clone(), Effect::NotSaid, now())
+        .unwrap();
+    settle(&[&one, &two]).await;
+    for phone in [&one, &two] {
+        let shown = now_of(phone);
+        assert_eq!(shown.running[0].attack.doses[0].effect, Effect::NotSaid);
+        assert!(shown.running[0].asks_effect);
+    }
+    // Nothing to take back and nothing written the second time.
+    let before = records(&one, &me, "migraine_dose")[0].fields.clone();
+    one.core
+        .migraine_effect(key, Effect::NotSaid, now())
+        .unwrap();
+    assert_eq!(records(&one, &me, "migraine_dose")[0].fields, before);
 }
