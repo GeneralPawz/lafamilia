@@ -112,7 +112,10 @@ for who in "${!token[@]}"; do
       elif has("$ago") then ($now - .["$ago"] * 3600) * 1000
       elif has("$date") then $now + .["$date"] * 86400 | strflocaltime("%Y-%m-%d")
       else . end;
-    [.[] | select(.by == $who) | .id as $id | (($now - .hours * 3600) * 1000 | hex(12)) as $at
+    [.[] | select(.by == $who)
+      # The id of an emergency card names its person.
+      | (.id | if startswith("emergency-") then "emergency-" + $people[ltrimstr("emergency-")] else . end) as $id
+      | (($now - .hours * 3600) * 1000 | hex(12)) as $at
       | .fields | to_entries | to_entries[]
       | {record: $id, stamp: "\($at)-\(.key | hex(8))-\($id | device | hex(16))", op: "set", field: .value.key, value: (.value.value | value)}]
     | _nwise(200) | {space: $space, cursor: 0, ops: .}' "$records" |

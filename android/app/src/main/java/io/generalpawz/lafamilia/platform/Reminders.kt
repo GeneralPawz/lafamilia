@@ -64,6 +64,7 @@ object Reminders {
         )
         // One alarm for both: the next reminder, and when something about a running attack changes by itself.
         val change = Attacks.refresh(context, core)
+        EmergencyLock.refresh(context, core)
         // Without anything to come, look again in a week.
         val next = listOfNotNull(coming.minOfOrNull { it.atMs }, change).minOrNull() ?: (now + 6 * DAY)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()) {

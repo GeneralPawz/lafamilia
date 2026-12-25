@@ -150,7 +150,7 @@ class ScreensTest {
             "kitchen_recipes", "kitchen_meal_plan", "kitchen_cook", "kitchen_import",
             "home_view_3d", "home_plan", "home_rooms", "home_maintenance", "home_meters", "home_manual",
             "inventory_places", "inventory_search", "inventory_scan", "inventory_expiring", "inventory_low_stock",
-            "family_members", "family_board", "family_documents", "family_contacts", "family_activity",
+            "family_members", "family_board", "family_documents", "family_contacts", "family_activity", "health_emergency",
         )) shot("empty-${section.replace('_', '-')}", Stage.EmptyHome, route = section)
     }
     /** The list everybody has makes itself. */
@@ -424,6 +424,14 @@ class ScreensTest {
 
     @Test fun memberSheet() = shot("family-member", route = "family_members") { tap("Alan Turing"); see("Entfernen".lowercase()) }
     @Test fun childAdd() = shot("family-child", route = "family_members") { tap("Kind ohne"); see("anmelden kann") }
+    @Test fun emergencyCards() = shot("health-emergency", route = "health_emergency") { see("Deine Notfallkarte"); see("Grace") }
+    @Test fun emergencyCard() = shot("health-emergency-card", route = "health_emergency") { tap("Alan"); see("Bienenstiche"); see("Asthma") }
+    @Test fun emergencyNew() = shot("health-emergency-new", route = "health_emergency") { tap("Karte anlegen"); see("Karte einschalten"); see("nicht versiegelt") }
+    @Test fun emergencyOwn() = shot("health-emergency-own", route = "health_emergency", night = true) {
+        DemoApp.demo.saveEmergencyCard(SPACE, io.generalpawz.lafamilia.core.EmergencyDraft("ada", "b_pos", "Latex", "", "", emptyList(), "", ""), null)
+        refresh(); see("Latex"); tap("Ada"); see("Auf dem Sperrbildschirm")
+    }
+    @Test fun largeEmergency() = shot("large-emergency", route = "health_emergency", large = true) { tap("Alan"); see("Asthma") }
     @Test fun contacts() = shot("family-contacts", route = "family_contacts") { see("Curie") }
     @Test fun contact() = shot("family-contact", route = "family_contacts") { tap("Dr. Marie"); see("Lindenstr") }
     @Test fun documents() = shot("family-documents", route = "family_documents") { see("Reisepass") }

@@ -20,6 +20,7 @@ import io.generalpawz.lafamilia.core.NavModule
 import io.generalpawz.lafamilia.core.Status
 import io.generalpawz.lafamilia.core.navigation
 import io.generalpawz.lafamilia.platform.Attacks
+import io.generalpawz.lafamilia.platform.EmergencyLock
 import io.generalpawz.lafamilia.platform.Push
 import io.generalpawz.lafamilia.platform.Reminders
 import io.generalpawz.lafamilia.platform.SyncWorker
@@ -163,6 +164,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         Push.stop(getApplication())
         // The health data are gone from the phone, so is what the notification of an attack says of them.
         Attacks.clear(getApplication())
+        EmergencyLock.clear(getApplication())
         SyncWorker.cancel(getApplication())
     }
 
@@ -172,6 +174,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             it.forgetServer()
             Push.stop(getApplication())
             Attacks.clear(getApplication())
+            EmergencyLock.clear(getApplication())
         }
     }
 
@@ -469,7 +472,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
                     revision = it.revision + 1,
                 )
             }
-            if (shown.household != null) onCore { Reminders.plan(getApplication(), it) }
+            if (shown.household != null) onCore { Reminders.plan(getApplication(), it) } else onCore { EmergencyLock.refresh(getApplication(), it) }
             Widgets.update(getApplication())
         } catch (e: CoreException) {
             _state.update { it.copy(error = e) }

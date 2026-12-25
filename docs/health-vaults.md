@@ -5,8 +5,8 @@ give the decisions and their reasons in short. The test vectors come from an
 independent Python implementation, which also reproduces RFC 9180 A.2.1 and
 A.2.3.
 
-The emergency card (section 6) is open: it is the one thing the design leaves
-unencrypted, and it is not built until that is decided.
+The emergency card (section 6) is the one thing the design leaves
+unencrypted; docs/adr/0012 has the decision.
 
 ## 0. Decisions in brief
 
@@ -20,10 +20,10 @@ unencrypted, and it is not built until that is decided.
 | What the server learns | Who has vaults, how many, who may open which, times, coarse sizes. **Not** which vault is cycle, illness or fitness. |
 | New phone | The **new** phone shows a QR with an ephemeral public key. The old phone scans it and relays the sealed identity through the server. No code comparison needed. |
 | Partner's reduced view | A separate small vault, "cycle forecast", with its own key. The partner cannot decrypt the rest. |
-| Emergency card | **Not** encrypted. An ordinary household record, opt-in, with a plain warning (section 6). Needs the owner's nod. |
+| Emergency card | **Not** encrypted. An ordinary household record, opt-in, with a plain warning (section 6). |
 
 ### Points to confirm
-1. **Emergency card in the clear.** It is the one exception to "the admin sees only ciphertext". It is built last and stands alone, so it can be dropped or changed cheaply.
+1. **Emergency card in the clear.** It is the one exception to "the admin sees only ciphertext". Decided: opt-in, see docs/adr/0012.
 2. **QR direction.** The plan can be read as "the old phone shows the code". I reversed it, because then a photographed QR is worthless.
 3. **Children without a phone** become managed members. The plan names them, but they do not exist yet, and without them a toddler cannot have an illness diary. Task 2 adds them.
 4. The plan demands an **independent crypto review** before M6 ships. It has been done five times; the findings are fixed as described below. A look at `Session::load`, `take_listing` and `restore_one` is still wanted after the fifth review's changes, and one case is left to the person (see "Left out of version 1": two adults who set a child up anew after a total loss).
@@ -523,11 +523,10 @@ pub fn migraine_report(&self, person: String, from: String, to: String, now_ms: 
 - **Notifications** are for one's own attacks and those of children one looks after, and only for vaults the person accepted themself (`trust::accepted_by_self`); somebody who is shared the diary gets none.
 
 ## 6. Emergency card: not encrypted
-- Record `emergency` in the household space: `person`, `blood`, `allergies`, `conditions`, `medication`, `contacts` [`name`,`phone`], `doctor`, `note`. One per person.
+- Record of kind `emergency` in the household space, with the id `emergency-` and the person's: `blood`, `allergies`, `conditions`, `medication`, `phones` [`label`,`number`], `doctor`, `note`. One per person. The server keeps only its present values.
 - **Why:** in an emergency it must open for any family member, including one who never set up health or whose key just changed. A card that fails to open is worse than one the admin can read.
 - **Limits:** opt-in; never filled from the vault; the editor says "Everyone in the household and whoever runs the server can read this."
 - **Lock screen:** a second opt-in on the person's own phone, as an ongoing notification with public visibility.
-- **Alternative if the owner refuses:** a fifth area shared to every member with keys, plus a local copy for the lock screen. Members without keys would see nothing.
 
 ## 7. Threat model
 

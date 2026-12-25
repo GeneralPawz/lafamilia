@@ -49,8 +49,8 @@ The design, with its formats and tests, is docs/health-vaults.md.
 - Reminders for medication open the vault for a moment in the background.
   Asking for a fingerprint guards the screens, not the stored key.
 
-Whether an emergency card exists outside the vaults is still open, and
-nothing here depends on it.
+An emergency card exists outside the vaults (ADR 12); nothing here depends
+on it.
 
 ## Consequences
 

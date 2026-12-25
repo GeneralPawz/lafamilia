@@ -10,6 +10,28 @@ use serde::{Deserialize, Serialize};
 /// not know rather than guess.
 pub const API_VERSION: u32 = 1;
 
+/// What the id of every emergency card starts with (docs/adr/0012). The
+/// server keeps no history of such a record.
+pub const EMERGENCY_CARD: &str = "emergency-";
+
+/// What a card may say: the server takes no other field for one.
+pub const EMERGENCY_FIELDS: &[&str] = &[
+    "kind",
+    "blood",
+    "allergies",
+    "conditions",
+    "medication",
+    "phones",
+    "doctor",
+    "note",
+];
+
+/// The id of a person's emergency card in the household's space. It is the
+/// same on every phone, so that two of them cannot make two cards.
+pub fn emergency_card_id(person: &str) -> String {
+    format!("{EMERGENCY_CARD}{person}")
+}
+
 /// Where things are. Paths are relative to the server's public URL.
 pub mod paths {
     pub const HEALTHZ: &str = "/healthz";

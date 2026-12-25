@@ -43,6 +43,9 @@ class SyncWorker(context: Context, params: WorkerParameters) : CoroutineWorker(c
         } catch (_: CoreException) {
             // Refused or failed for another reason; the periodic work tries again later.
             if (runAttemptCount < MAX_ATTEMPTS) Result.retry() else Result.failure()
+        } finally {
+            // Also when the sign-in has ended: then the card leaves the lock screen.
+            EmergencyLock.refresh(applicationContext, core)
         }
     }
 

@@ -193,7 +193,7 @@ fun Contacts(scope: Scope) {
 }
 
 /** Opens the phone with the number in it; the person presses the green button. */
-private fun dial(context: Context, number: String) = open(context, "tel:$number", Intent.ACTION_DIAL)
+internal fun dial(context: Context, number: String) = open(context, "tel:$number", Intent.ACTION_DIAL)
 
 private fun open(context: Context, address: String, action: String = Intent.ACTION_VIEW) {
     runCatching { context.startActivity(Intent(action, Uri.parse(address))) }

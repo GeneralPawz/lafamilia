@@ -483,6 +483,9 @@ impl Db {
     }
 
     fn prepare(mut conn: Connection) -> Result<Self, DbError> {
+        // What is deleted is overwritten, not left in the file until its
+        // page is used again.
+        conn.pragma_update(None, "secure_delete", "ON")?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         migrate(&mut conn)?;

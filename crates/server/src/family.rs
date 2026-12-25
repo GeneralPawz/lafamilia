@@ -14,9 +14,10 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use lafamilia_api::{
-    AcceptInvitation, ChangeRole, Household, Households, Invitation, Member, NewHousehold,
-    NewInvitation, NewManagedMember, OpenInvitation, OpenInvitations, RenameHousehold, Role, Space,
-    SpaceKind, SyncRequest, SyncResponse, tokens,
+    AcceptInvitation, ChangeRole, EMERGENCY_CARD, EMERGENCY_FIELDS, Household, Households,
+    Invitation, Member, NewHousehold, NewInvitation, NewManagedMember, OpenInvitation,
+    OpenInvitations, RenameHousehold, Role, Space, SpaceKind, SyncRequest, SyncResponse,
+    emergency_card_id, tokens,
 };
 use lafamilia_sync::{Change, MAX_DRIFT_MILLIS, Op};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -406,6 +407,13 @@ fn check_op(op: &Op, now_millis: u64) -> Result<String, ApiError> {
             "a field name has 1 to 64 characters",
         ));
     }
+    // Only these, so that a card stays small: every edit looks through it.
+    if let Change::Set { field, .. } = &op.change
+        && op.record.starts_with(EMERGENCY_CARD)
+        && !EMERGENCY_FIELDS.contains(&field.as_str())
+    {
+        return Err(bad_request("invalid_op", "a card has no such field"));
+    }
     // A stamp from the far future would win against every honest edit
     // until real time caught up.
     if op.stamp.millis > now_millis.saturating_add(MAX_DRIFT_MILLIS) {
@@ -419,6 +427,93 @@ fn check_op(op: &Op, now_millis: u64) -> Result<String, ApiError> {
         return Err(bad_request("invalid_op", "an operation is too large"));
     }
     Ok(body)
+}
+
+/// Whether the person is in the household that the space belongs to.
+fn shares(conn: &Connection, space: &str, person: &str) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM members JOIN spaces USING (household_id)
+         WHERE spaces.id = ?1 AND members.person_id = ?2)",
+        [space, person],
+        |row| row.get(0),
+    )
+}
+
+/// Whether the space holds a later operation that makes this one say
+/// nothing: a deletion, or for a field another value of it. Stamps written
+/// as text sort by time.
+fn outdated(conn: &Connection, space: &str, op: &Op) -> rusqlite::Result<bool> {
+    let field = match &op.change {
+        Change::Set { field, .. } => Some(field),
+        Change::Delete => None,
+    };
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM changes
+         WHERE space_id = ?1 AND record = ?2 AND stamp > ?3
+           AND (json_extract(body, '$.op') = 'delete' OR json_extract(body, '$.field') = ?4))",
+        params![space, op.record, op.stamp.to_string(), field],
+        |row| row.get(0),
+    )
+}
+
+/// Deletes what this operation has made obsolete in its record: everything
+/// before a deletion, or the earlier values of a field. The operation itself
+/// has the highest number of the space, so no device's place in the order is
+/// lost. Returns how many bytes that were.
+fn forget_older(conn: &Connection, space: &str, op: &Op) -> rusqlite::Result<i64> {
+    let field = match &op.change {
+        Change::Set { field, .. } => Some(field),
+        Change::Delete => None,
+    };
+    let older = "space_id = ?1 AND record = ?2 AND stamp < ?3
+        AND (?4 IS NULL OR json_extract(body, '$.field') = ?4)";
+    let values = params![space, op.record, op.stamp.to_string(), field];
+    let bytes = conn.query_row(
+        &format!("SELECT COALESCE(SUM(length(CAST(body AS BLOB))), 0) FROM changes WHERE {older}"),
+        values,
+        |row| row.get(0),
+    )?;
+    conn.execute(&format!("DELETE FROM changes WHERE {older}"), values)?;
+    Ok(bytes)
+}
+
+/// The emergency card of somebody who leaves goes with them: what it said is
+/// erased, and a deletion in its place tells the others' phones.
+fn erase_card(conn: &Connection, household: &str, person: &str) -> rusqlite::Result<()> {
+    let card = emergency_card_id(person);
+    let found: Option<(String, String, i64)> = conn
+        .query_row(
+            "SELECT changes.space_id, MAX(stamp),
+                    (SELECT MAX(seq) FROM changes AS every WHERE every.space_id = changes.space_id)
+             FROM changes JOIN spaces ON spaces.id = changes.space_id
+             WHERE spaces.household_id = ?1 AND spaces.kind = 'household' AND record = ?2
+             GROUP BY changes.space_id",
+            [household, &card],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    let Some((space, stamp, last)) = found else {
+        return Ok(());
+    };
+    // The number after the last one, taken before anything goes: a number
+    // that was given out is never used again.
+    let body = serde_json::json!({"record": card, "stamp": stamp, "op": "delete"}).to_string();
+    conn.execute(
+        "UPDATE spaces SET bytes = bytes + ?3 - (
+             SELECT COALESCE(SUM(length(CAST(body AS BLOB))), 0)
+             FROM changes WHERE space_id = ?1 AND record = ?2)
+         WHERE id = ?1",
+        params![space, card, body.len() as i64],
+    )?;
+    conn.execute(
+        "DELETE FROM changes WHERE space_id = ?1 AND record = ?2",
+        params![space, card],
+    )?;
+    conn.execute(
+        "INSERT INTO changes (space_id, seq, record, stamp, body) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![space, last + 1, card, stamp, body],
+    )?;
+    Ok(())
 }
 
 /// `POST /v1/sync`: takes a device's operations into a space and answers
@@ -474,6 +569,13 @@ pub async fn sync(
             let (mut next, mut bytes, mut set_stored) = (before, held, false);
             for (op, body) in &incoming {
                 let (record, stamp) = (&op.record, op.stamp.to_string());
+                // Of an emergency card only what it says now is kept.
+                // Nor does one come back for somebody who left.
+                if let Some(whose) = record.strip_prefix(EMERGENCY_CARD)
+                    && (outdated(&tx, &space, op)? || !shares(&tx, &space, whose)?)
+                {
+                    continue;
+                }
                 // An operation that is already there was sent before and its
                 // answer lost; taking it again changes nothing.
                 let added = tx.execute(
@@ -485,6 +587,9 @@ pub async fn sync(
                 if added > 0 {
                     bytes += body.len() as i64;
                     set_stored |= matches!(op.change, Change::Set { .. });
+                    if record.starts_with(EMERGENCY_CARD) {
+                        bytes -= forget_older(&tx, &space, op)?;
+                    }
                 }
             }
             // Deletions pass over the quota; what sets something does not.
@@ -663,7 +768,8 @@ pub async fn set_role(
 /// `DELETE /v1/households/{id}/members/{person}`: an admin removes a member,
 /// and anybody leaves by removing themself. The member's personal space goes
 /// with them, and so do the calendar links, wishlist links and unused
-/// invitations they made here; what they wrote into the shared space stays.
+/// invitations they made here, and their emergency card; what else they wrote
+/// into the shared space stays.
 /// The last admin cannot go while others are left, and when the last member
 /// goes the household and its spaces are deleted.
 ///
@@ -749,6 +855,7 @@ pub async fn remove_member(
                      WHERE household_id = ?1 AND created_by = ?2 AND used_by IS NULL",
                     params![household, member],
                 )?;
+                erase_card(&tx, &household, &member)?;
                 tx.execute(
                     "DELETE FROM members WHERE household_id = ?1 AND person_id = ?2",
                     params![household, member],

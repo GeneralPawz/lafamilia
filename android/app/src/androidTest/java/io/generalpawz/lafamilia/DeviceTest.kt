@@ -24,10 +24,13 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import io.generalpawz.lafamilia.core.EmergencyDraft
 import io.generalpawz.lafamilia.core.HealthPrefs
+import io.generalpawz.lafamilia.core.PhoneNumber
 import io.generalpawz.lafamilia.core.RepeatRule
 import io.generalpawz.lafamilia.core.TaskDraft
 import io.generalpawz.lafamilia.platform.QuietReceiver
+import io.generalpawz.lafamilia.platform.EmergencyLock
 import io.generalpawz.lafamilia.platform.Reminders
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -238,13 +241,7 @@ class DeviceTest : Phone() {
         shell("settings put secure lock_screen_show_notifications 1")
         shell("settings put secure lock_screen_allow_private_notifications 1")
         shell("settings put secure lock_screen_show_silent_notifications 1")
-        shell("locksettings set-pin $PIN")
-        try {
-            device.sleep()
-            SystemClock.sleep(2_000)
-            device.wakeUp()
-            SystemClock.sleep(2_000)
-            assertTrue("the phone is not locked", context.getSystemService(KeyguardManager::class.java).isDeviceLocked)
+        whileLocked {
             shot("f1-locked")
             saysNothing()
             device.openNotification()
@@ -252,9 +249,6 @@ class DeviceTest : Phone() {
             shot("f2-locked-shade")
             see(text("Magst du kurz etwas eintragen?"))
             saysNothing()
-        } finally {
-            shell("locksettings clear --old $PIN")
-            shell("wm dismiss-keyguard")
         }
         // The lock screen takes its time to go, and a shade that is opened meanwhile closes with it.
         var tries = 0
@@ -266,6 +260,49 @@ class DeviceTest : Phone() {
         shot("f3-shade-discreet")
         saysNothing()
         device.pressBack()
+    }
+
+    /** Locks the phone with a PIN, wakes it, and takes the lock away again. */
+    private fun whileLocked(look: () -> Unit) {
+        shell("locksettings set-pin $PIN")
+        try {
+            device.sleep()
+            SystemClock.sleep(2_000)
+            device.wakeUp()
+            SystemClock.sleep(2_000)
+            assertTrue("the phone is not locked", context.getSystemService(KeyguardManager::class.java).isDeviceLocked)
+            look()
+        } finally {
+            shell("locksettings clear --old $PIN")
+            shell("wm dismiss-keyguard")
+        }
+    }
+
+    /** The card is made in the app, shown on the lock screen by its switch, and read there without unlocking. */
+    @Test
+    fun k_theEmergencyCardOnALockedPhone() {
+        assumeTrue(Build.HARDWARE == "ranchu")
+        // A phone that hides what is private: the card is meant to be seen all the same.
+        shell("settings put secure lock_screen_show_notifications 1")
+        shell("settings put secure lock_screen_allow_private_notifications 0")
+        try {
+            core.saveEmergencyCard(SPACE, EmergencyDraft("ada", "b_pos", "Latex", "", "", listOf(PhoneNumber("Grace", "0361 5550178")), "", ""), null)
+            open("health_emergency")
+            see(text("Latex")).click()
+            see(text("Auf dem Sperrbildschirm")).click()
+            SystemClock.sleep(1_500)
+            shot("k1-card")
+            whileLocked {
+                device.openNotification()
+                see(text("Latex"))
+                SystemClock.sleep(800)
+                shot("k2-locked")
+            }
+        } finally {
+            shell("settings put secure lock_screen_allow_private_notifications 1")
+            EmergencyLock.clear(context)
+            core.deleteEmergencyCard(SPACE, "ada")
+        }
     }
 
     private fun saysNothing() {

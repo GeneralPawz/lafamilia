@@ -83,6 +83,7 @@ import io.generalpawz.lafamilia.ui.family.Documents
 import io.generalpawz.lafamilia.ui.family.InvitationSheet
 import io.generalpawz.lafamilia.ui.family.Members
 import io.generalpawz.lafamilia.ui.health.Cycle
+import io.generalpawz.lafamilia.ui.health.EmergencyCards
 import io.generalpawz.lafamilia.ui.health.Fitness
 import io.generalpawz.lafamilia.ui.health.HealthDoor
 import io.generalpawz.lafamilia.ui.health.HealthOverview
@@ -240,6 +241,7 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
         section == "inventory_scan" -> Scan(scope)
         section == "inventory_expiring" -> Expiring(scope)
         section == "inventory_low_stock" -> LowStock(scope)
+        section == "health_emergency" -> EmergencyCards(scope)
         section.startsWith("health_") -> HealthDoor(scope, stringResource(R.string.nav_health)) { open ->
             when {
                 section == "health_fitness" -> Fitness(scope)

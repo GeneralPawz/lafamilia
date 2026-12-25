@@ -15,7 +15,8 @@ The reasons behind each choice are in [`docs/adr/`](adr/).
 
 The first bold cell is the one to be clear about. Everything except health
 lies readable in the server's database, since the server checks edits, writes
-calendar files and shows wishlists. Run the server yourself or let somebody
+calendar files and shows wishlists. So do the emergency cards that people
+switched on (ADR 12). Run the server yourself or let somebody
 run it whom you would also hand your family calendar to.
 
 ## Threats and what stands against them
@@ -47,6 +48,12 @@ run it whom you would also hand your family calendar to.
 
 - **The server's owner is trusted** with everything but health, and can
   delete anything, health included.
+- **An emergency card is readable** by everybody in the household and by the
+  server's owner, once somebody switched it on; the page says so. The server
+  keeps no earlier values and erases the card when it is switched off or its
+  person leaves, but backups made before hold it, and a changed app of
+  another member could write one, as it could any household record. On the
+  lock screen, a choice of its own, whoever holds the phone reads it.
 - **Metadata of health records** is visible to the server: who has them, who
   shares with whom, when something was written and roughly how much.
 - **First contact:** the first time a phone sees another person's health key

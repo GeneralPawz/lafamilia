@@ -23,8 +23,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
 use lafamilia_api::{
-    MAX_GIVER_CHARS, MAX_SHARES_PER_LIST, Reservation, Reservations, Reserve, WishShare,
-    WishShares, tokens, wish_paths,
+    EMERGENCY_CARD, MAX_GIVER_CHARS, MAX_SHARES_PER_LIST, Reservation, Reservations, Reserve,
+    WishShare, WishShares, tokens, wish_paths,
 };
 use lafamilia_i18n::{Lang, Texts, fill, texts};
 use lafamilia_sync::{Change, Op, Record};
@@ -87,6 +87,10 @@ fn number_of(record: &Record, field: &str) -> Option<f64> {
 /// The wishlist `list` of a space, if it is one that still exists, with
 /// its open wishes. Only the lists' and entries' own operations are read.
 fn load_wishlist(conn: &Connection, space: &str, list: &str) -> rusqlite::Result<Option<Wishlist>> {
+    // The history of such a record is not kept, and `owners_ever` needs it.
+    if list.starts_with(EMERGENCY_CARD) {
+        return Ok(None);
+    }
     let mut records: BTreeMap<String, Record> = BTreeMap::new();
     let mut statement = conn.prepare(
         "SELECT body FROM changes

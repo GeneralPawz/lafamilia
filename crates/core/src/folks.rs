@@ -220,7 +220,7 @@ fn invalid(reason: &str) -> CoreError {
     }
 }
 
-fn short(text: &str, most: usize, what: &str) -> Result<String, CoreError> {
+pub(crate) fn short(text: &str, most: usize, what: &str) -> Result<String, CoreError> {
     let text = text.trim();
     if text.chars().count() > most {
         return Err(invalid(&format!("{what} has at most {most} characters")));
@@ -246,7 +246,7 @@ fn dial(number: &str) -> String {
         .collect()
 }
 
-fn phone_of(phone: &PhoneNumber) -> Result<PhoneNumber, CoreError> {
+pub(crate) fn phone_of(phone: &PhoneNumber) -> Result<PhoneNumber, CoreError> {
     let number = phone.number.trim();
     if number.chars().count() > 32
         || !number
@@ -319,7 +319,7 @@ fn people(record: &lafamilia_sync::Record, field: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn phones(record: &lafamilia_sync::Record) -> Vec<PhoneInfo> {
+pub(crate) fn phones(record: &lafamilia_sync::Record) -> Vec<PhoneInfo> {
     record
         .get("phones")
         .and_then(Value::as_array)

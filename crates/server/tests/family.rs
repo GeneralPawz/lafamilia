@@ -833,3 +833,86 @@ async fn a_space_that_is_full_refuses_new_values_and_takes_deletions() {
     let elsewhere = rosa.set(now, "small", "n", json!(1));
     rosa.sync(&personal, 0, vec![elsewhere]).await.unwrap();
 }
+
+#[tokio::test]
+async fn the_server_keeps_only_what_an_emergency_card_says_now() {
+    let (family, mut rosa) = Family::start().await;
+    let household: Household = rosa
+        .post(
+            family_paths::HOUSEHOLDS,
+            &NewHousehold {
+                name: "Hopper".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let space = space_of(&household, SpaceKind::Household);
+    let now = family.now();
+    let me = &household.members[0].person_id;
+    let card = &lafamilia_api::emergency_card_id(me);
+    let older = rosa.set(now, card, "allergies", json!("nuts"));
+    let blood = rosa.set(now, card, "blood", json!("o_neg"));
+    let newer = rosa.set(now, card, "allergies", json!("penicillin"));
+    // Another record keeps its history: a wish list needs it.
+    let list = [
+        rosa.set(now, "list", "owner", json!("a")),
+        rosa.set(now, "list", "owner", json!("b")),
+    ];
+    let mut ops = vec![older.clone(), blood.clone(), newer.clone()];
+    ops.extend(list.clone());
+    rosa.sync(&space, 0, ops).await.unwrap();
+    let seen = rosa.sync(&space, 0, vec![]).await.unwrap();
+    let mut kept = vec![blood, newer];
+    kept.extend(list.clone());
+    assert_eq!(seen.changes, kept);
+
+    // An older value that arrives late is taken and not kept.
+    let late = rosa.sync(&space, seen.cursor, vec![older.clone()]).await;
+    assert_eq!(late.unwrap().changes, vec![]);
+
+    let delete = Op {
+        record: card.to_owned(),
+        stamp: rosa.clock.tick(now),
+        change: Change::Delete,
+    };
+    let after = rosa
+        .sync(&space, seen.cursor, vec![delete.clone(), older])
+        .await
+        .unwrap();
+    // A phone that had read the card hears of the deletion, and one that
+    // starts anew never sees what the card said.
+    assert_eq!(after.changes, vec![delete.clone()]);
+    let mut kept = list.to_vec();
+    kept.push(delete);
+    let anew = rosa.sync(&space, 0, vec![]).await.unwrap();
+    assert_eq!(anew.changes, kept);
+
+    // Nobody outside the household gets a card, and a card has its fields.
+    let stranger = rosa.set(now, "emergency-somebody", "note", json!("x"));
+    let ignored = rosa.sync(&space, anew.cursor, vec![stranger]).await;
+    assert_eq!(ignored.unwrap().changes, vec![]);
+    let odd = rosa.set(now, card, "colour", json!("red"));
+    assert_eq!(rosa.sync(&space, 0, vec![odd]).await.unwrap_err().0, 400);
+}
+
+#[tokio::test]
+async fn what_a_card_no_longer_says_takes_no_room() {
+    let (family, mut rosa) = Family::start_with_space_quota(1).await;
+    let household: Household = rosa
+        .post(
+            family_paths::HOUSEHOLDS,
+            &NewHousehold {
+                name: "Hopper".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    let space = space_of(&household, SpaceKind::Household);
+    let card = lafamilia_api::emergency_card_id(&household.members[0].person_id);
+    // Forty times 60 KB would be more than the 1 MB there is.
+    for n in 0..40 {
+        let text = format!("{n}{}", "x".repeat(60_000));
+        let op = rosa.set(family.now(), &card, "note", json!(text));
+        rosa.sync(&space, u64::MAX, vec![op]).await.unwrap();
+    }
+}

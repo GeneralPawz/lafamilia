@@ -17,6 +17,7 @@
 uniffi::setup_scaffolding!();
 
 mod calendar;
+mod emergency;
 mod family;
 mod folks;
 mod health;
@@ -57,6 +58,7 @@ use url::Url;
 pub use crate::calendar::{
     AgendaDay, AgendaEntry, AgendaKind, BirthdayInfo, EventDraft, EventInfo, FeedInfo, Reminder,
 };
+pub use crate::emergency::{EmergencyCard, EmergencyDraft, EmergencyPerson, blood_groups};
 pub use crate::family::{
     HouseholdInfo, InvitationInfo, MemberInfo, MemberRole, OpenInvitation, RecordView, SyncSummary,
 };
