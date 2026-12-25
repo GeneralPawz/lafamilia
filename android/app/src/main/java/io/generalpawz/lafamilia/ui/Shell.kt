@@ -188,7 +188,7 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
                     }
                 }
                 Trouble(state, model::clearError, Modifier.align(Alignment.TopCenter))
-                Radial(state.menu, current = nav.section, onOpen = nav::start)
+                Radial(state.menu, current = nav.section, onOpen = { nav.start(it); nav.chosen = true })
                 UndoHost(state.undo, model, Modifier.align(Alignment.BottomStart))
             }
             Bar(nav, scope)

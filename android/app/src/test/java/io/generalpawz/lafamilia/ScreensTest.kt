@@ -365,6 +365,17 @@ class ScreensTest {
         // The module in the middle of the wheel is the open one.
         compose.onRoot().performTouchInput { click(Offset(width - 46.dp.toPx() - 76.dp.toPx(), height - 46.dp.toPx() - 72.dp.toPx() - 76.dp.toPx())) }
     }
+    /** Scan in the menu opens the camera, without another button. */
+    @Test fun radialScans() = shot("radial-scan", route = "inventory_places") {
+        see("Küche"); described("Menü").performClick()
+        for (radius in listOf(108, 192)) compose.onRoot().performTouchInput {
+            val leg = radius.dp.toPx() * 0.7071f
+            click(Offset(width - 46.dp.toPx() - leg, height - 72.dp.toPx() - 46.dp.toPx() - leg))
+        }
+        compose.waitForIdle()
+        val started = org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).nextStartedActivity
+        org.junit.Assert.assertEquals("com.journeyapps.barcodescanner.CaptureActivity", started?.component?.className)
+    }
     @Test fun radialNames() = shot("radial-names", night = true) { see("Ada"); described("Menü").performTouchInput { longClick() } }
 
     @Test fun myDay() = shot("tasks-my-day", route = "tasks_my_day") { see("Bad putzen") }

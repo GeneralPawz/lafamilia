@@ -408,6 +408,13 @@ fun Scan(scope: Scope) {
             }
         }
     }
+    // Whoever chose Scan in the menu wants the camera. Coming back here, they do not.
+    LaunchedEffect(Unit) {
+        if (scope.nav.chosen) {
+            scope.nav.chosen = false
+            scan()
+        }
+    }
     Page(stringResource(R.string.nav_inventory_scan)) {
         item {
             Empty(

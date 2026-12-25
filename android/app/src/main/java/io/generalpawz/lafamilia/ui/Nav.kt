@@ -40,6 +40,9 @@ class Nav(routes: List<String> = listOf(TODAY), level: Int = 0) {
     var day by mutableStateOf<String?>(null)
     var time by mutableStateOf<String?>(null)
 
+    /** Set when the menu was used, until the screen it opened has seen it: the scanner then opens the camera at once. */
+    var chosen by mutableStateOf(false)
+
     /** What was made last, for the screen that wants to go on with it. */
     var made by mutableStateOf<String?>(null)
 
@@ -50,6 +53,7 @@ class Nav(routes: List<String> = listOf(TODAY), level: Int = 0) {
 
     /** Goes to a section from the menu or the bar: Back leads to Today from there. */
     fun start(section: String) {
+        chosen = false
         whose = null
         routes.clear()
         routes += TODAY

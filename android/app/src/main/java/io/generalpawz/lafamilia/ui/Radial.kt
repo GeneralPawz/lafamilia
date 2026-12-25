@@ -30,7 +30,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -51,6 +50,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -102,6 +102,11 @@ private val ITEM = 44.dp
 private val RADIUS_MODULES = 108.dp
 private val RADIUS_SECTIONS = 192.dp
 private val BAND = 58.dp
+
+/** How far a finger may slip and still have touched, not turned. */
+private val SLIP = 18.dp
+
+private fun rect(x: Int, y: Int, width: Int, height: Int) = Rect(Offset(x.toFloat(), y.toFloat()), Size(width.toFloat(), height.toFloat()))
 
 /** One section of the outer wheel, which runs through all modules in turn. */
 private data class Section(val id: String, val module: Int)
@@ -172,15 +177,15 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
 
     /** Opens the sections at a module, on its middle section. */
     fun openModule(index: Int) {
+        val shown = level == 2
         level = 2
         scope.launch { modulesAt.animateTo(nearest(index, modulesAt.value, modules.size), spring()) }
-        scope.launch {
-            val owner = sections[sectionsAt.value.roundToInt().mod(sections.size)].module
-            if (owner != index || level != 2) {
-                val middle = firstOf[index] + (modules[index].sections.size - 1) / 2
-                sectionsAt.animateTo(nearest(middle, sectionsAt.value, sections.size), spring())
-            }
-        }
+        val owner = sections[sectionsAt.value.roundToInt().mod(sections.size)].module
+        if (shown && owner == index) return
+        val middle = nearest(firstOf[index] + (modules[index].sections.size - 1) / 2, sectionsAt.value, sections.size)
+        // A ring that only now appears stands still at once: a finger that
+        // knows its way must not meet an icon that is passing by.
+        scope.launch { if (shown) sectionsAt.animateTo(middle, spring()) else sectionsAt.snapTo(middle) }
     }
 
     fun toggle() {
@@ -218,6 +223,48 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
         /** How visible an item is at `d` steps from the middle: it fades at the ends of the quarter. */
         fun fade(d: Float, step: Float): Float = ((HALF_ARC + step * 0.6f - abs(d * step)) / (step * 0.5f)).coerceIn(0f, 1f)
 
+        // Where the names stand, as they were last placed: they look like something to touch, so they are.
+        val names = remember { HashMap<Int, Rect>() }
+
+        /** A touch on the open menu: a name or an icon opens, beside the rings a level closes. */
+        fun touched(at: Offset) {
+            val onOuter = level == 2
+
+            /** The visible item of a ring within [reach] of the touch. */
+            fun hit(count: Int, position: Float, radius: Float, step: Float, reach: Float): Int? = (0 until count)
+                .filter { fade(distance(it, position, count), step) > 0.1f }
+                .map { it to (place(radius, step, distance(it, position, count)) - at).getDistance() }
+                .minByOrNull { it.second }?.takeIf { it.second < reach }?.first
+            fun section(reach: Float) = if (onOuter) hit(sections.size, sectionsAt.value, radiusSections, STEP_SECTIONS, reach) else null
+            fun module(reach: Float) = hit(modules.size, modulesAt.value, radiusModules, STEP_MODULES, reach)
+            // An icon lies over a name where they meet; near an icon, a name comes first.
+            val onIcon = section(item / 2) != null || module(item / 2) != null
+            names.entries.firstOrNull { (_, place) -> !onIcon && place.contains(at) }?.let { (index, _) ->
+                if (onOuter) {
+                    close()
+                    onOpen(sections[index].id)
+                } else {
+                    openModule(index)
+                }
+                return
+            }
+            val section = section(item * 0.8f)
+            val module = module(item * 0.8f)
+            val band = with(density) { BAND.toPx() } / 2
+            val away = (at - center).getDistance()
+            when {
+                section != null -> {
+                    close()
+                    onOpen(sections[section].id)
+                }
+                module != null -> openModule(module)
+                // On a ring, between its icons: a near miss closes nothing.
+                abs(away - radiusModules) < band || onOuter && abs(away - radiusSections) < band -> Unit
+                onOuter -> level = 1
+                else -> close()
+            }
+        }
+
         if (open > 0f) {
             // Everything behind the open menu steps back, and a touch there closes a level.
             Box(
@@ -225,48 +272,23 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                     .fillMaxSize()
                     .graphicsLayer { alpha = open }
                     .background(Color.Black.copy(alpha = 0.5f))
-                    .pointerInput(level, modules) {
-                        detectTapGestures { tap ->
-                            val hitSection = if (level == 2) {
-                                sections.indices.minByOrNull { index ->
-                                    (place(radiusSections, STEP_SECTIONS, distance(index, sectionsAt.value, sections.size)) - tap).getDistance()
-                                }?.takeIf { index ->
-                                    val d = distance(index, sectionsAt.value, sections.size)
-                                    fade(d, STEP_SECTIONS) > 0.5f &&
-                                        (place(radiusSections, STEP_SECTIONS, d) - tap).getDistance() < item * 0.8f
-                                }
-                            } else {
-                                null
-                            }
-                            val hitModule = modules.indices.minByOrNull { index ->
-                                (place(radiusModules, STEP_MODULES, distance(index, modulesAt.value, modules.size)) - tap).getDistance()
-                            }?.takeIf { index ->
-                                val d = distance(index, modulesAt.value, modules.size)
-                                fade(d, STEP_MODULES) > 0.5f &&
-                                    (place(radiusModules, STEP_MODULES, d) - tap).getDistance() < item * 0.8f
-                            }
-                            when {
-                                hitSection != null -> {
-                                    close()
-                                    onOpen(sections[hitSection].id)
-                                }
-                                hitModule != null -> openModule(hitModule)
-                                level == 2 -> level = 1
-                                else -> close()
-                            }
-                        }
-                    }
-                    .pointerInput(level, modules) {
+                    .pointerInput(level, modules, center) { detectTapGestures(onTap = ::touched) }
+                    .pointerInput(level, modules, center) {
                         // A drag along a wheel turns it; letting go lets it
-                        // run on and settle on an item.
+                        // run on and settle on an item. A finger that only
+                        // slipped has not turned anything: it was a touch.
                         var wheel = modulesAt
                         var count = modules.size
                         var step = STEP_MODULES
                         var isSections = false
                         val tracker = VelocityTracker()
                         var finger = center
+                        var began = center
+                        var turning = false
                         detectDragGestures(
                             onDragStart = { start ->
+                                began = start
+                                turning = false
                                 isSections = level == 2 &&
                                     hypot(start.x - center.x, start.y - center.y) > (radiusModules + radiusSections) / 2
                                 wheel = if (isSections) sectionsAt else modulesAt
@@ -276,18 +298,26 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                             },
                             onDrag = { change, drag ->
                                 val now = change.position
+                                tracker.addPosition(change.uptimeMillis, now)
+                                change.consume()
+                                if (!turning && (now - began).getDistance() < SLIP.toPx()) return@detectDragGestures
+                                turning = true
                                 val before = now - drag
                                 val from = atan2(before.y - center.y, before.x - center.x)
                                 val to = atan2(now.y - center.y, now.x - center.x)
                                 var turned = Math.toDegrees((to - from).toDouble()).toFloat()
                                 if (turned > 180f) turned -= 360f
                                 if (turned < -180f) turned += 360f
-                                tracker.addPosition(change.uptimeMillis, now)
                                 finger = now
-                                change.consume()
                                 scope.launch { wheel.snapTo(wheel.value - turned / step) }
                             },
-                            onDragEnd = {
+                            // Taken away by the system, such as for a notification: the wheel must not stop between two items.
+                            onDragCancel = {
+                                val last = wheel
+                                scope.launch { last.animateTo(last.value.roundToInt().toFloat(), spring()) }
+                            },
+                            onDragEnd = end@{
+                                if (!turning) return@end touched(began)
                                 val velocity = tracker.calculateVelocity()
                                 val last = wheel
                                 val (n, s, outerWheel) = Triple(count, step, isSections)
@@ -349,17 +379,20 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                     color = Color.White,
                     modifier = Modifier
                         .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints.copy(minWidth = 0, minHeight = 0))
+                            val gap = BAND.toPx() / 2 + 10.dp.toPx()
+                            // A long name wraps before it would reach the icons.
+                            val room = (icon.x - gap - 8.dp.toPx()).roundToInt().coerceAtLeast(72.dp.roundToPx())
+                            val placeable = measurable.measure(Constraints(maxWidth = room))
                             layout(constraints.maxWidth, constraints.maxHeight) {
-                                val gap = BAND.toPx() / 2 + 10.dp.toPx()
-                                placeable.place(
-                                    (icon.x - gap - placeable.width).roundToInt().coerceAtLeast(0),
-                                    (icon.y - gap * 0.7f - placeable.height / 2f).roundToInt(),
-                                )
+                                val x = (icon.x - gap - placeable.width).roundToInt().coerceAtLeast(0)
+                                val y = (icon.y - gap * 0.7f - placeable.height / 2f).roundToInt()
+                                names.clear()
+                                names[middle] = rect(x, y, placeable.width, placeable.height)
+                                placeable.place(x, y)
                             }
                         }
                         .graphicsLayer { alpha = open }
-                        .background(moduleColor(module), CircleShape)
+                        .background(moduleColor(module), RoundedCornerShape(18.dp))
                         .padding(horizontal = 14.dp, vertical = 7.dp),
                 )
             }
@@ -391,15 +424,16 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                     content = {
                         for (index in shown) {
                             val id = if (onOuter) sections[index].id else modules[index].id
-                            Surface(
-                                color = Look.tones.surface,
-                                contentColor = Look.tones.ink,
-                                shape = RoundedCornerShape(12.dp),
-                                shadowElevation = 3.dp,
-                                modifier = Modifier.border(2.dp, moduleColor(modules[moduleOf(index)]), RoundedCornerShape(12.dp)),
+                            // No Surface: that keeps every touch to itself, and [touched] is to get it.
+                            Box(
+                                Modifier
+                                    .shadow(3.dp, RoundedCornerShape(12.dp))
+                                    .background(Look.tones.surface, RoundedCornerShape(12.dp))
+                                    .border(2.dp, moduleColor(modules[moduleOf(index)]), RoundedCornerShape(12.dp)),
                             ) {
                                 Text(
                                     navLabel(context, id),
+                                    color = Look.tones.ink,
                                     style = MaterialTheme.typography.labelLarge,
                                     maxLines = 2,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
@@ -435,13 +469,17 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                     layout(constraints.maxWidth, constraints.maxHeight) {
                         // From the bottom up: each name at its icon's height, or above the name below it.
                         var ceiling = Float.MAX_VALUE
+                        names.clear()
                         for (slot in placeables.indices.reversed()) {
                             val placeable = placeables[slot]
                             val right = (icons[slot].x - item / 2 - beside).coerceAtLeast(edge + placeable.width)
                             val middle = minOf(icons[slot].y, ceiling - apart - placeable.height / 2f)
                             ends[2 * slot] = right
                             ends[2 * slot + 1] = middle
-                            placeable.place((right - placeable.width).roundToInt(), (middle - placeable.height / 2f).roundToInt())
+                            val x = (right - placeable.width).roundToInt()
+                            val y = (middle - placeable.height / 2f).roundToInt()
+                            names[shown[slot]] = rect(x, y, placeable.width, placeable.height)
+                            placeable.place(x, y)
                             ceiling = middle - placeable.height / 2f
                         }
                     }
