@@ -93,6 +93,10 @@ class QuietScreensTest {
 
     // The main page: the attack runs, one dose is noted.
     @Test fun main() = shot("quiet-main", prepare = { running(it); it.migraineNow(System.currentTimeMillis()).running.first().key }) { _, _ -> see("genommen") }
+    /** Nothing taken yet: the dose button is the bright one. Afterwards it looks like the others. */
+    @Test fun mainFirst() = shot("quiet-main-first", prepare = { startAttack(it, 40) }) { _, _ -> see("genommen") }
+    @Test fun mainFirstNight() = shot("quiet-main-first-night", night = true, prepare = { startAttack(it, 40) }) { _, _ -> see("genommen") }
+    @Test fun mainFirstLarge() = shot("quiet-large-main-first", large = true, prepare = { startAttack(it, 40) }) { _, _ -> see("taken") }
     @Test fun mainNight() = shot("quiet-main-night", night = true, prepare = { running(it) }) { _, _ -> see("genommen") }
     @Test fun mainLarge() = shot("quiet-large-main", large = true, prepare = { running(it) }) { _, _ -> see("taken") }
 
@@ -103,6 +107,17 @@ class QuietScreensTest {
     @Test fun doseTaken() = shot("quiet-dose-taken", prepare = { running(it) }) { _, _ -> tap("genommen"); see("Rückgängig") }
     @Test fun doseDue() = shot("quiet-dose-due", prepare = { startAttack(it, 200, 20) }) { _, _ -> see("nach dem Medikament") }
     @Test fun doseDueLarge() = shot("quiet-large-dose-due", large = true, prepare = { startAttack(it, 200, 20) }) { _, _ -> see("after the medicine") }
+    @Test fun doseDueNight() = shot("quiet-dose-due-night", night = true, prepare = { startAttack(it, 200, 20) }) { _, _ -> see("nach dem Medikament") }
+    /** A wrong answer to the question is taken back from the bar, and the question is due again. */
+    @Test fun effectTakenBack() = shot("quiet-effect-answered", prepare = { startAttack(it, 200, 20) }) { core, _ ->
+        tap("Besser")
+        see("Antwort: Besser")
+        assertTrue(core.migraineNow(System.currentTimeMillis()).running.single().attack.doses.single().effect == io.generalpawz.lafamilia.core.Effect.BETTER)
+        tap("Rückgängig")
+        see("nach dem Medikament")
+        assertTrue(core.migraineNow(System.currentTimeMillis()).running.single().attack.doses.single().effect == io.generalpawz.lafamilia.core.Effect.NOT_SAID)
+    }
+    @Test fun effectAnsweredLarge() = shot("quiet-large-effect-answered", large = true, prepare = { startAttack(it, 200, 20) }) { _, _ -> tap("Better"); see("Undo") }
     @Test fun medicines() = shot("quiet-medicines", prepare = { running(it) }) { _, _ -> tap("Anderes Medikament"); see("Welches") }
     @Test fun how() = shot("quiet-how", prepare = { running(it) }) { _, _ -> tap("Wie ist es?"); tap("Mittel"); tap("Links") }
     @Test fun howLarge() = shot("quiet-large-how", large = true, prepare = { running(it) }) { _, _ -> tap("How is it?"); tap("Moderate"); tap("Left") }
@@ -152,6 +167,22 @@ class QuietScreensTest {
     @Test fun nothingRuns() = shot("quiet-idle", prepare = { "mig|none|none" }) { _, _ -> see("Gerade läuft kein Anfall") }
     @Test fun diaryOff() = shot("quiet-off", diary = false) { _, _ -> see("ist aus") }
 
+    /** Tapping an answer that was said takes it back; the mark goes. */
+    @Test fun answersAreTakenBack() = shot("quiet-how-taken-back", prepare = { running(it) }) { core, _ ->
+        val seen = { core.migraineNow(System.currentTimeMillis()).running.single().attack }
+        tap("Wie ist es?")
+        tap("Mittel")
+        tap("Links")
+        tap("Ja")
+        assertTrue(seen().pain == io.generalpawz.lafamilia.core.Pain.MODERATE)
+        assertTrue(seen().aura == io.generalpawz.lafamilia.core.Said.YES)
+        tap("Mittel")
+        tap("Ja")
+        assertTrue(seen().pain == io.generalpawz.lafamilia.core.Pain.NOT_SAID)
+        assertTrue(seen().aura == io.generalpawz.lafamilia.core.Said.NOT_SAID)
+        assertTrue(seen().side == io.generalpawz.lafamilia.core.Side.LEFT)
+    }
+    @Test fun howNight() = shot("quiet-how-night", night = true, prepare = { running(it) }) { _, _ -> tap("Wie ist es?"); tap("Mittel"); tap("Links") }
     @Test fun tapsAreSaved() = shot("quiet-saved-check", prepare = { running(it) }) { core, _ ->
         tap("Wie ist es?")
         tap("Mittel")

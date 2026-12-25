@@ -25,6 +25,7 @@ import androidx.compose.ui.test.longClick
 import androidx.test.core.app.ActivityScenario
 import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
 import com.github.takahirom.roborazzi.captureScreenRoboImage
+import io.generalpawz.lafamilia.ui.health.diaryOf
 import io.generalpawz.lafamilia.ui.kit.PHOTO_WAITS
 import java.io.File
 import org.junit.After
@@ -214,7 +215,21 @@ class ScreensTest {
     @Test fun cycle() = shot("health-cycle", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); see("Mehr zu heute"); compose.waitUntil(10_000) { compose.onAllNodesWithContentDescription("Stark", substring = true).fetchSemanticsNodes().isNotEmpty() } }
     @Test fun cycleDay() = shot("health-cycle-day", route = "health_cycle") { openHealth(); see("Zyklustagebuch"); fillHealth(DemoApp.demo); tap("Einschalten"); tap("Mehr zu heute"); see("Beschwerden") }
     // The migraine diary: its page, its sheets and the pages of the summary for the practice.
-    @After fun calm() { migraineScene = "" }
+    @After fun calm() {
+        migraineScene = ""
+        io.generalpawz.lafamilia.ui.health.diaryReader = { core, person -> core.diaryOf(person) }
+    }
+    /** The page as somebody sees it who may only read the diary: nobody like that is in the demo family. */
+    private fun asReader() {
+        io.generalpawz.lafamilia.ui.health.diaryReader = { core, person ->
+            when (val diary = core.diaryOf(person)) {
+                is io.generalpawz.lafamilia.ui.health.Diary.Kept -> diary.copy(overview = diary.overview.copy(canWrite = false))
+                else -> diary
+            }
+        }
+    }
+    private fun tapDay(ago: Long) = compose.onNode(hasContentDescription(dayOf(ago), substring = true)).performClick()
+    private fun dayOf(ago: Long) = java.time.LocalDate.now().minusDays(ago).format(java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.FULL))
     private fun migraineLived(scene: String = "", until: String = "Anfall beginnt") { migraineScene = scene; livedIn(until) }
     private fun scrollTo(text: String) {
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(text, substring = true))
@@ -235,6 +250,27 @@ class ScreensTest {
     @Test fun migraineDose() = shot("health-migraine-dose", route = "health_migraine") { migraineLived(); scrollTo("Medikament genommen"); tap("Medikament genommen"); see("Wie hat es gewirkt?") }
     @Test fun migraineMedicine() = shot("health-migraine-medicine", route = "health_migraine") { migraineLived(); scrollTo("Medikament hinzufügen"); tap("Medikament hinzufügen"); see("Name des Medikaments") }
     @Test fun migrainePrint() = shot("health-migraine-print", route = "health_migraine") { migraineLived(); scrollTo("Für die Praxis drucken"); tap("Für die Praxis drucken"); see("nicht mehr verschlüsselt") }
+    @Test fun migraineEffects() = shot("health-migraine-effects", route = "health_migraine") { migraineLived(); scrollTo("Medikament genommen") }
+    @Test fun migraineEffectsNight() = shot("health-migraine-effects-night", route = "health_migraine", night = true) { migraineLived(); scrollTo("Medikament genommen") }
+    @Test fun migraineTriggersNight() = shot("health-migraine-triggers-night", route = "health_migraine", night = true) { migraineLived(); scrollTo("Was war davor?") }
+    @Test fun largeMigraineTriggers() = shot("large-migraine-triggers", route = "health_migraine", large = true) { livedInLarge("Attack starts"); scrollTo("What came before?") }
+    @Test fun largeMigraineEffects() = shot("large-migraine-effects", route = "health_migraine", large = true) { livedInLarge("Attack starts"); scrollTo("Medicine taken") }
+    @Test fun migraineDayMany() = shot("health-migraine-day", route = "health_migraine") { migraineLived("day"); tapDay(4); see("Ibuprofen") }
+    @Test fun migraineDayDose() = shot("health-migraine-day-dose", route = "health_migraine") { migraineLived(); tapDay(9); see("Wie hat es gewirkt?") }
+    @Test fun migraineChooser() = shot("health-migraine-chooser", route = "health_migraine") { migraineLived("chooser"); see("Katherine") }
+    @Test fun migraineChooserNight() = shot("health-migraine-chooser-night", route = "health_migraine", night = true) { migraineLived("chooser"); see("Katherine") }
+    @Test fun migraineChildOff() = shot("health-migraine-child-off", route = "health_migraine") { migraineLived("chooser"); tap("Katherine"); see("nicht eingeschaltet") }
+    @Test fun migraineChildOffNight() = shot("health-migraine-child-off-night", route = "health_migraine", night = true) { migraineLived("chooser"); tap("Katherine"); see("nicht eingeschaltet") }
+    @Test fun largeMigraineChildOff() = shot("large-migraine-child-off", route = "health_migraine", large = true) { migraineScene = "chooser"; livedInLarge("Attack starts"); tap("Katherine"); see("not turned on") }
+    @Test fun migraineChild() = shot("health-migraine-child", route = "health_migraine") { migraineLived("child"); tap("Katherine"); see("Anfall beginnt") }
+    @Test fun migraineChildNight() = shot("health-migraine-child-night", route = "health_migraine", night = true) { migraineLived("child"); tap("Katherine"); see("Anfall beginnt") }
+    @Test fun migraineReader() = shot("health-migraine-reader", route = "health_migraine") { asReader(); migraineLived("running", "Seit") }
+    @Test fun migraineReaderNight() = shot("health-migraine-reader-night", route = "health_migraine", night = true) { asReader(); migraineLived("running", "Seit") }
+    @Test fun migraineReaderLower() = shot("health-migraine-reader-lower", route = "health_migraine") { asReader(); migraineLived("running", "Seit"); scrollTo("Wann sofort Hilfe?") }
+    @Config(qualifiers = "de-w1280dp-h800dp-land-notnight-240dpi")
+    @Test fun migraineTablet() = shot("health-migraine-tablet", route = "health_migraine") { migraineLived() }
+    @Config(qualifiers = "de-w1280dp-h800dp-land-notnight-240dpi")
+    @Test fun migraineTabletRunning() = shot("health-migraine-tablet-running", route = "health_migraine") { migraineLived("running", "Seit") }
     @Test fun migraineHelp() = shot("health-migraine-help", route = "health_migraine/help") { openHealth(); see("112") }
     @Test fun largeMigraine() = shot("large-migraine", route = "health_migraine", large = true) { livedInLarge("Attack starts") }
     @Test fun largeMigraineRunning() = shot("large-migraine-running", route = "health_migraine", large = true) { migraineScene = "running"; livedInLarge("Since") }

@@ -70,5 +70,25 @@ fun fillMigraine(core: Core, me: String) = runBlocking {
     if (migraineScene == "many") {
         for (ago in listOf(1L, 3L, 5L, 7L, 8L, 10L, 13L, 14L, 16L, 18L, 20L, 22L)) core.saveMigraineDose(me, MigraineDoseDraft("", ibuprofen, "", "", true, at(ago, 11), ZONE, Effect.NOT_SAID))
     }
+    // A day with an attack and a dose that belongs to none: its tap opens a small sheet.
+    if (migraineScene == "day") core.saveMigraineDose(me, MigraineDoseDraft("", ibuprofen, "", "", true, at(4, 9), ZONE, Effect.NOT_SAID))
+    // Katherine, whom Ada looks after: her vaults are made by Ada and Grace, and her diary is on only for "child".
+    if (migraineScene == "chooser" || migraineScene == "child") core.healthSetUpChild("katherine", listOf("grace"))
+    if (migraineScene == "child") fillChild(core, ::at)
     if (migraineScene == "running") core.migraineStart(me, System.currentTimeMillis() - 95 * 60_000L, ZONE, false)
+}
+
+/** A few weeks of a child's diary, noted by her parents. */
+private fun fillChild(core: Core, at: (Long, Int, Int) -> Long) = runBlocking {
+    val child = "katherine"
+    core.migraineTurnOn(child, LocalDate.now().minusDays(70).toString())
+    val ibuprofen = core.saveMigraineMedicine(child, MigraineMedicineDraft("", "Ibuprofen", "200 mg", true))
+    for ((ago, hour, minutes, pain) in listOf(listOf(52L, 16, 150, Pain.MODERATE), listOf(31L, 7, 210, Pain.SEVERE), listOf(12L, 15, 120, Pain.MILD))) {
+        val start = at(ago as Long, hour as Int, 0)
+        core.saveMigraineAttack(
+            child,
+            AttackDraft("", start, start + (minutes as Int) * 60_000L, null, ZONE, null, pain as Pain, null, null, Said.YES, null, null, listOf("sleep"), ""),
+        )
+        core.saveMigraineDose(child, MigraineDoseDraft("", ibuprofen, "", "", true, start + 30 * 60_000L, ZONE, Effect.BETTER))
+    }
 }
