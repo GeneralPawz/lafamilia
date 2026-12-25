@@ -274,7 +274,21 @@ class DeviceTest : Phone() {
             look()
         } finally {
             shell("locksettings clear --old $PIN")
-            shell("wm dismiss-keyguard")
+            // Whatever is opened behind a lock screen that is still there never comes to the front.
+            val keyguard = context.getSystemService(KeyguardManager::class.java)
+            var tries = 0
+            do {
+                shell("wm dismiss-keyguard")
+                SystemClock.sleep(1_500)
+                // An open shade, or the question for a PIN that is gone, holds the lock screen.
+                if (keyguard.isKeyguardLocked) {
+                    device.sleep()
+                    SystemClock.sleep(1_000)
+                    device.wakeUp()
+                    SystemClock.sleep(1_000)
+                }
+            } while (keyguard.isKeyguardLocked && ++tries < 6)
+            check(!keyguard.isKeyguardLocked) { "the lock screen stays" }
         }
     }
 
