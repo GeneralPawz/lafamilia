@@ -164,6 +164,42 @@ class QuietScreensTest {
         see("Not noted")
     }
 
+    /** Opened with the key of an attack that is a minute old, as from the widget or the Migraine page: the start can be taken back. */
+    @Test fun byMistake() = shot("quiet-by-mistake", prepare = { startAttack(it, 1) }) { _, _ -> see("Aus Versehen gestartet") }
+    @Test fun byMistakeNight() = shot("quiet-by-mistake-night", night = true, prepare = { startAttack(it, 1) }) { _, _ -> see("Aus Versehen gestartet") }
+    @Test fun byMistakeLarge() = shot("quiet-large-by-mistake", large = true, prepare = { startAttack(it, 1) }) { _, _ -> see("Started by mistake") }
+
+    /** Somebody in the first weeks has one medicine: another one can be noted all the same. */
+    @Test fun oneMedicine() = shot("quiet-one-medicine", diary = false, prepare = { core ->
+        kotlinx.coroutines.runBlocking {
+            core.migraineTurnOn("ada", java.time.LocalDate.now().toString())
+            core.saveMigraineMedicine("ada", io.generalpawz.lafamilia.core.MigraineMedicineDraft("", "Ibuprofen", "400 mg", true))
+        }
+        startAttack(core, 40)
+    }) { _, _ -> see("Anderes Medikament"); tap("Anderes Medikament"); see("Ein anderes, Name später") }
+    @Test fun oneMedicineMain() = shot("quiet-one-medicine-main", diary = false, prepare = { core ->
+        kotlinx.coroutines.runBlocking {
+            core.migraineTurnOn("ada", java.time.LocalDate.now().toString())
+            core.saveMigraineMedicine("ada", io.generalpawz.lafamilia.core.MigraineMedicineDraft("", "Ibuprofen", "400 mg", true))
+        }
+        startAttack(core, 40)
+    }) { _, _ -> see("Anderes Medikament") }
+
+    /** An attack that nobody ended for a day: whole days can be stepped over, and the end of another day reads as a day and a time. */
+    @Test fun unsureTime() = shot("quiet-unsure-time", prepare = { startAttack(it, 30 * 60) }) { _, _ -> tap("War vorbei um"); tap("1 Tag früher"); see("1 Tag später") }
+    @Test fun endedOtherDay() = shot("quiet-ended-other-day", prepare = { startAttack(it, 30 * 60) }) { _, _ ->
+        tap("War vorbei um")
+        tap("1 Tag früher")
+        tap("Das stimmt")
+        see("Vorbei:")
+    }
+    @Test fun endedOtherDayLarge() = shot("quiet-large-ended-other-day", large = true, prepare = { startAttack(it, 30 * 60) }) { _, _ ->
+        tap("It was over at")
+        tap("1 day earlier")
+        tap("That is right")
+        see("Over:")
+    }
+
     @Test fun nothingRuns() = shot("quiet-idle", prepare = { "mig|none|none" }) { _, _ -> see("Gerade läuft kein Anfall") }
     @Test fun diaryOff() = shot("quiet-off", diary = false) { _, _ -> see("ist aus") }
 

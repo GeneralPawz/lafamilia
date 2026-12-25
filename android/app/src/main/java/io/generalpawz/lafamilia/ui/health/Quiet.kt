@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
@@ -68,6 +69,7 @@ import io.generalpawz.lafamilia.core.RunningAttack
 import io.generalpawz.lafamilia.core.Said
 import io.generalpawz.lafamilia.core.Side
 import io.generalpawz.lafamilia.core.Status
+import io.generalpawz.lafamilia.platform.Attacks
 import io.generalpawz.lafamilia.platform.Reminders
 import io.generalpawz.lafamilia.platform.SyncWorker
 import io.generalpawz.lafamilia.ui.dayText
@@ -82,7 +84,9 @@ import io.generalpawz.lafamilia.ui.kit.Space
 import io.generalpawz.lafamilia.ui.kit.Tones
 import io.generalpawz.lafamilia.ui.kit.group
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -126,10 +130,11 @@ internal fun QuietTheme(content: @Composable () -> Unit) = LaFamiliaTheme(dark =
 internal enum class Step { Main, Medicine, How, StartTime, End, EndTime, Ended, Help, Who }
 
 /** A save that did not work: the time of the first tap stays what is noted when it is tried again. */
-internal class Failure(val at: Long, val again: () -> Unit)
+/** [again] is `null` for a refusal that can never work: the same tap would be refused again, so only the truth is shown. */
+internal class Failure(val at: Long, val again: (() -> Unit)?)
 
 /** What takes the last save back. */
-internal class Undo(val at: Long, val what: String, val undo: () -> Unit)
+internal class Undo(val at: Long, val what: String, val mistake: Boolean = false, val undo: () -> Unit)
 
 /**
  * What the quiet screen shows and does. Every call goes to the core, which
@@ -142,6 +147,9 @@ internal class QuietModel(app: Application) : AndroidViewModel(app) {
     private var me: String? = null
     private var key: String? = null
 
+    /** Whether the screen was opened on this model: after the process died, Android makes a new model for an old screen. */
+    var opened = false
+        private set
     var loaded by mutableStateOf(false)
         private set
     /** The diary is off, or nobody is signed in. */
@@ -176,8 +184,15 @@ internal class QuietModel(app: Application) : AndroidViewModel(app) {
 
     fun name(person: String): String? = names[person]?.takeIf { person != me }
 
-    /** Opens what `key` names, or the person's own attack, or begins one. */
-    fun open(key: String?, at: Long? = null) {
+    /**
+     * Opens what `key` names, or the person's own attack, or begins one (unless
+     * [begin] is off, as when the screen comes back after Android recreated
+     * it and nobody tapped). [at] is the moment of the first tap, kept
+     * through every retry. With [end] the page that asks how it ended opens.
+     */
+    fun open(key: String?, at: Long? = null, end: Boolean = false, begin: Boolean = true) {
+        opened = true
+        val first = at ?: System.currentTimeMillis()
         this.key = key
         step = Step.Main
         failure = null
@@ -186,25 +201,56 @@ internal class QuietModel(app: Application) : AndroidViewModel(app) {
         attack = null
         viewModelScope.launch {
             lock.withLock {
-                if (!look()) return@withLock
-                if (key != null) return@withLock
+                if (!look(first) { open(key, first, end, begin) }) return@withLock
+                if (key != null) {
+                    if (end && attack?.attack?.state != AttackState.UNSURE) step = Step.End
+                    return@withLock
+                }
                 val own = running.filter { it.person == me }
                 when {
-                    running.isEmpty() -> begin(at ?: System.currentTimeMillis())
+                    running.isEmpty() -> if (begin) begin(first)
                     own.size == 1 && running.size == 1 -> attack = own.single().also { this@QuietModel.key = it.key }
                     else -> step = Step.Who
                 }
             }
         }
+        fresh()
     }
 
     /** Looks again, as when the screen comes back. */
     fun again() {
         if (!loaded) return
-        viewModelScope.launch { lock.withLock { look() } }
+        viewModelScope.launch { lock.withLock { look(System.currentTimeMillis()) { open(key, begin = false) } } }
+        fresh()
     }
 
-    private suspend fun look(): Boolean {
+    /** The key to open again after Android recreated the screen. */
+    fun currentKey(): String? = attack?.key ?: key
+
+    /**
+     * Asks the server what the others noted meanwhile, without holding
+     * anything up: the other parent may have given the dose a minute ago. The
+     * screen is read again when something came.
+     */
+    private fun fresh() {
+        viewModelScope.launch {
+            val came = withContext(Dispatchers.IO) {
+                try {
+                    core.sync()
+                    true
+                } catch (_: CoreException) {
+                    false
+                }
+            }
+            if (came) {
+                lock.withLock { look(System.currentTimeMillis()) { open(key, begin = false) } }
+                // What the notification and the widget show follows what the others noted.
+                withContext(Dispatchers.IO) { Reminders.plan(getApplication(), core) }
+            }
+        }
+    }
+
+    private suspend fun look(first: Long, retry: () -> Unit): Boolean {
         try {
             val answer = withContext(Dispatchers.IO) {
                 val mine = (core.status() as? Status.SignedIn)?.account?.personId
@@ -224,14 +270,21 @@ internal class QuietModel(app: Application) : AndroidViewModel(app) {
             } else if (endedAt == null) {
                 attack = null
             }
-            failure = null
+            // A start that was just made can be taken back, whoever made it and however the screen was opened; once the core says no, the offer goes.
+            if (found != null && found.canCancel && undo == null) {
+                undo = Undo(found.attack.start, "", mistake = true) { cancel() }
+            } else if (undo?.mistake == true && found?.canCancel != true) {
+                undo = null
+            }
+            // Only a failed reading is replaced by a good one: a change that was not saved stays said until it is saved.
+            if (unreadable) failure = null
             unreadable = false
         } catch (_: CoreException) {
             unreadable = true
-            failure = Failure(System.currentTimeMillis()) { open(key) }
+            failure = Failure(first, retry)
         }
         loaded = true
-        return failure == null && !off
+        return !unreadable && !off
     }
 
     private fun select(list: List<RunningAttack>): RunningAttack? {
@@ -256,29 +309,31 @@ internal class QuietModel(app: Application) : AndroidViewModel(app) {
      * [change] returns what takes it back, if anything does.
      */
     private fun save(at: Long, after: Step? = null, then: () -> Unit = {}, what: String = "", change: (Core) -> (() -> Unit)?) {
-        viewModelScope.launch {
+        // Not in the scope of the screen: a tap is written, and a second one that waits for the first is too, if the screen is closed right after.
+        writes.launch {
             lock.withLock {
                 try {
-                    // A tap is written even if the screen is closed right after it.
                     val back = withContext(Dispatchers.IO + NonCancellable) {
                         change(core).also {
                             SyncWorker.soon(getApplication())
                             Reminders.plan(getApplication(), core)
                         }
                     }
-                    failure = null
-                    undo = back?.let { Undo(at, what, it) }
-                    look()
+                    if (failure?.at == at) failure = null
+                    undo = back?.let { Undo(at, what, undo = it) }
+                    look(at) { open(key, begin = false) }
                     if (after != null) step = after
                     then()
-                } catch (_: CoreException) {
+                } catch (e: CoreException) {
                     // The truth may have changed under the tap (ended on another phone): look, then say what is not saved.
-                    look()
-                    failure = Failure(at) { save(at, after, then, what, change) }
+                    look(at) { open(key, begin = false) }
+                    failure = failureOf(e, at) { save(at, after, then, what, change) }
                 }
             }
         }
     }
+
+    private fun failureOf(e: CoreException, at: Long, again: () -> Unit) = Failure(at, again.takeUnless { e is CoreException.Invalid })
 
     private suspend fun begin(at: Long) {
         val person = me ?: return
@@ -289,10 +344,11 @@ internal class QuietModel(app: Application) : AndroidViewModel(app) {
             key = made
             SyncWorker.soon(getApplication())
             failure = null
-            look()
-            undo = attack?.takeIf { it.canCancel }?.let { Undo(at, text(R.string.health_quiet_start)) { cancel() } }
-        } catch (_: CoreException) {
-            failure = Failure(at) { viewModelScope.launch { lock.withLock { begin(at) } } }
+            // The widget shows the start as saved, also after an earlier tap of it failed.
+            Attacks.failedStart = null
+            look(at) { open(key, at, begin = true) }
+        } catch (e: CoreException) {
+            failure = failureOf(e, at) { viewModelScope.launch { lock.withLock { begin(at) } } }
         }
     }
 
@@ -392,10 +448,20 @@ internal class QuietModel(app: Application) : AndroidViewModel(app) {
         undo = null
     }
 
+    /** A refusal was read. */
+    fun dismissFailure() {
+        failure = null
+    }
+
     fun undoNow() {
         val back = undo ?: return
         undo = null
         back.undo()
+    }
+
+    private companion object {
+        /** Lives as long as the process: what was tapped is saved even when the screen is already gone. */
+        val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     }
 
     private fun blank() = AttackDraft("", null, null, null, null, null, null, null, null, null, null, null, null, null)
@@ -422,8 +488,18 @@ internal fun sinceText(at: Long): String {
     return stringResource(R.string.health_quiet_since_day, word, clock(at))
 }
 
+/** `Vorbei um 22:40`; of another day, `Vorbei: gestern, 22:40`. */
+@Composable
+private fun endedText(at: Long): String {
+    val day = momentOf(at).toLocalDate()
+    if (day == LocalDate.now()) return stringResource(R.string.health_quiet_ended_at, clock(at))
+    val word = if (day == LocalDate.now().minusDays(1)) stringResource(R.string.calendar_yesterday).lowercase() else dayText(day.toString())
+    return stringResource(R.string.health_quiet_ended_at_day, word, clock(at))
+}
+
 private const val QUARTER = 15 * 60_000L
 private const val HOUR = 60 * 60_000L
+private const val DAY = 24 * HOUR
 
 // --- parts ---------------------------------------------------------------------------------------
 
@@ -440,6 +516,8 @@ internal fun Big(
     chosen: Boolean? = null,
     /** Three side by side: less room around the word. */
     tight: Boolean = false,
+    /** What a screen reader says when the word alone would not say what it answers. */
+    description: String? = null,
 ) {
     val tones = Look.tones
     val shape = RoundedCornerShape(Radius.card + 6.dp)
@@ -468,7 +546,10 @@ internal fun Big(
             .clip(shape)
             .background(ground)
             .then(if (frame != null) Modifier.border(frame, shape) else Modifier)
-            .semantics { if (chosen != null) selected = chosen }
+            .semantics {
+                if (chosen != null) selected = chosen
+                if (description != null) contentDescription = description
+            }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = if (tight) 6.dp else 20.dp, vertical = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -530,7 +611,8 @@ private fun UndoLine(undo: Undo, onUndo: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            stringResource(R.string.health_quiet_last_dose, undo.what, clock(undo.at)),
+            // The words of a start by mistake are read when drawn, so that they follow the language of the screen.
+            stringResource(R.string.health_quiet_last_dose, if (undo.mistake) stringResource(R.string.health_quiet_by_mistake) else undo.what, clock(undo.at)),
             style = MaterialTheme.typography.titleMedium,
             color = Look.tones.ink,
             modifier = Modifier.weight(1f).padding(vertical = Space.m),
@@ -549,7 +631,7 @@ private fun UndoLine(undo: Undo, onUndo: () -> Unit) {
 
 /** A save that did not work. It says so, since when, and offers the same again. */
 @Composable
-private fun Failed(failure: Failure) {
+private fun Failed(failure: Failure, onRefused: () -> Unit = {}) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -563,8 +645,15 @@ private fun Failed(failure: Failure) {
             Icon(Icons.Filled.Warning, contentDescription = null, tint = Look.tones.accent, modifier = Modifier.size(32.dp))
             Text(stringResource(R.string.health_quiet_not_noted), style = MaterialTheme.typography.headlineSmall, color = Look.tones.ink)
         }
-        Text(stringResource(R.string.health_quiet_not_noted_at, clock(failure.at)), style = MaterialTheme.typography.titleMedium, color = Look.tones.inkSoft)
-        Big(stringResource(R.string.health_quiet_again), failure.again, weight = Weight.Main)
+        val again = failure.again
+        if (again != null) {
+            Text(stringResource(R.string.health_quiet_not_noted_at, clock(failure.at)), style = MaterialTheme.typography.titleMedium, color = Look.tones.inkSoft)
+            Big(stringResource(R.string.health_quiet_again), again, weight = Weight.Main)
+        } else {
+            // The same tap would be refused again: say so, and let the screen show what is true.
+            Text(stringResource(R.string.health_quiet_refused), style = MaterialTheme.typography.titleMedium, color = Look.tones.ink)
+            Big(stringResource(R.string.health_quiet_refused_ok), onRefused, weight = Weight.Main)
+        }
     }
 }
 
@@ -577,14 +666,14 @@ internal fun QuietScreen(model: QuietModel, onClose: () -> Unit) {
         Box(Modifier.fillMaxSize().background(Look.tones.wash)) {
             // After the end, back leaves: the page before it would show an attack that is over as running.
             BackHandler(enabled = model.step != Step.Main && model.step != Step.Ended) {
-                model.step = if (model.step == Step.EndTime) Step.End else Step.Main
+                model.step = if (model.step == Step.EndTime && model.attack?.attack?.state != AttackState.UNSURE) Step.End else Step.Main
             }
             val attack = model.attack
             when {
                 !model.loaded -> Unit
                 model.closing -> LaunchedEffect(Unit) { onClose() }
                 model.unreadable -> Frame(
-                    top = { Failed(model.failure!!) },
+                    top = { Failed(model.failure!!, model::dismissFailure) },
                     foot = { Big(stringResource(R.string.health_quiet_close), onClose, weight = Weight.Outline) },
                 )
                 model.off -> Frame(
@@ -605,7 +694,7 @@ internal fun QuietScreen(model: QuietModel, onClose: () -> Unit) {
                     Step.End -> End(model, attack)
                     Step.EndTime -> TimePage(
                         model, stringResource(R.string.health_quiet_end_when), null, attack.attack.start,
-                        onDone = { model.over(it) }, onBack = { model.step = Step.End },
+                        onDone = { model.over(it) }, onBack = { model.step = if (attack.attack.state == AttackState.UNSURE) Step.Main else Step.End },
                     )
                     Step.Ended -> Ended(model, attack, onClose)
                     Step.Help, Step.Who -> Unit
@@ -658,8 +747,11 @@ private fun Header(model: QuietModel, attack: RunningAttack) {
 private fun LastDose(model: QuietModel, attack: RunningAttack) {
     val last = attack.attack.doses.maxByOrNull { it.at } ?: return
     val name = last.name.ifEmpty { stringResource(R.string.health_quiet_plain) }
+    val dose = stringResource(R.string.health_quiet_last_dose, if (model.hidden) stringResource(R.string.health_quiet_plain) else name, clock(last.at))
+    // Who gave it: with two parents, the other one may have given it a minute ago.
+    val by = model.name(last.by)
     Text(
-        stringResource(R.string.health_quiet_last_dose, if (model.hidden) stringResource(R.string.health_quiet_plain) else name, clock(last.at)),
+        if (by != null) stringResource(R.string.health_quiet_dose_by, dose, by) else dose,
         style = MaterialTheme.typography.titleLarge,
         color = Look.tones.inkSoft,
     )
@@ -680,7 +772,7 @@ private fun Main(model: QuietModel, attack: RunningAttack, onClose: () -> Unit) 
         top = {
             Header(model, attack)
             LastDose(model, attack)
-            model.failure?.let { Failed(it) }
+            model.failure?.let { Failed(it, model::dismissFailure) }
             if (attack.long) {
                 Card { Text(stringResource(R.string.health_quiet_long), Modifier.padding(Space.l), style = MaterialTheme.typography.titleMedium, color = Look.tones.ink) }
             }
@@ -691,7 +783,7 @@ private fun Main(model: QuietModel, attack: RunningAttack, onClose: () -> Unit) 
                 { model.take(first) },
                 weight = if (attack.attack.doses.isEmpty()) Weight.Main else Weight.Plain,
             )
-            if (attack.medicines.size > 1) Big(stringResource(R.string.health_quiet_other), { model.step = Step.Medicine })
+            if (attack.medicines.isNotEmpty()) Big(stringResource(R.string.health_quiet_other), { model.step = Step.Medicine })
             if (model.hidden) Text(stringResource(R.string.health_quiet_name_later), style = MaterialTheme.typography.titleMedium, color = Look.tones.inkSoft)
             Big(stringResource(R.string.health_quiet_how), { model.step = Step.How })
             Text(stringResource(R.string.health_quiet_later), style = MaterialTheme.typography.titleMedium, color = Look.tones.inkSoft)
@@ -710,7 +802,7 @@ private fun Unsure(model: QuietModel, attack: RunningAttack, onClose: () -> Unit
     Frame(
         top = {
             Header(model, attack)
-            model.failure?.let { Failed(it) }
+            model.failure?.let { Failed(it, model::dismissFailure) }
             Heading(stringResource(R.string.health_quiet_unsure))
             Big(stringResource(R.string.health_quiet_unsure_yes), model::still, weight = Weight.Main)
             Big(stringResource(R.string.health_quiet_unsure_over), { model.pick = System.currentTimeMillis(); model.step = Step.EndTime })
@@ -725,11 +817,11 @@ private fun Medicines(model: QuietModel, attack: RunningAttack) {
     Frame(
         top = {
             Heading(stringResource(R.string.health_quiet_medicine))
-            model.failure?.let { Failed(it) }
+            model.failure?.let { Failed(it, model::dismissFailure) }
             for (medicine in attack.medicines) {
                 Big(listOf(medicine.name, medicine.dose).filter { it.isNotEmpty() }.joinToString(" "), { model.take(medicine) })
             }
-            Big(stringResource(R.string.health_quiet_taken_plain), { model.take(null) })
+            Big(stringResource(R.string.health_quiet_other_unnamed), { model.take(null) })
         },
         foot = { Big(stringResource(R.string.health_quiet_back), { model.step = Step.Main }, weight = Weight.Outline) },
     )
@@ -741,7 +833,7 @@ private fun How(model: QuietModel, attack: RunningAttack) {
     val info = attack.attack
     Frame(
         top = {
-            model.failure?.let { Failed(it) }
+            model.failure?.let { Failed(it, model::dismissFailure) }
             Heading(stringResource(R.string.health_quiet_strength))
             Options(
                 listOf(Pain.NONE to R.string.health_quiet_pain_none, Pain.MILD to R.string.health_quiet_pain_mild, Pain.MODERATE to R.string.health_quiet_pain_moderate, Pain.SEVERE to R.string.health_quiet_pain_severe),
@@ -785,11 +877,15 @@ private fun <T> Options(options: List<Pair<T, Int>>, said: T, none: T, say: (T) 
 /** Yes or no to one thing; what was said stays marked, and tapping it again takes it back. */
 @Composable
 private fun Answer(text: Int, said: Said, say: (Said) -> Unit) {
+    val question = stringResource(text)
+    val yes = stringResource(R.string.health_quiet_yes)
+    val no = stringResource(R.string.health_quiet_no)
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
-        Text(stringResource(text), style = MaterialTheme.typography.titleLarge, color = Look.tones.ink)
+        Text(question, style = MaterialTheme.typography.titleLarge, color = Look.tones.ink)
         Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            Big(stringResource(R.string.health_quiet_yes), { say(if (said == Said.YES) Said.NOT_SAID else Said.YES) }, Modifier.weight(1f), chosen = said == Said.YES)
-            Big(stringResource(R.string.health_quiet_no), { say(if (said == Said.NO) Said.NOT_SAID else Said.NO) }, Modifier.weight(1f), chosen = said == Said.NO)
+            // Moving by touch or by control, "Yes" alone would not say what it is the answer to.
+            Big(yes, { say(if (said == Said.YES) Said.NOT_SAID else Said.YES) }, Modifier.weight(1f), chosen = said == Said.YES, description = stringResource(R.string.health_quiet_answer_for, question, yes))
+            Big(no, { say(if (said == Said.NO) Said.NOT_SAID else Said.NO) }, Modifier.weight(1f), chosen = said == Said.NO, description = stringResource(R.string.health_quiet_answer_for, question, no))
         }
     }
 }
@@ -800,10 +896,11 @@ private fun End(model: QuietModel, attack: RunningAttack) {
     Frame(
         top = {
             Heading(stringResource(R.string.health_quiet_end_when))
-            model.failure?.let { Failed(it) }
+            model.failure?.let { Failed(it, model::dismissFailure) }
             if (!attack.endNeedsTime) Big(stringResource(R.string.health_quiet_over_now), { model.over(System.currentTimeMillis()) }, weight = Weight.Main)
             Big(stringResource(R.string.health_quiet_over_earlier), { model.pick = System.currentTimeMillis(); model.step = Step.EndTime })
-            Big(stringResource(R.string.health_quiet_over_waking), { model.over(System.currentTimeMillis()) })
+            // With no sign for hours, "now" would be a guess: the time is asked for here as well.
+            Big(stringResource(R.string.health_quiet_over_waking), { if (attack.endNeedsTime) { model.pick = System.currentTimeMillis(); model.step = Step.EndTime } else model.over(System.currentTimeMillis()) })
         },
         foot = { Big(stringResource(R.string.health_quiet_back), { model.step = Step.Main }, weight = Weight.Outline) },
     )
@@ -829,7 +926,7 @@ private fun TimePage(
     Frame(
         top = {
             Heading(title)
-            model.failure?.let { Failed(it) }
+            model.failure?.let { Failed(it, model::dismissFailure) }
             Text(
                 stamp(pick),
                 style = MaterialTheme.typography.displayMedium,
@@ -845,6 +942,11 @@ private fun TimePage(
                 Big(stringResource(R.string.health_quiet_quarter_later), { move(QUARTER) }, Modifier.weight(1f))
                 Big(stringResource(R.string.health_quiet_hour_later), { move(HOUR) }, Modifier.weight(1f))
             }
+            // An attack that was forgotten for days: an hour at a time would take dozens of taps.
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                Big(stringResource(R.string.health_quiet_day_earlier), { move(-DAY) }, Modifier.weight(1f))
+                Big(stringResource(R.string.health_quiet_day_later), { move(DAY) }, Modifier.weight(1f))
+            }
         },
         foot = {
             Big(stringResource(R.string.health_quiet_right_time), { onDone(pick) }, weight = Weight.Main)
@@ -859,12 +961,12 @@ private fun Ended(model: QuietModel, attack: RunningAttack, onClose: () -> Unit)
     Frame(
         top = {
             Text(
-                stringResource(R.string.health_quiet_ended_at, stamp(model.endedAt ?: attack.attack.end ?: attack.attack.start)),
+                endedText(model.endedAt ?: attack.attack.end ?: attack.attack.start),
                 style = MaterialTheme.typography.displaySmall,
                 color = Look.tones.ink,
                 modifier = Modifier.semantics { heading() },
             )
-            model.failure?.let { Failed(it) }
+            model.failure?.let { Failed(it, model::dismissFailure) }
             if (attack.asksEffect) EffectQuestion(model)
             Big(stringResource(R.string.health_quiet_close), onClose, weight = Weight.Main)
         },
@@ -881,7 +983,7 @@ private fun Who(model: QuietModel, onClose: () -> Unit) {
     Frame(
         top = {
             Heading(stringResource(R.string.health_quiet_who))
-            model.failure?.let { Failed(it) }
+            model.failure?.let { Failed(it, model::dismissFailure) }
             for (one in model.running) {
                 val name = model.name(one.person)
                 val since = sinceText(one.attack.start)
@@ -899,7 +1001,7 @@ private fun Idle(model: QuietModel, onClose: () -> Unit) {
     Frame(
         top = {
             Heading(stringResource(R.string.health_quiet_idle))
-            model.failure?.let { Failed(it) }
+            model.failure?.let { Failed(it, model::dismissFailure) }
             Big(stringResource(R.string.health_quiet_start), model::start, weight = Weight.Main)
         },
         foot = {

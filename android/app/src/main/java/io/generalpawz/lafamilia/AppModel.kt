@@ -19,6 +19,7 @@ import io.generalpawz.lafamilia.core.MeterInfo
 import io.generalpawz.lafamilia.core.NavModule
 import io.generalpawz.lafamilia.core.Status
 import io.generalpawz.lafamilia.core.navigation
+import io.generalpawz.lafamilia.platform.Attacks
 import io.generalpawz.lafamilia.platform.Push
 import io.generalpawz.lafamilia.platform.Reminders
 import io.generalpawz.lafamilia.platform.SyncWorker
@@ -160,6 +161,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         if (healthToo) it.allowHealthWipe()
         it.signOut()
         Push.stop(getApplication())
+        // The health data are gone from the phone, so is what the notification of an attack says of them.
+        Attacks.clear(getApplication())
         SyncWorker.cancel(getApplication())
     }
 
@@ -168,6 +171,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         run(Busy.Working) {
             it.forgetServer()
             Push.stop(getApplication())
+            Attacks.clear(getApplication())
         }
     }
 
@@ -327,6 +331,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
         val app = getApplication<LaFamiliaApp>()
         SyncWorker.schedule(app)
         lockHealth()
+        withContext(Dispatchers.IO) { app.core.healthBack() }
         try {
             coroutineScope {
                 launch { app.live.changes(withContext(Dispatchers.IO) { app.core }).collect { sync() } }
@@ -344,6 +349,8 @@ class AppModel(app: Application) : AndroidViewModel(app) {
             }
         } finally {
             left = SystemClock.elapsedRealtime()
+            // The core cannot lock on a timer: it learns when the app left, and the attack screen hides names two minutes later.
+            withContext(NonCancellable + Dispatchers.IO) { app.core.healthLeft(System.currentTimeMillis()) }
             // What is there now the person has had before them.
             withContext(NonCancellable) { quietly { core, space -> core.newsSeen(space, today()) } }
             if (_state.value.waiting > 0) SyncWorker.soon(app)

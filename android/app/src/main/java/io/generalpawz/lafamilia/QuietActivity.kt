@@ -31,14 +31,24 @@ class QuietActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
-        if (savedInstanceState == null) model.open(intent.getStringExtra(KEY), intent.getLongExtra(AT, 0L).takeIf { it > 0 })
+        // Not "when there is no saved state": after the process died Android brings the state back but the model is new, and the screen would stay black.
+        // A screen that comes back opens what it showed, and never begins an attack by itself.
+        if (!model.opened) {
+            val key = savedInstanceState?.getString(KEY) ?: intent.getStringExtra(KEY)
+            model.open(key, intent.getLongExtra(AT, 0L).takeIf { it > 0 && savedInstanceState == null }, intent.getBooleanExtra(END, false) && savedInstanceState == null, begin = savedInstanceState == null)
+        }
         setContent { QuietScreen(model, ::finish) }
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        model.open(intent.getStringExtra(KEY), intent.getLongExtra(AT, 0L).takeIf { it > 0 })
+        model.open(intent.getStringExtra(KEY), intent.getLongExtra(AT, 0L).takeIf { it > 0 }, intent.getBooleanExtra(END, false))
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        model.currentKey()?.let { outState.putString(KEY, it) }
     }
 
     override fun onResume() {
@@ -50,20 +60,23 @@ class QuietActivity : ComponentActivity() {
     companion object {
         private const val KEY = "key"
         private const val AT = "at"
+        private const val END = "end"
         private const val DIM = 0.2f
 
         /**
          * What opens the screen: the attack that [key] names, or with `null` the
          * person's own, which is begun if none is on. [at] is the moment of a tap
          * that could not be saved yet, so that it is the start of the attack.
+         * With [end] it opens on the page that asks how it ended.
          */
-        fun intent(context: Context, key: String?, at: Long? = null): Intent =
+        fun intent(context: Context, key: String?, at: Long? = null, end: Boolean = false): Intent =
             Intent(context, QuietActivity::class.java)
-                // Another key is another intent, also to Android.
-                .setAction("quiet:$key")
+                // Another key, or the end, is another intent, also to Android.
+                .setAction("quiet:$key" + if (end) ":end" else "")
                 .apply {
                     if (key != null) putExtra(KEY, key)
                     if (at != null) putExtra(AT, at)
+                    if (end) putExtra(END, true)
                 }
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
 
