@@ -19,6 +19,7 @@ import androidx.compose.material.icons.automirrored.filled.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Backpack
 import androidx.compose.material.icons.filled.Celebration
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Edit
@@ -79,7 +80,9 @@ import io.generalpawz.lafamilia.ui.kit.ListRow
 import io.generalpawz.lafamilia.ui.kit.LocalPageMargin
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.MainButton
+import io.generalpawz.lafamilia.ui.kit.Mood
 import io.generalpawz.lafamilia.ui.kit.Page
+import io.generalpawz.lafamilia.ui.kit.Pill
 import io.generalpawz.lafamilia.ui.kit.ProgressRing
 import io.generalpawz.lafamilia.ui.kit.RoundButton
 import io.generalpawz.lafamilia.ui.kit.Sheet
@@ -154,6 +157,14 @@ fun Shopping(scope: Scope, at: String?) {
                     modifier = Modifier.bleed(LocalPageMargin.current).padding(bottom = Space.m),
                 ) {
                     items(all, key = { it.id }) { each -> Choice(each.name, each.id == list.id, { scope.nav.start("lists_shopping"); scope.nav.open("lists_shopping", each.id) }) }
+                }
+            }
+        }
+        // In the shop the phone may have no network: what is typed is kept and goes on later, and this says so.
+        if (scope.state.online == false) {
+            item(key = "offline") {
+                Row(Modifier.fillMaxWidth().padding(bottom = Space.s)) {
+                    Pill(stringResource(R.string.shell_offline_short), Mood.Warn, icon = Icons.Filled.CloudOff)
                 }
             }
         }
