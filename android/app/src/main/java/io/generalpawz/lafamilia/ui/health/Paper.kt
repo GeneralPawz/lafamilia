@@ -118,7 +118,9 @@ private class Pages(val width: Float, val height: Float) {
     }
 
     /** Rows of cells in columns; the head is drawn again on every page. */
-    fun table(widths: List<Float>, head: List<String>, rows: List<List<String>>, plain: TextPaint, bold: TextPaint, strong: Set<Int> = emptySet()) {
+    fun table(designed: List<Float>, head: List<String>, rows: List<List<String>>, plain: TextPaint, bold: TextPaint, strong: Set<Int> = emptySet()) {
+        // The columns are drawn for the width of an A4 sheet and fitted to the one that was chosen, so nothing falls off a smaller one.
+        val widths = designed.map { it * inner / designed.sum() }
         fun row(cells: List<String>, paint: TextPaint, rule: Boolean) {
             val blocks = cells.mapIndexed { i, cell -> block(cell, if (i in strong && !rule) bold else paint, widths[i] - 6f) }
             val high = blocks.maxOf { it.height }.toFloat() + 5f
@@ -211,7 +213,7 @@ internal fun migrainePages(context: Context, report: MigraineReport, name: Strin
             listOf(150f, 45f, 45f, 75f, 70f, 60f, 70f),
             listOf(R.string.health_migraine_paper_medicines, R.string.health_migraine_paper_days, R.string.health_migraine_paper_doses, R.string.health_migraine_paper_answered, R.string.health_migraine_paper_free, R.string.health_migraine_paper_better, R.string.health_migraine_paper_none).map { s(it) },
             report.medicines.map { each ->
-                listOf(each.name, count(each.days), count(each.doses), "${each.effects.answered} / ${each.effects.alone}", count(each.effects.free), count(each.effects.better), count(each.effects.none))
+                listOf(each.name.ifEmpty { s(R.string.health_migraine_paper_no_name) }, count(each.days), count(each.doses), "${each.effects.answered} / ${each.effects.alone}", count(each.effects.free), count(each.effects.better), count(each.effects.none))
             },
             body, bold,
         )
@@ -242,12 +244,14 @@ internal fun migrainePages(context: Context, report: MigraineReport, name: Strin
                 val with = buildList {
                     val marks = listOf(line.aura to R.string.health_migraine_paper_aura, line.nausea to R.string.health_migraine_paper_nausea, line.light to R.string.health_migraine_paper_light, line.sound to R.string.health_migraine_paper_sound)
                     add(marks.filter { it.first == Said.YES }.joinToString(", ") { s(it.second) })
+                    // A "no" was an answer: it is not the same as an empty field, which the header calls not noted.
+                    marks.filter { it.first == Said.NO }.takeIf { it.isNotEmpty() }?.let { add(s(R.string.health_migraine_paper_said_no, it.joinToString(", ") { mark -> s(mark.second) })) }
                     if (line.triggers.isNotEmpty()) add(s(R.string.health_migraine_paper_triggers) + ": " + line.triggers.joinToString(", ") { healthText(context, "migraine_trigger", it) })
-                    if (line.note.isNotEmpty()) add("„${line.note}“")
+                    if (line.note.isNotEmpty()) add(s(R.string.health_migraine_paper_note, line.note))
                 }.filter { it.isNotEmpty() }
                 val doses = line.doses.map { dose ->
                     val at = Instant.ofEpochMilli(dose.at).atZone(ZoneId.of(dose.zone))
-                    listOfNotNull(listOf(dose.name, dose.dose).filter { it.isNotEmpty() }.joinToString(" "), at.format(clock), paperEffect(context, dose.effect)).joinToString(", ")
+                    listOfNotNull(listOf(dose.name, dose.dose).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { s(R.string.health_migraine_paper_no_name) }, at.format(clock), paperEffect(context, dose.effect)).joinToString(", ")
                 }
                 listOf(when_.joinToString("\n"), length, strength.joinToString("\n"), with.joinToString("\n"), doses.joinToString("\n"))
             },

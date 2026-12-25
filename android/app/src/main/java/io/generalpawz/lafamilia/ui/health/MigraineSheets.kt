@@ -21,6 +21,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -74,7 +76,10 @@ private fun SaidRow(label: String, value: Said, onChange: (Said) -> Unit) {
     Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         Text(label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
         for ((answer, text) in listOf(Said.YES to R.string.health_migraine_yes, Said.NO to R.string.health_migraine_no)) {
-            Choice(stringResource(text), value == answer, { onChange(if (value == answer) Said.NOT_SAID else answer) }, Modifier.heightIn(min = 48.dp))
+            val word = stringResource(text)
+            // By touch or by control, "Yes" alone would not say to what.
+            val whole = stringResource(R.string.health_quiet_answer_for, label, word)
+            Choice(word, value == answer, { onChange(if (value == answer) Said.NOT_SAID else answer) }, Modifier.heightIn(min = 48.dp).semantics { contentDescription = whole })
         }
     }
 }
@@ -210,13 +215,14 @@ fun AttackSheet(
 /** `Ibuprofen 400 mg · Besser`: what a dose is, for a row that already has its time. */
 @Composable
 internal fun doseLine(dose: MigraineDoseInfo): String = listOfNotNull(
-    listOf(dose.name, dose.dose).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { null }, effectText(dose.effect),
+    // A dose noted without a name says so: its name is still to be added.
+    listOf(dose.name, dose.dose).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { stringResource(R.string.health_migraine_paper_no_name) }, effectText(dose.effect),
 ).joinToString(" · ")
 
 /** `heute, 14:30 · Ibuprofen 400 mg · Besser` */
 @Composable
 private fun doseText(dose: MigraineDoseInfo): String = listOfNotNull(
-    momentText(dose.at), listOf(dose.name, dose.dose).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { null }, effectText(dose.effect),
+    momentText(dose.at), listOf(dose.name, dose.dose).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { stringResource(R.string.health_migraine_paper_no_name) }, effectText(dose.effect),
 ).joinToString(" · ")
 
 @Composable

@@ -26,6 +26,7 @@ import io.generalpawz.lafamilia.ui.kit.SwitchLine
 import io.generalpawz.lafamilia.ui.member
 import io.generalpawz.lafamilia.ui.loaded
 import java.time.LocalDate
+import java.time.YearMonth
 import kotlinx.coroutines.launch
 
 /** What goes on paper: how many months, and what is left out unless asked for. Both extras start off each time. */
@@ -43,7 +44,8 @@ fun PrintSheet(scope: Scope, person: String, onDismiss: () -> Unit) {
         onSave = {
             work.launch {
                 val to = LocalDate.now()
-                val from = to.minusMonths(months.toLong()).plusDays(1)
+                // Whole months: the rows of the page count a month as a whole, so the range must not cut the first one.
+                val from = YearMonth.from(to).minusMonths(months - 1L).atDay(1)
                 val report = scope.model.read { core, _ -> core.migraineReport(person, from.toString(), to.toString(), System.currentTimeMillis(), here(), notes, cycle && holdsCycle) }
                 if (report != null) printMigraine(context, report, name)
                 onDismiss()

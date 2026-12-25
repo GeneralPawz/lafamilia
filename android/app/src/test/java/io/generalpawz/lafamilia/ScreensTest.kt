@@ -29,6 +29,7 @@ import io.generalpawz.lafamilia.ui.health.diaryOf
 import io.generalpawz.lafamilia.ui.kit.PHOTO_WAITS
 import java.io.File
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
@@ -279,17 +280,40 @@ class ScreensTest {
     /** The summary's pages, drawn on this machine as the printer would get them. */
     @Test fun migraineSummary() = shot("health-migraine-paper", route = "health_migraine") {
         migraineLived()
-        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val report = summaryReport()
+        // The range starts on the first of a month, so that the rows of the months add up to the figures above them.
+        assertEquals(report.attacks, report.months.sumOf { it.attacks })
+        assertEquals(report.painkillerDays, report.months.sumOf { it.painkillerDays })
+        draw(report, 595f, 842f, "health-migraine-paper")
+    }
+
+    /** A smaller sheet: the columns are fitted to it, nothing falls off at the right. */
+    @Test fun migraineSummaryOnA5() = shot("health-migraine-paper-a5", route = "health_migraine") {
+        migraineLived()
+        draw(summaryReport(), 420f, 595f, "health-migraine-paper-a5")
+    }
+
+    private fun summaryReport(): io.generalpawz.lafamilia.core.MigraineReport {
         val today = java.time.LocalDate.now()
-        val report = DemoApp.demo.migraineReport("ada", today.minusMonths(6).plusDays(1).toString(), today.toString(), System.currentTimeMillis(), java.time.ZoneId.systemDefault().id, true, true)
-        val pages = io.generalpawz.lafamilia.ui.health.migrainePages(context, report, "Ada", 595f, 842f)
+        val zone = java.time.ZoneId.systemDefault().id
+        // A dose whose name is for later, as the quiet screen notes it when names are hidden.
+        kotlinx.coroutines.runBlocking {
+            DemoApp.demo.saveMigraineDose("ada", io.generalpawz.lafamilia.core.MigraineDoseDraft("", "", "", "", true, System.currentTimeMillis() - 2 * 86_400_000L, zone, io.generalpawz.lafamilia.core.Effect.NOT_SAID))
+        }
+        val from = java.time.YearMonth.from(today).minusMonths(5).atDay(1)
+        return DemoApp.demo.migraineReport("ada", from.toString(), today.toString(), System.currentTimeMillis(), zone, true, true)
+    }
+
+    private fun draw(report: io.generalpawz.lafamilia.core.MigraineReport, width: Float, height: Float, name: String) {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val pages = io.generalpawz.lafamilia.ui.health.migrainePages(context, report, "Ada", width, height)
         pages.forEachIndexed { index, draw ->
-            val picture = android.graphics.Bitmap.createBitmap(1190, 1684, android.graphics.Bitmap.Config.ARGB_8888)
+            val picture = android.graphics.Bitmap.createBitmap((width * 2).toInt(), (height * 2).toInt(), android.graphics.Bitmap.Config.ARGB_8888)
             val canvas = android.graphics.Canvas(picture)
             canvas.drawColor(android.graphics.Color.WHITE)
             canvas.scale(2f, 2f)
             draw(canvas)
-            File(System.getProperty("lafamilia.shots")!!, "health-migraine-paper-${index + 1}.png").also { it.parentFile!!.mkdirs() }.outputStream().use { picture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            File(System.getProperty("lafamilia.shots")!!, "$name-${index + 1}.png").also { it.parentFile!!.mkdirs() }.outputStream().use { picture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
         }
     }
     @Test fun medication() = shot("health-medication", route = "health_illness") { openHealth(); tap("Medikament hinzu"); see("Wen erinnern") }

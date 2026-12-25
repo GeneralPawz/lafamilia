@@ -153,7 +153,7 @@ fun Migraine(scope: Scope, at: String?) {
     var older by remember { mutableStateOf(false) }
     val kept = (diary as? Diary.Kept)?.overview
     val write = kept?.canWrite ?: (chosen.person?.canTurnOn ?: (whose.id == me))
-    val titles = listOf(R.string.health_migraine_unended, R.string.health_migraine_attacks_month, R.string.health_migraine_pills_month, R.string.health_migraine_triggers_title, R.string.health_migraine_latest, R.string.health_migraine_medicines).map { stringResource(it) }
+    val titles = listOf(if (write) R.string.health_migraine_unended else R.string.health_migraine_unended_read, R.string.health_migraine_attacks_month, R.string.health_migraine_pills_month, R.string.health_migraine_triggers_title, R.string.health_migraine_latest, R.string.health_migraine_medicines).map { stringResource(it) }
     val begin = {
         var key: String? = null
         scope.model.change(onDone = { QuietActivity.open(context, key) }) { core, _ -> key = core.migraineStart(whose.id, System.currentTimeMillis(), here(), false) }
@@ -207,7 +207,7 @@ fun Migraine(scope: Scope, at: String?) {
         }
         if (kept.unended.isNotEmpty()) {
             section(titles[0])
-            item(key = "unended-text") { Text(stringResource(R.string.health_migraine_unended_text), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft, modifier = Modifier.fillMaxWidth().padding(bottom = Space.s, start = Space.xs)) }
+            item(key = "unended-text") { Text(stringResource(if (write) R.string.health_migraine_unended_text else R.string.health_migraine_unended_read_text), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft, modifier = Modifier.fillMaxWidth().padding(bottom = Space.s, start = Space.xs)) }
             group(kept.unended, key = { "unended-${it.id}" }) { each, shape ->
                 AttackRow(each, shape, onClick = if (write) ({ open = Open.Attack(each, null) }) else null)
             }
