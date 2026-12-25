@@ -294,7 +294,7 @@ class SensorTest : Phone() {
     @Test
     fun o_anAddressFromTheShareMenuFillsTheRecipePageAndOpensTheRecipe() {
         core.setHealthPrefs(HealthPrefs(false, false))
-        share("Schau mal, so gut: https://rezepte.example.org/linsensuppe (und viel Spaß)")
+        share("Schau mal, so gut: (https://rezepte.example.org/linsensuppe), viel Spaß")
         see(text("Rezept holen"))
         // The address, and only the address, in the field.
         see(By.text("https://rezepte.example.org/linsensuppe"))
@@ -306,13 +306,13 @@ class SensorTest : Phone() {
     }
 
     @Test
-    fun p_aTextWithoutAnAddressIsNotTakenForARecipe() {
+    fun p_aTextWithoutAnAddressIsAnswered() {
         core.setHealthPrefs(HealthPrefs(false, false))
         share("Milch, Eier und Butter besorgen")
-        see(By.desc("Menü"))
+        see(text("Im geteilten Text steht keine Internetadresse"))
+        see(text("Selbst aufschreiben"))
         SystemClock.sleep(1_000)
         shot("p1-plain-text")
-        assertTrue("a plain text opened the recipe page", !device.hasObject(text("Rezept holen")))
     }
 
     private companion object {

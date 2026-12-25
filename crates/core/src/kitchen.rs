@@ -1589,6 +1589,33 @@ impl Core {
     }
 }
 
+/// The first web address in a text that another app shared, without what the
+/// sentence puts around it; nothing when there is none.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn shared_address(text: String) -> Option<String> {
+    let start = ["https://", "http://"]
+        .iter()
+        .filter_map(|scheme| text.find(scheme))
+        .min()?;
+    let mut address = text[start..].split_whitespace().next()?;
+    loop {
+        let last = address.chars().last()?;
+        let of_the_sentence = match last {
+            '.' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | '>' | '…' | '“' | '”' | '’' | '«'
+            | '»' => true,
+            // A bracket that the address itself opened belongs to it.
+            ')' => address.matches('(').count() < address.matches(')').count(),
+            ']' => address.matches('[').count() < address.matches(']').count(),
+            _ => false,
+        };
+        if !of_the_sentence {
+            break;
+        }
+        address = &address[..address.len() - last.len_utf8()];
+    }
+    (!address.ends_with("//")).then(|| address.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1627,5 +1654,29 @@ mod tests {
         }
         assert_eq!(secure("ftp://example.com/"), Err(CoreError::BadAddress));
         assert_eq!(secure("not an address"), Err(CoreError::BadAddress));
+    }
+}
+
+#[cfg(test)]
+mod shared_tests {
+    use super::shared_address;
+
+    #[test]
+    fn an_address_is_taken_out_of_its_sentence() {
+        let found = |text: &str| shared_address(text.to_owned());
+        assert_eq!(
+            found("So gut (https://x.org/suppe)!").as_deref(),
+            Some("https://x.org/suppe")
+        );
+        assert_eq!(
+            found("https://x.org/Suppe_(Linsen), probier das").as_deref(),
+            Some("https://x.org/Suppe_(Linsen)")
+        );
+        assert_eq!(
+            found("„https://x.org/a?b=c“").as_deref(),
+            Some("https://x.org/a?b=c")
+        );
+        assert_eq!(found("Milch und Brot"), None);
+        assert_eq!(found("https://"), None);
     }
 }

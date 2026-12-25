@@ -57,6 +57,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import io.generalpawz.lafamilia.MainActivity
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.AmountView
 import io.generalpawz.lafamilia.core.IngredientDraft
@@ -462,7 +463,7 @@ fun RecipeSheet(scope: Scope, draft: RecipeDraft?, above: (@Composable () -> Uni
 fun Import(scope: Scope, at: String?) {
     val context = LocalContext.current
     val coroutines = rememberCoroutineScope()
-    var address by rememberSaveable { mutableStateOf(at.orEmpty()) }
+    var address by rememberSaveable { mutableStateOf(at?.takeIf { it != MainActivity.NO_ADDRESS }.orEmpty()) }
     var busy by remember { mutableStateOf(false) }
     var found by remember { mutableStateOf<RecipeDraft?>(null) }
     fun fetch() {
@@ -475,6 +476,7 @@ fun Import(scope: Scope, at: String?) {
     Page(stringResource(R.string.kitchen_import_title), subtitle = stringResource(R.string.kitchen_import_text)) {
         item(key = "address") {
             Column(Modifier.padding(top = Space.m), verticalArrangement = Arrangement.spacedBy(Space.m)) {
+                if (at == MainActivity.NO_ADDRESS && address.isBlank()) Text(stringResource(R.string.kitchen_import_no_address), style = MaterialTheme.typography.bodyLarge, color = Look.tones.ink)
                 Field(
                     address, { address = it }, stringResource(R.string.kitchen_address), keyboard = KeyboardType.Uri, enabled = !busy && scope.canEdit,
                     onEnter = { if (address.isNotBlank()) fetch() },
