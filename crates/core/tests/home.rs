@@ -204,6 +204,22 @@ fn doors_windows_and_furniture_follow_their_room() {
         .unwrap();
     let placed = home.room(&room).furniture.remove(0);
     assert_eq!((placed.x, placed.y, placed.width), (275, 225, 200));
+    // Two quick taps count twice, whatever the screen showed in between.
+    for _ in 0..2 {
+        home.core.turn_furniture(space(), sofa.clone(), 45).unwrap();
+        home.core
+            .widen_opening(space(), window.clone(), 10)
+            .unwrap();
+    }
+    assert_eq!(home.room(&room).furniture[0].turn, 90);
+    assert_eq!(
+        home.room(&room).openings[0].width,
+        left.openings[0].width + 20
+    );
+    home.core
+        .turn_furniture(space(), sofa.clone(), 300)
+        .unwrap();
+    assert_eq!(home.room(&room).furniture[0].turn, 30);
     home.core
         .set_furniture(
             space(),

@@ -816,6 +816,32 @@ impl Core {
         )
     }
 
+    /// Makes a door or a window wider by so much, or narrower: from what it
+    /// is now, so that two quick taps count twice.
+    pub fn widen_opening(&self, space: String, opening: String, by: i32) -> Result<(), CoreError> {
+        let record = self.one(&space, OPENING, &opening)?;
+        let now = |field: &str| int(&record, field).ok_or_else(|| no_such(OPENING));
+        let (wall, at, width) = (now("wall")?, now("at")?, now("width")?);
+        let wall = u32::try_from(wall).map_err(|_| no_such(OPENING))?;
+        self.set_opening(space, opening, wall, at, width.saturating_add(by))
+    }
+
+    /// Turns a piece of furniture by so many degrees from how it stands now.
+    pub fn turn_furniture(
+        &self,
+        space: String,
+        furniture: String,
+        by: i32,
+    ) -> Result<(), CoreError> {
+        let record = self.one(&space, FURNITURE, &furniture)?;
+        let turn = int(&record, "turn").unwrap_or(0).saturating_add(by);
+        self.put(
+            &space,
+            &furniture,
+            vec![("turn", json!(turn.rem_euclid(360)))],
+        )
+    }
+
     /// Puts a piece of furniture of one of [`furniture_shapes`] into the
     /// middle of a room and returns its id.
     pub fn add_furniture(

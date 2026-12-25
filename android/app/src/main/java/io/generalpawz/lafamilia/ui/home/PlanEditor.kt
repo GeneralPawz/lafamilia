@@ -698,7 +698,7 @@ private fun Actions(
         is Selection.Opening -> {
             val opening = room?.openings?.firstOrNull { it.id == chosen.id }
             fun widen(by: Int) {
-                opening?.let { change(null, {}) { core, space -> core.setOpening(space, it.id, it.wall, it.at, it.width + by) } }
+                opening?.let { change(null, {}) { core, space -> core.widenOpening(space, it.id, by) } }
             }
             val name = stringResource(if (opening?.kind == OpeningType.WINDOW) R.string.home_window else R.string.home_door)
             val deleted = stringResource(R.string.shell_deleted, name)
@@ -712,7 +712,7 @@ private fun Actions(
             val deleted = stringResource(R.string.shell_deleted, name)
             Action(Icons.Filled.Inventory2, stringResource(R.string.stock_contents)) { onContents(chosen.id) }
             Action(Icons.AutoMirrored.Filled.RotateRight, stringResource(R.string.home_turn)) {
-                thing?.let { change(null, {}) { core, space -> core.setFurniture(space, it.copy(turn = it.turn + 45)) } }
+                thing?.let { change(null, {}) { core, space -> core.turnFurniture(space, it.id, 45) } }
             }
             Action(Icons.Filled.Tune, stringResource(R.string.home_properties), onClick = onProperties)
             Action(Icons.Filled.DeleteOutline, stringResource(R.string.shell_delete)) { delete(deleted, chosen.id) }
