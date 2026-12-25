@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.MedicalInformation
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.MonitorHeart
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.ProductionQuantityLimits
@@ -94,6 +95,7 @@ fun navIcon(id: String): ImageVector = when (id) {
     "health_fitness" -> Icons.Filled.FitnessCenter
     "health_illness" -> Icons.Filled.Medication
     "health_cycle" -> Icons.Filled.WaterDrop
+    "health_migraine" -> Icons.Filled.Psychology
     "health_emergency" -> Icons.Filled.MedicalInformation
     "family" -> Icons.Filled.Groups
     "family_members" -> Icons.Filled.People

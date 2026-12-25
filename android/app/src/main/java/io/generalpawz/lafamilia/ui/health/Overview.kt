@@ -35,6 +35,7 @@ fun HealthOverview(scope: Scope, open: HealthState.Unlocked) {
     val fitness = scope.loaded { core, _ -> core.fitnessOverview(me, today(), here()) }
     val illness = scope.loaded { core, _ -> core.illnessOverview(me, today(), here()) }
     val cycle = scope.loaded { core, _ -> core.cycleOverview(me, today()) }
+    val migraine = scope.loaded { core, _ -> core.diaryOf(me) }
     val vaults = scope.loaded { core, _ -> core.healthVaults() }.orEmpty()
     val doses = stringResource(R.string.health_doses)
     val areas = stringResource(R.string.health_areas)
@@ -84,7 +85,7 @@ fun HealthOverview(scope: Scope, open: HealthState.Unlocked) {
                 supporting = fitness?.let {
                     if (it.weekMinutes == 0u) stringResource(R.string.health_week_none) else stringResource(R.string.health_week_minutes, minutesText(it.weekMinutes.toInt()))
                 },
-                shape = groupShape(0, 3), leading = { Badge(areaIcon(HealthArea.FITNESS)) }, onClick = { scope.nav.open("health_fitness") },
+                shape = groupShape(0, 4), leading = { Badge(areaIcon(HealthArea.FITNESS)) }, onClick = { scope.nav.open("health_fitness") },
             )
         }
         item(key = "illness") {
@@ -98,17 +99,32 @@ fun HealthOverview(scope: Scope, open: HealthState.Unlocked) {
                     illness.medications.isNotEmpty() -> pluralStringResource(R.plurals.health_medications_count, illness.medications.size, illness.medications.size.toString())
                     else -> stringResource(R.string.health_nothing_noted)
                 },
-                shape = groupShape(1, 3), leading = { Badge(areaIcon(HealthArea.ILLNESS)) }, onClick = { scope.nav.open("health_illness") }, modifier = Modifier.padding(top = 3.dp),
+                shape = groupShape(1, 4), leading = { Badge(areaIcon(HealthArea.ILLNESS)) }, onClick = { scope.nav.open("health_illness") }, modifier = Modifier.padding(top = 3.dp),
             )
         }
         item(key = "cycle") {
             ListRow(
                 areaName(HealthArea.CYCLE),
                 supporting = cycle?.let { if (it.enabled) forecastText(it) else stringResource(R.string.health_cycle_is_off) },
-                shape = groupShape(2, 3), leading = { Badge(areaIcon(HealthArea.CYCLE)) }, onClick = { scope.nav.open("health_cycle") }, modifier = Modifier.padding(top = 3.dp),
+                shape = groupShape(2, 4), leading = { Badge(areaIcon(HealthArea.CYCLE)) }, onClick = { scope.nav.open("health_cycle") }, modifier = Modifier.padding(top = 3.dp),
             )
         }
-        val others = vaults.filter { it.personId != me && it.area != null && it.area != HealthArea.MIGRAINE && it.problem != HealthProblem.NOT_ALLOWED }.groupBy { it.personId }.toList()
+        item(key = "migraine") {
+            val kept = (migraine as? Diary.Kept)?.overview
+            val running = kept?.running?.firstOrNull()
+            ListRow(
+                areaName(HealthArea.MIGRAINE),
+                supporting = when {
+                    migraine == null -> null
+                    kept == null || !kept.enabled -> stringResource(R.string.health_migraine_is_off)
+                    running != null -> sinceText(running.attack.start)
+                    kept.attacks.isNotEmpty() -> kept.attacks.first().let { momentText(it.start) }
+                    else -> stringResource(R.string.health_nothing_noted)
+                },
+                shape = groupShape(3, 4), leading = { Badge(areaIcon(HealthArea.MIGRAINE)) }, onClick = { scope.nav.open("health_migraine") }, modifier = Modifier.padding(top = 3.dp),
+            )
+        }
+        val others = vaults.filter { it.personId != me && it.area != null && it.problem != HealthProblem.NOT_ALLOWED }.groupBy { it.personId }.toList()
         if (others.isNotEmpty()) section(shared)
         group(others, key = { it.first }) { (person, theirs), shape ->
             val seen = theirs.mapNotNull { it.area }.map { if (it == HealthArea.CYCLE_FORECAST) HealthArea.CYCLE else it }.distinct().sorted()
@@ -116,7 +132,7 @@ fun HealthOverview(scope: Scope, open: HealthState.Unlocked) {
                 theirs.first().name, supporting = seen.map { areaName(it) }.joinToString(", "), shape = shape, leading = { Avatar(theirs.first().name, person) },
                 onClick = {
                     scope.nav.whose = person
-                    scope.nav.open(when (seen.first()) { HealthArea.FITNESS -> "health_fitness"; HealthArea.ILLNESS -> "health_illness"; else -> "health_cycle" })
+                    scope.nav.open(when (seen.first()) { HealthArea.FITNESS -> "health_fitness"; HealthArea.ILLNESS -> "health_illness"; HealthArea.MIGRAINE -> "health_migraine"; else -> "health_cycle" })
                 },
             )
         }

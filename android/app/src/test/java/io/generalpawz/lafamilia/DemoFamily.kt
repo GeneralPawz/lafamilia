@@ -238,6 +238,7 @@ fun fillHealth(core: Core) = runBlocking {
     for ((start, length) in listOf(-129L to 5, -101L to 5, -72L to 6, -45L to 5, -16L to 5)) {
         for (day in 0 until length) core.saveCycleDay(me, CycleDayDraft(today.plusDays(start + day).toString(), listOf(3, 4, 4, 3, 2, 1)[day].toUByte(), null, null, null, null, null, null))
     }
+    fillMigraine(core, me)
 }
 
 /** The app with a core that a test chose. */

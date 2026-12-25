@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.MeetingRoom
 import androidx.compose.material.icons.filled.MonitorWeight
 import androidx.compose.material.icons.filled.ShoppingCart
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Sick
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.TaskAlt
@@ -41,6 +42,7 @@ import io.generalpawz.lafamilia.ui.calendar.EventEditor
 import io.generalpawz.lafamilia.ui.family.ContactSheet
 import io.generalpawz.lafamilia.ui.family.DocumentSheet
 import io.generalpawz.lafamilia.ui.family.NoteSheet
+import io.generalpawz.lafamilia.ui.health.AttackSheet
 import io.generalpawz.lafamilia.ui.health.CycleDaySheet
 import io.generalpawz.lafamilia.ui.health.EpisodeSheet
 import io.generalpawz.lafamilia.ui.health.MedicationSheet
@@ -99,6 +101,7 @@ private val HealthKinds = listOf(
     Kind("medication", "health", R.string.health_medication, Icons.Filled.Medication),
     Kind("visit", "health", R.string.health_visit, Icons.Filled.MedicalServices),
     Kind("vaccination", "health", R.string.health_vaccination, Icons.Filled.Vaccines),
+    Kind("attack", "health", R.string.health_migraine_attack, Icons.Filled.Psychology),
 )
 
 /** What is most likely meant on a screen when somebody taps New. */
@@ -116,6 +119,7 @@ fun kindFor(scope: Scope, section: String): String = when (section) {
     "home_manual" -> "manual"
     "health_illness" -> "episode"
     "health_cycle" -> "cycle"
+    "health_migraine" -> "attack"
     else -> when (scope.state.moduleOf(section)) {
         "tasks" -> "task"
         "calendar" -> "event"
@@ -180,6 +184,7 @@ fun AddSheet(scope: Scope, kind: String) {
             "visit" -> VisitSheet(scope, person, "", null, chooser, close)
             "vaccination" -> VaccinationSheet(scope, person, null, chooser, close)
             "cycle" -> CycleDaySheet(scope, person, today(), close)
+            "attack" -> AttackSheet(scope, person, null, null, chooser, close)
         }
     }
 }

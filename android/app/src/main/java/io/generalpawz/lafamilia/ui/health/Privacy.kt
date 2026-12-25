@@ -13,6 +13,7 @@ import androidx.compose.material.icons.filled.FamilyRestroom
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Healing
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.PhonelinkSetup
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -65,7 +66,7 @@ import io.generalpawz.lafamilia.ui.member
 import kotlinx.coroutines.launch
 
 /** The areas a person shares one by one. The forecast belongs to the cycle. */
-internal val Areas = listOf(HealthArea.FITNESS, HealthArea.ILLNESS, HealthArea.CYCLE)
+internal val Areas = listOf(HealthArea.FITNESS, HealthArea.ILLNESS, HealthArea.CYCLE, HealthArea.MIGRAINE)
 
 @Composable
 internal fun areaName(area: HealthArea): String = stringResource(
@@ -81,7 +82,7 @@ internal fun areaIcon(area: HealthArea): ImageVector = when (area) {
     HealthArea.FITNESS -> Icons.Filled.FitnessCenter
     HealthArea.ILLNESS -> Icons.Filled.Healing
     HealthArea.CYCLE, HealthArea.CYCLE_FORECAST -> Icons.Filled.WaterDrop
-    HealthArea.MIGRAINE -> Icons.Filled.Healing
+    HealthArea.MIGRAINE -> Icons.Filled.Psychology
 }
 
 /** How much of an area somebody sees. */
@@ -191,7 +192,8 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
         val owners = vaults.filter { it.canWrite && it.area != null }.map { it.personId }.distinct().sortedByDescending { it == me }
         for (owner in owners) {
             section(if (owner == me) yours else vaults.first { it.personId == owner }.name, key = owner)
-            group(Areas, key = { "$owner$it" }) { area, shape ->
+            // A person set up before the diary came may not have its vault yet; turning it on on its page makes it.
+            group(Areas.filter { area -> area != HealthArea.MIGRAINE || vaults.any { it.personId == owner && it.area == area } }, key = { "$owner$it" }) { area, shape ->
                 val readers = seers(vaults, members, owner, area, me).filter { it.sees != Sees.Nothing && it.personId != owner }
                 ListRow(
                     areaName(area),

@@ -87,6 +87,7 @@ import io.generalpawz.lafamilia.ui.health.Fitness
 import io.generalpawz.lafamilia.ui.health.HealthDoor
 import io.generalpawz.lafamilia.ui.health.HealthOverview
 import io.generalpawz.lafamilia.ui.health.Illness
+import io.generalpawz.lafamilia.ui.health.Migraine
 import io.generalpawz.lafamilia.ui.health.Privacy
 import io.generalpawz.lafamilia.ui.home.Maintenance
 import io.generalpawz.lafamilia.ui.home.Manual
@@ -244,6 +245,7 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
                 section == "health_fitness" -> Fitness(scope)
                 section == "health_illness" -> Illness(scope, at = argument)
                 section == "health_cycle" -> Cycle(scope)
+                section == "health_migraine" -> Migraine(scope, at = argument)
                 argument == "privacy" -> Privacy(scope, open.readersChecked)
                 else -> HealthOverview(scope, open)
             }

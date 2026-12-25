@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Event
@@ -17,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.HealthArea
@@ -71,10 +73,13 @@ internal fun MomentLine(at: Long, onChange: (Long) -> Unit) {
     var picking by remember { mutableStateOf<String?>(null) }
     val moment = momentOf(at)
     val time = "%02d:%02d".format(moment.hour, moment.minute)
-    Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-        PickLine(Icons.Filled.Event, "", dayText(moment.toLocalDate().toString()), { picking = "day" }, Modifier.weight(1f))
-        PickLine(Icons.Filled.Schedule, "", timeText(time), { picking = "time" }, Modifier.weight(1f))
+    // At large type the two do not fit beside each other: the day would be cut.
+    val stacked = LocalDensity.current.fontScale > 1.3f
+    val line: @Composable (Modifier) -> Unit = { modifier ->
+        PickLine(Icons.Filled.Event, "", dayText(moment.toLocalDate().toString()), { picking = "day" }, modifier)
+        PickLine(Icons.Filled.Schedule, "", timeText(time), { picking = "time" }, modifier)
     }
+    if (stacked) Column(verticalArrangement = Arrangement.spacedBy(Space.s)) { line(Modifier) } else Row(horizontalArrangement = Arrangement.spacedBy(Space.m)) { line(Modifier.weight(1f)) }
     when (picking) {
         "day" -> DayPicker(moment.toLocalDate().toString(), { picking = null }) { day -> onChange(millisOf(LocalDate.parse(day).atTime(moment.toLocalTime()))) }
         "time" -> ClockPicker(time, { picking = null }) { picked -> onChange(millisOf(moment.toLocalDate().atTime(LocalTime.parse(picked)))) }
