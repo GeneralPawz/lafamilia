@@ -399,7 +399,8 @@ fun shellProblem(state: UiState): String? = when (val error = state.error) {
             HealthProblem.MISSING -> R.string.health_problem_missing
             HealthProblem.UNTRUSTED -> R.string.health_problem_untrusted
             HealthProblem.LOCKED, HealthProblem.UNREADABLE -> R.string.health_problem_unreadable
-            HealthProblem.NOT_SET_UP, HealthProblem.ALREADY_SET_UP, HealthProblem.NO_KEYS -> R.string.health_problem_keys
+            HealthProblem.ALREADY_SET_UP -> R.string.health_set_up_elsewhere
+            HealthProblem.NOT_SET_UP, HealthProblem.NO_KEYS -> R.string.health_problem_keys
         },
     )
     is CoreException.Server -> when (error.code) {
@@ -407,6 +408,7 @@ fun shellProblem(state: UiState): String? = when (val error = state.error) {
         "forbidden" -> stringResource(R.string.shell_not_allowed)
         "last_admin" -> stringResource(R.string.shell_last_admin)
         "vaults_left_behind" -> stringResource(R.string.health_left_behind)
+        "vaults_exist" -> stringResource(R.string.health_set_up_elsewhere)
         "erased" -> stringResource(R.string.health_erased)
         else -> stringResource(R.string.app_error_generic, "${error.status} ${error.code}")
     }

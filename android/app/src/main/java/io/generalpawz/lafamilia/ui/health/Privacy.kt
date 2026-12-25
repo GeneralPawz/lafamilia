@@ -266,8 +266,9 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
         Sheet(stringResource(R.string.health_forget), onDismiss = { forgetting = null }, save = stringResource(R.string.health_forget), onSave = {
             forgetting = null
             scope.model.follow { core, _ ->
-                core.healthForgetVaults(vault.personId)
+                // The person first: then what they show next is looked at afresh.
                 if (person) core.healthForgetPerson(vault.personId)
+                core.healthForgetVaults(vault.personId)
             }
         }) {
             Text(stringResource(R.string.health_forget_text), style = MaterialTheme.typography.bodyLarge)

@@ -28,8 +28,10 @@ wall shows the day in two columns.
 Everything works without a network and syncs when the server is in reach.
 
 **State:** early, and not released yet. The Android app and the server do
-the above; health records, sealed so that the server cannot read them, are
-being built. The iPhone app comes later, on the same core. The
+the above. Health records, sealed so that the server cannot read them, work
+too, but their review is still going on
+([#39](https://github.com/GeneralPawz/lafamilia/issues/39)): do not rely on
+them yet when the server is restored from a backup. The iPhone app comes later, on the same core. The
 [issues](https://github.com/GeneralPawz/lafamilia/issues) say what is next.
 
 ## How it is built

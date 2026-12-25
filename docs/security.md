@@ -124,6 +124,9 @@ run it whom you would also hand your family calendar to.
 - **One stolen phone** cannot be shut out of health alone: the key belongs to
   the person, not to the device. Start over with a new key if a phone was
   stolen unlocked.
+- **Restoring a server that has health records** is under repair
+  (issue #39): a removed reader can come back with the old state, and a phone
+  may need the area shared or un-shared by hand before it goes on.
 - The project has not been audited by an outside party.
 
 ## Reporting a problem
