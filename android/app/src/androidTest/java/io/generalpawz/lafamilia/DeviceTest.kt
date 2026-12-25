@@ -1,12 +1,16 @@
 package io.generalpawz.lafamilia
 
+import android.app.KeyguardManager
 import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetHostView
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
 import android.graphics.Point
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
 import android.view.Gravity
@@ -35,6 +39,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.FixMethodOrder
 import org.junit.Test
@@ -184,12 +189,24 @@ class DeviceTest {
         SystemClock.sleep(1_500)
         val turned = picture("c2-turned")
         assertTrue("the view did not turn", differs(before, turned) > 0.02)
+        assertTrue("the rooms are black", black(before) < 0.02)
         val resting = idle()
         device.pressHome()
         val behind = idle()
         note("3D resting $resting% behind $behind%")
         assertTrue("the 3D view uses $behind % of a processor in the background", behind < 5)
         assertTrue("the 3D view uses $resting % of a processor while nothing moves", resting < 40)
+    }
+
+    /** The part of the picture's middle that is as good as black: shade is never that dark here. */
+    private fun black(a: Bitmap): Double {
+        var dark = 0
+        var all = 0
+        for (x in a.width / 8 until a.width * 7 / 8 step 7) for (y in a.height / 5 until a.height * 3 / 4 step 7) {
+            all++
+            if (Color.luminance(a.getPixel(x, y)) < 0.021f) dark++
+        }
+        return dark.toDouble() / all
     }
 
     /** The part of the picture's middle that is another colour. */
@@ -260,22 +277,45 @@ class DeviceTest {
 
     @Test
     fun e_whatALockedPhoneShows() {
+        // It sets a screen lock: never on somebody's phone.
+        assumeTrue(Build.HARDWARE == "ranchu")
         core.setHealthPrefs(HealthPrefs(true, true))
         startAttack(core, 125, 1)
         Reminders.plan(context, core)
-        device.sleep()
-        SystemClock.sleep(1_500)
-        device.wakeUp()
-        SystemClock.sleep(1_500)
-        shot("f1-locked")
-        shell("wm dismiss-keyguard")
+        // The phone shows as much as a phone can be set to show.
+        shell("settings put secure lock_screen_show_notifications 1")
+        shell("settings put secure lock_screen_allow_private_notifications 1")
+        shell("settings put secure lock_screen_show_silent_notifications 1")
+        shell("locksettings set-pin $PIN")
+        try {
+            device.sleep()
+            SystemClock.sleep(2_000)
+            device.wakeUp()
+            SystemClock.sleep(2_000)
+            assertTrue("the phone is not locked", context.getSystemService(KeyguardManager::class.java).isDeviceLocked)
+            shot("f1-locked")
+            saysNothing()
+            device.openNotification()
+            SystemClock.sleep(1_500)
+            shot("f2-locked-shade")
+            see(text("Magst du kurz etwas eintragen?"))
+            saysNothing()
+        } finally {
+            shell("locksettings clear --old $PIN")
+            shell("wm dismiss-keyguard")
+        }
+        SystemClock.sleep(1_000)
         device.openNotification()
-        SystemClock.sleep(1_200)
-        shot("f2-shade-discreet")
+        see(text("Magst du kurz etwas eintragen?"))
+        shot("f3-shade-discreet")
+        saysNothing()
+        device.pressBack()
+    }
+
+    private fun saysNothing() {
         for (word in listOf("Migräne", "Ibuprofen", "Schmerz", "Sumatriptan", "Anfall")) {
             assertTrue("a discreet phone says “$word”", !device.hasObject(text(word)))
         }
-        device.pressBack()
     }
 
     /** The widget as a launcher shows it: a tap begins, and the other half only asks about the end. */
@@ -286,6 +326,13 @@ class DeviceTest {
         open()
         see(By.desc("Menü"))
         lateinit var host: AppWidgetHost
+        lateinit var view: AppWidgetHostView
+        /** As a launcher does when the widget is given so many cells. */
+        fun size(width: Int) = instrumentation.runOnMainSync {
+            val dp = context.resources.displayMetrics.density
+            view.updateAppWidgetSize(null, width, 90, width, 90)
+            view.layoutParams = FrameLayout.LayoutParams((width * dp).toInt(), (90 * dp).toInt(), Gravity.CENTER)
+        }
         var id = 0
         instrumentation.runOnMainSync {
             host = AppWidgetHost(context, 7)
@@ -296,18 +343,21 @@ class DeviceTest {
         instrumentation.runOnMainSync {
             val activity = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).first()
             host.startListening()
-            val view = host.createView(activity, id, manager.getAppWidgetInfo(id))
-            val dp = activity.resources.displayMetrics.density
-            view.updateAppWidgetSize(null, 180, 90, 180, 90)
+            view = host.createView(activity, id, manager.getAppWidgetInfo(id))
             val box = FrameLayout(activity).apply { setBackgroundColor(0xff5577aa.toInt()) }
-            box.addView(view, FrameLayout.LayoutParams((180 * dp).toInt(), (90 * dp).toInt(), Gravity.CENTER))
+            box.addView(view)
             activity.addContentView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         }
+        size(180)
         see(text("Beginnt jetzt"), 30_000)
         shot("i1-widget")
         see(text("Beginnt jetzt")).click()
         see(text("Seit "), 20_000)
         shot("i2-widget-running")
+        assertTrue("two cells hold one button", !device.hasObject(text("Vorbei")))
+        size(330)
+        see(text("Vorbei"), 20_000)
+        shot("i2-widget-wide")
         assertEquals(1, core.migraineNow(System.currentTimeMillis()).running.size)
         see(text("Vorbei")).click()
         // Nothing has ended yet: the quiet screen asks.
@@ -357,5 +407,6 @@ class DeviceTest {
 
     private companion object {
         const val SHOTS = "/data/local/tmp/lafamilia-shots"
+        const val PIN = "4711"
     }
 }

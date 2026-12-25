@@ -5,15 +5,18 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.LocalContext
+import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
@@ -53,6 +56,8 @@ import kotlinx.coroutines.withContext
  * still on: it opens the screen, which asks.
  */
 class QuietWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Responsive(setOf(NARROW, WIDE))
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val first = withContext(Dispatchers.IO) { Attacks.current((context.applicationContext as LaFamiliaApp).core) }
         provideContent {
@@ -80,7 +85,8 @@ class QuietWidget : GlanceAppWidget() {
                     // Only the person's own diary can be begun here; for a child's alone the screen says what is possible.
                     GlanceModifier.fillMaxSize().clickable(if (seen.ownEnabled) actionRunCallback<StartNow>() else actionStartActivity(QuietActivity.intent(context, null))),
                 )
-                mine.attack.state == AttackState.UNSURE -> Tile(
+                // On two cells there is no room for two halves whose words can be read: one, and the screen has the rest.
+                mine.attack.state == AttackState.UNSURE || LocalSize.current.width < WIDE.width -> Tile(
                     Attacks.since(context, mine.attack.start), colour(tones.raised), colour(tones.ink),
                     GlanceModifier.fillMaxSize().clickable(actionStartActivity(QuietActivity.intent(context, mine.key))),
                 )
@@ -103,8 +109,15 @@ class QuietWidget : GlanceAppWidget() {
     @Composable
     private fun Tile(text: String, ground: ColorProvider, ink: ColorProvider, modifier: GlanceModifier) {
         Box(modifier.cornerRadius(20.dp).background(ground), contentAlignment = Alignment.Center) {
-            Text(text, style = TextStyle(ink, 20.sp, FontWeight.Bold, textAlign = TextAlign.Center), modifier = GlanceModifier.fillMaxWidth().padding(8.dp))
+            Text(text, style = TextStyle(ink, 20.sp, FontWeight.Bold, textAlign = TextAlign.Center), maxLines = 2, modifier = GlanceModifier.fillMaxWidth().padding(horizontal = 8.dp))
         }
+    }
+
+    private companion object {
+        val NARROW = DpSize(110.dp, 60.dp)
+
+        /** From here on both halves hold their words. */
+        val WIDE = DpSize(270.dp, 60.dp)
     }
 }
 
