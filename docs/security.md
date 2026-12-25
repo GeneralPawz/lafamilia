@@ -108,7 +108,42 @@ run it whom you would also hand your family calendar to.
   for everybody (`health_erase_stranded`, on her command, only for a child
   she looks after, and the server decides), so that the child can be set up
   anew. Another guardian's phone may have read those vaults: what they held is
-  gone for all of them.
+  gone for all of them. Before that, where the vaults were signed by a
+  guardian whose key the phone believes, it asks the person, with the name,
+  whether they set the vaults up (next point); only a "no", or a signer who
+  cannot be asked about, leaves the erasing.
+- **A keeper the person took on their word.** A phone that sees a child's
+  vaults for the first time may believe one area that a guardian signed
+  alone, take the child's keepers to be that guardian, and refuse the
+  others, which another guardian signed: nobody is hostile, and it still
+  leaves only the erasing. So the person decides, on that phone only
+  (`health_accept_keeper`, never by itself, only for a child they look after
+  and a signer whose key is pinned here and who is a guardian of the child).
+  What it gives: the phone counts that guardian's signature for the child's
+  vaults from now on, until `health_forget_person`. What an attacker gets
+  from it, taking the worst one: Rosa, whom Ben took out of every area as a
+  guardian, is still an adult of the household and works with the server.
+  She cannot sign a roster of the true vaults (she is no keeper there, and
+  neither the server nor a phone takes one), nor have herself added, and she
+  gets no key of any epoch she was taken out of; what she read before, she
+  still holds, as any removed reader. What Ben wrote into the true vaults
+  stays there, and is not copied into a vault of hers: of two vaults of one
+  area the first stays the vault, nothing is copied and nothing replaced.
+  What she does get: with the server she can have a vault of Tom's that she
+  signed listed to that phone, and it is taken in. Where the phone holds no
+  vault of that area and the server shows it none but hers (the true one
+  hidden, lost or erased), it becomes the vault of the area, and what that
+  phone writes there afterwards is sealed under a key she holds. Where the
+  phone holds a vault of the area, or two refused vaults claim it, the
+  person is not asked at all (a yes could only make second vaults), so hers
+  cannot win an area against a true one by being listed first. That is the
+  price of a yes, bounded by the child, by that phone, and by what that
+  phone had not taken in before; it is why the screen asks with her name,
+  and why a changed key, a new person or somebody who is no guardian is
+  never asked about. Saying no, or letting the row be, leaves
+  everything as it was. A yes can be taken back only by
+  `health_forget_person`, which makes the child's vaults a first contact
+  again.
 - **A phone that erased a vault on purpose** deletes it again when it brings
   a newer vault back after the server was restored from before the erase. Only
   what it erased itself, on the person's command; the server decides.

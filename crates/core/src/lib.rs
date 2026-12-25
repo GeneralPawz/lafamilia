@@ -77,8 +77,9 @@ pub use crate::health::{
     ReportDose, RunningAttack, Said, Side, SleepDraft, SleepInfo, SportMinutes, StepsDraft,
     StepsInfo, SymptomDraft, SymptomInfo, TemperatureDraft, TemperatureInfo, TimelineEntry,
     TimelineItem, TriggerCount, VaccinationDraft, VaccinationInfo, VaccinationState, VaultEntry,
-    VaultHandle, VaultRead, VaultReader, VisitDraft, VisitInfo, WeightDraft, WeightInfo,
-    WorkoutDraft, WorkoutInfo, cycle_symptoms, illness_symptoms, migraine_triggers, workout_sports,
+    VaultHandle, VaultRead, VaultReader, VaultSigner, VisitDraft, VisitInfo, WeightDraft,
+    WeightInfo, WorkoutDraft, WorkoutInfo, cycle_symptoms, illness_symptoms, migraine_triggers,
+    workout_sports,
 };
 pub use crate::home::{
     DraggedOutline, FurnitureInfo, HomePlan, OpeningInfo, OpeningSpot, OpeningType, PlanHit,

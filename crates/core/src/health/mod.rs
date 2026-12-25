@@ -309,6 +309,22 @@ pub struct HealthVault {
     /// who looks after the child may erase it for everybody
     /// (`health_erase_stranded`); "delete from this phone" leaves it.
     pub erasable: bool,
+    /// Who signed a vault of a child that this phone refuses, if the person
+    /// may be asked "did they set these up?" (`health_accept_keeper`): their
+    /// key is believed here (pinned, not `Changed`, no `Newcomer`) and they
+    /// look after the child by the household. Empty otherwise, and for every
+    /// vault that is not refused.
+    pub signer: Option<VaultSigner>,
+}
+
+/// Somebody who signed a vault that this phone refuses, as the screen asks
+/// about them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct VaultSigner {
+    pub person_id: String,
+    /// The name this phone pinned for them.
+    pub name: String,
 }
 
 /// What this phone remembers: whose it is, its own public key, the keys of
@@ -345,6 +361,15 @@ pub(crate) struct Pins {
     /// leads back to a first contact. Only `health_forget_person` lets go.
     #[serde(default)]
     pub keepers_of: BTreeMap<String, BTreeMap<String, String>>,
+    /// Whom the person took for a keeper of a child's vaults on their own
+    /// command (`health_accept_keeper`): subject, keeper, key. They count
+    /// with the keepers the phone remembers, until `health_forget_person`.
+    #[serde(default)]
+    pub accepted: BTreeMap<String, BTreeMap<String, String>>,
+    /// The same, said no to: the vaults that keeper signed may be erased
+    /// (`HealthVault::erasable`) while this stays so for their key.
+    #[serde(default)]
+    pub declined: BTreeMap<String, BTreeMap<String, String>>,
     /// How often a vault was repaired, to make a server that lies about it
     /// use up its epochs no faster than a few a day.
     #[serde(default)]
@@ -569,6 +594,12 @@ impl Pins {
         }
         for (person, keepers) in other.keepers_of {
             self.keepers_of.entry(person).or_insert(keepers);
+        }
+        for (person, keepers) in other.accepted {
+            let ours = self.accepted.entry(person).or_default();
+            for (keeper, key) in keepers {
+                ours.entry(keeper).or_insert(key);
+            }
         }
         self.gone.extend(other.gone);
         self.erased.extend(other.erased);
@@ -1021,6 +1052,30 @@ impl Session {
                 && mine.given
                 && (!own || trust::signed_by(&chain, me, &my_key)),
         })
+    }
+
+    /// What a vault says it is for, read from its grant without believing the
+    /// vault: the grant must be this person's, for the newest roster, and
+    /// its key must be the one that roster checks. For asking the person
+    /// about a refused vault (`health_accept_keeper`), never for using it.
+    pub(crate) fn area_of(&self, vault: &Vault, me: &str) -> Option<HealthArea> {
+        use base64::Engine;
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        let chain = trust::read(vault).ok()?;
+        let epoch = chain.rosters.len() as u32;
+        let last = chain.rosters.last()?;
+        last.member(me)
+            .filter(|mine| mine.given && mine.key == self.identity.public().to_text())?;
+        let sealed = URL_SAFE_NO_PAD.decode(vault.grant.as_ref()?).ok()?;
+        let place = GrantPlace {
+            vault: &vault.id,
+            epoch,
+            recipient: me,
+        };
+        let (code, key) = open_grant(&sealed, &place, &self.identity).ok()?;
+        (key_check(&key, code, &vault.id, epoch).ok()? == last.key_check)
+            .then(|| HealthArea::from_code(code))?
     }
 
     pub(crate) fn opened(&self, vault: &str) -> Result<&Opened, HealthProblem> {

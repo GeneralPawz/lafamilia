@@ -30,7 +30,7 @@ use serde_json::Value;
 use super::trust::{self, Effect, is_id};
 use super::{
     HealthArea, HealthProblem, HealthVault, KEY_KEYS, Kept, KeyTrust, Listing, Opened,
-    REPAIRS_PER_DAY, Repairs, Session, Stored, VaultReader, crypto, problem,
+    REPAIRS_PER_DAY, Repairs, Session, Stored, VaultReader, VaultSigner, crypto, problem,
 };
 use crate::family::{SEALED, now_millis};
 use crate::local::Resealing;
@@ -1423,7 +1423,13 @@ impl Core {
                     unreadable,
                     rings,
                     stranded: found != Some(HealthProblem::Missing) && stranded(self, listed),
-                    erasable: self.refused_keeping(stored, &kept),
+                    erasable: self.erasable(session, stored, &kept),
+                    signer: self
+                        .acceptable_signer(session, stored, &kept)
+                        .map(|(person, _)| VaultSigner {
+                            name: stored.pins.display_name(&person),
+                            person_id: person,
+                        }),
                 });
             }
             Ok(out)
@@ -1591,7 +1597,10 @@ impl Core {
     /// signed them has a new key since, and no phone that remembers who kept
     /// the child's vaults will take them. Such a vault blocks the child's
     /// new set-up on the server for good; a keeper who looks after the child
-    /// erases it, on their command, and the server decides here too.
+    /// erases it, on their command, and the server decides here too. Not
+    /// what somebody signed whom the person could take for a keeper
+    /// (`HealthVault::signer`, `health_accept_keeper`) until they have said no
+    /// (`health_decline_keeper`).
     pub async fn health_erase_stranded(&self, person: String) -> Result<(), CoreError> {
         let is_admin = self.households()?.iter().any(|household| {
             let role = |id: &str| {
@@ -1609,13 +1618,13 @@ impl Core {
         }
         let listing = self.hold_listing().await;
         self.fetch_health(&listing).await?;
-        let ids: Vec<String> = self.unlocked(|_, stored| {
+        let ids: Vec<String> = self.unlocked(|session, stored| {
             Ok(stored
                 .kept
                 .iter()
                 .filter(|kept| kept.vault.person_id == person)
                 .filter(|kept| {
-                    self.refused_keeping(stored, kept)
+                    self.erasable(session, stored, kept)
                         || (is_admin
                             && kept.trusted
                             && kept.problem != Some(HealthProblem::Missing)
@@ -1727,6 +1736,8 @@ impl Core {
                 }
             }
             stored.pins.keepers_of.remove(&person);
+            stored.pins.accepted.remove(&person);
+            stored.pins.declined.remove(&person);
             // What is lost stays on the phone, but its memory does not
             // refuse the new vaults.
             let lost: HashSet<String> = stored
@@ -1742,6 +1753,31 @@ impl Core {
             self.apply(effects)
         })?;
         self.fetch_health(&listing).await
+    }
+
+    /// The person says that `keeper` set the vaults of the child `person` up
+    /// with them: this phone takes `keeper` for a keeper of the child's
+    /// vaults, and judges again what it refused, which is taken in as far as
+    /// it is now believed. For the vaults that `HealthVault::signer` names,
+    /// after the screen asked with the name in front of the person, and
+    /// never by itself.
+    ///
+    /// Only for a child this person looks after, and only for somebody who
+    /// signed a vault of the child that this phone refuses and whose key is
+    /// believed (pinned, not `Changed`, no `Newcomer`) and who looks after
+    /// the child by the household; else `NotAllowed`. Nothing is copied and
+    /// nothing replaced: of two vaults of one area the first stays the vault.
+    pub fn health_accept_keeper(&self, person: String, keeper: String) -> Result<(), CoreError> {
+        self.keeper_answer(&person, &keeper, true)
+    }
+
+    /// The person says that they do not want `keeper` for a keeper of the
+    /// child's vaults. Nothing else changes, but the vaults that `keeper`
+    /// signed and this phone refuses are `erasable` from now on, as for a
+    /// signer who cannot be taken. Under the same conditions as
+    /// `health_accept_keeper`.
+    pub fn health_decline_keeper(&self, person: String, keeper: String) -> Result<(), CoreError> {
+        self.keeper_answer(&person, &keeper, false)
     }
 
     /// Brings back the vaults of `person` that this person keeps and that
@@ -1875,6 +1911,130 @@ impl Core {
             && self
                 .is_guardian_of(&vault.person_id, &stored.person)
                 .unwrap_or(false)
+    }
+
+    /// A refused vault of a child that the person may erase for everybody
+    /// (`health_erase_stranded`): this phone refuses it as in
+    /// [`Core::refused_keeping`], and it was not signed by somebody whom the
+    /// person could be asked about, or they said no to that.
+    fn erasable(&self, session: &Session, stored: &Stored, kept: &Kept) -> bool {
+        self.refused_keeping(stored, kept)
+            && self
+                .acceptable_signer(session, stored, kept)
+                .is_none_or(|(keeper, key)| {
+                    stored
+                        .pins
+                        .declined
+                        .get(&kept.vault.person_id)
+                        .and_then(|declined| declined.get(&keeper))
+                        == Some(&key)
+                })
+    }
+
+    /// Who signed the newest roster of a refused vault of a child
+    /// (`refused_keeping`), if the person may be asked about them: they keep
+    /// the vault in that roster, their key is the one pinned here and the
+    /// server shows it still (`Unverified` or `Verified`, so not `New`,
+    /// `Changed` or `Newcomer`), they look after the child by the household,
+    /// and taking them in gives every vault of theirs that this phone
+    /// refuses an area of its own (see [`Core::areas_are_free`]): a yes that
+    /// would only make second vaults of areas the phone has, or two vaults
+    /// of one area, leads nowhere and takes the erasing away. The person and
+    /// key.
+    fn acceptable_signer(
+        &self,
+        session: &Session,
+        stored: &Stored,
+        kept: &Kept,
+    ) -> Option<(String, String)> {
+        if !self.refused_keeping(stored, kept) {
+            return None;
+        }
+        let (signer, key) = trust::newest_signer(&kept.vault)?;
+        let believed = matches!(
+            stored.trust(&signer),
+            KeyTrust::Unverified | KeyTrust::Verified
+        ) && stored
+            .pins
+            .pins
+            .get(&signer)
+            .is_some_and(|pin| pin.key == key);
+        (signer != stored.person
+            && believed
+            && self.is_guardian_of(&kept.vault.person_id, &signer).ok()?
+            && Self::areas_are_free(session, stored, &kept.vault.person_id, &signer))
+        .then_some((signer, key))
+    }
+
+    /// Whether the vaults of `child` that `signer` signed and this phone
+    /// refuses are for areas that nothing else of the child on this phone has
+    /// (a vault it holds, also a lost one) and that no two of them share. A
+    /// grant that does not open says nothing: such a vault cannot be used
+    /// anyway.
+    fn areas_are_free(session: &Session, stored: &Stored, child: &str, signer: &str) -> bool {
+        let held: HashSet<HealthArea> = stored
+            .kept
+            .iter()
+            .filter(|kept| kept.vault.person_id == child)
+            .filter_map(|kept| kept.area)
+            .collect();
+        let mut claimed = HashSet::new();
+        stored
+            .kept
+            .iter()
+            .filter(|kept| kept.vault.person_id == child && !kept.trusted)
+            .filter(|kept| {
+                trust::newest_signer(&kept.vault).is_some_and(|(person, _)| person == signer)
+            })
+            .filter_map(|kept| session.area_of(&kept.vault, &stored.person))
+            .all(|area| !held.contains(&area) && claimed.insert(area))
+    }
+
+    /// The answer to "did `keeper` set these up?": yes takes them for a
+    /// keeper of the child's vaults, no lets the vaults they signed be
+    /// erased.
+    fn keeper_answer(&self, child: &str, keeper: &str, yes: bool) -> Result<(), CoreError> {
+        let me = self.me()?;
+        if child == me
+            || keeper == me
+            || !self.is_guardian_of(child, &me)?
+            || !self.is_guardian_of(child, keeper)?
+        {
+            return Err(problem(HealthProblem::NotAllowed));
+        }
+        self.unlocked(|session, stored| {
+            // The key of the vaults that this keeper signed and that are
+            // refused: nothing else is taken on their word.
+            let key = stored
+                .kept
+                .iter()
+                .filter(|kept| kept.vault.person_id == child)
+                .filter_map(|kept| self.acceptable_signer(session, stored, kept))
+                .find(|(signer, _)| signer == keeper)
+                .map(|(_, key)| key)
+                .ok_or_else(|| problem(HealthProblem::NotAllowed))?;
+            if yes {
+                stored
+                    .pins
+                    .accepted
+                    .entry(child.to_owned())
+                    .or_default()
+                    .insert(keeper.to_owned(), key);
+                if let Some(declined) = stored.pins.declined.get_mut(child) {
+                    declined.remove(keeper);
+                }
+                let effects = trust::rejudge(stored);
+                self.apply(effects)
+            } else {
+                stored
+                    .pins
+                    .declined
+                    .entry(child.to_owned())
+                    .or_default()
+                    .insert(keeper.to_owned(), key);
+                Ok(())
+            }
+        })
     }
 
     /// Erases on the server the vaults of `person` that this phone erased on

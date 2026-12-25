@@ -174,7 +174,7 @@ fn check_signers(chain: &Chain, from: usize, pins: &Pins) -> Result<(), HealthPr
 
 /// Who kept the vaults of `subject` as far as the phone remembers: those of
 /// the vaults it remembers, else those it remembered when it let go of
-/// them.
+/// them, and whom the person took for a keeper on their own command.
 fn known_keepers(pins: &Pins, subject: &str) -> BTreeMap<String, String> {
     let mut known = BTreeMap::new();
     for memory in pins.vaults.values().filter(|m| m.subject == subject) {
@@ -183,7 +183,21 @@ fn known_keepers(pins: &Pins, subject: &str) -> BTreeMap<String, String> {
     if known.is_empty() {
         known = pins.keepers_of.get(subject).cloned().unwrap_or_default();
     }
+    for (keeper, key) in pins.accepted.get(subject).into_iter().flatten() {
+        known.entry(keeper.clone()).or_insert_with(|| key.clone());
+    }
     known
+}
+
+/// Who signed the newest roster of a vault, with the key its roster lists
+/// for them, if they keep it there. `None` for a chain that does not verify.
+pub(crate) fn newest_signer(vault: &Vault) -> Option<(String, String)> {
+    let chain = read(vault).ok()?;
+    let last = chain.rosters.last()?;
+    let signer = last.member(&last.signer)?;
+    signer
+        .manages
+        .then(|| (last.signer.clone(), signer.key.clone()))
 }
 
 /// Steps 4 and 5 of [`judge`], for a vault the phone has not seen and none
@@ -590,6 +604,8 @@ pub(crate) fn forget_old_key(pins: &mut Pins, person: &str, key: &str) {
     };
     pins.vaults.retain(|_, memory| !only_old(&memory.keepers));
     pins.keepers_of.retain(|_, keepers| !only_old(keepers));
+    pins.accepted.retain(|_, keepers| !only_old(keepers));
+    pins.declined.retain(|_, keepers| !only_old(keepers));
 }
 
 #[cfg(test)]
@@ -1013,5 +1029,44 @@ mod tests {
             &spaces,
         );
         assert!(stored.kept.is_empty());
+    }
+
+    #[test]
+    fn a_keeper_the_person_accepted_vouches_for_the_vaults_of_the_subject_and_only_with_that_key() {
+        let (me, bea, cy, other) = (who(1), who(2), who(3), who(4));
+        let mut pins = pins_of("ada", &me);
+        // Bea signs a vault of Tom's; the phone has only known Cy as a keeper.
+        let own = |id: &str| vault(id, "tom", &[("cy", &cy)], &[]);
+        judge(&own(A), &mut pins).unwrap();
+        assert_eq!(pins.keepers_of["tom"].len(), 1);
+        pins.pin("bea", &bea.public().to_text(), false);
+        let theirs = vault(B, "tom", &[("bea", &bea)], &[]);
+        assert_eq!(
+            judge(&theirs, &mut pins).unwrap_err(),
+            HealthProblem::Untrusted
+        );
+        pins.accepted.insert(
+            "tom".to_owned(),
+            BTreeMap::from([("bea".to_owned(), bea.public().to_text())]),
+        );
+        judge(&theirs, &mut pins).unwrap();
+        // What is remembered of the vaults now names her, with the key.
+        assert!(pins.keepers_of["tom"].contains_key("bea"));
+        // The same person with another key is not who was accepted.
+        let mut pins = pins_of("ada", &me);
+        judge(&own(A), &mut pins).unwrap();
+        pins.accepted.insert(
+            "tom".to_owned(),
+            BTreeMap::from([("bea".to_owned(), bea.public().to_text())]),
+        );
+        pins.pin("bea", &other.public().to_text(), false);
+        assert_eq!(
+            judge(&vault(B, "tom", &[("bea", &other)], &[]), &mut pins).unwrap_err(),
+            HealthProblem::KeyChanged
+        );
+        assert_eq!(
+            newest_signer(&theirs),
+            Some(("bea".to_owned(), bea.public().to_text()))
+        );
     }
 }

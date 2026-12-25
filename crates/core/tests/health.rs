@@ -1648,9 +1648,21 @@ const FORGED: &str = "abababababababababababababababab";
 fn forged_vault(
     id: &str,
     subject: &str,
+    signer: (&str, &Identity),
+    to: (&str, &PublicKey),
+    key: &VaultKey,
+) -> lafamilia_api::Vault {
+    forged_vault_of(id, subject, signer, to, key, 3)
+}
+
+/// Like [`forged_vault`], for the area with this code (1 fitness … 5 migraine).
+fn forged_vault_of(
+    id: &str,
+    subject: &str,
     (signer_id, signer): (&str, &Identity),
     (to_id, to): (&str, &PublicKey),
     key: &VaultKey,
+    code: u8,
 ) -> lafamilia_api::Vault {
     let member = |person: &str, key: &PublicKey, manages| RosterMember {
         person: person.to_owned(),
@@ -1664,7 +1676,7 @@ fn forged_vault(
         subject: subject.to_owned(),
         epoch: 1,
         previous: String::new(),
-        key_check: key_check(key, 3, id, 1).unwrap(),
+        key_check: key_check(key, code, id, 1).unwrap(),
         signer: signer_id.to_owned(),
         members: vec![
             member(signer_id, signer.public(), true),
@@ -1677,7 +1689,7 @@ fn forged_vault(
         epoch: 1,
         recipient: to_id,
     };
-    let grant = seal_grant(key, 3, &place, to).unwrap();
+    let grant = seal_grant(key, code, &place, to).unwrap();
     lafamilia_api::Vault {
         id: id.to_owned(),
         person_id: subject.to_owned(),
@@ -7197,4 +7209,398 @@ async fn another_phone_of_the_person_takes_back_the_vault_the_erasing_phone_made
         );
     }
     assert!(listed(&family, &rosa).await.iter().all(|v| v.id != erased));
+}
+
+/// The server lists a person's vaults in the order of `rank` of their ids:
+/// the phone must not depend on the order it takes them in.
+fn list_ordered(member: &Member, reversed: bool) {
+    member.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/vaults") && request.method == "GET" {
+            let mut listing: Vaults = serde_json::from_slice(&response.body).unwrap();
+            listing.vaults.sort_by(|a, b| a.id.cmp(&b.id));
+            if reversed {
+                listing.vaults.reverse();
+            }
+            response.body = serde_json::to_vec(&listing).unwrap();
+        }
+        response
+    });
+}
+
+/// Rosa sets up the child Tom with Ben. Ben has two phones; on the first he
+/// takes Rosa out of one area only, so that he signs its next roster. His
+/// second phone, which has not looked at Tom's vaults yet.
+async fn ben_took_rosa_out_of_one_area() -> (Family, Member, Member, Member, String) {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let ben_two = linked(&family, &ben).await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    ben.core
+        .health_unshare(tom.clone(), HealthArea::Cycle, rosa.id())
+        .await
+        .unwrap();
+    ben.sync().await;
+    (family, rosa, ben, ben_two, tom)
+}
+
+/// The same, with the second phone looking now.
+async fn ben_took_rosa_out_of_one_area_and_his_other_phone_sees_tom_now(
+    reversed: bool,
+) -> (Family, Member, Member, Member, String) {
+    let both = ben_took_rosa_out_of_one_area().await;
+    list_ordered(&both.3, reversed);
+    both.3.core.refresh_households().await.unwrap();
+    both.3.core.health_refresh().await.unwrap();
+    both
+}
+
+fn rows_of(member: &Member, person: &str) -> Vec<lafamilia_core::HealthVault> {
+    member
+        .core
+        .health_vaults()
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.person_id == person)
+        .collect()
+}
+
+/// Ben's second phone believes the area he signed himself, takes Tom's
+/// keepers to be Ben alone, and refuses the four others, which Rosa signed.
+/// Whichever of them the server lists first, the same: nobody is hostile,
+/// and neither "delete from this phone" nor "forget whom I trusted" leads
+/// anywhere. The person is asked first, with Rosa's name, and only if they
+/// say no may the vaults be erased for everybody.
+#[tokio::test]
+async fn a_guardian_who_took_one_area_over_does_not_lock_his_other_phone_out_of_the_rest() {
+    for reversed in [false, true] {
+        let (_family, rosa, ben, ben_two, tom) =
+            ben_took_rosa_out_of_one_area_and_his_other_phone_sees_tom_now(reversed).await;
+        let cycle = ben_two.vault(&tom, HealthArea::Cycle);
+        let note = ben.write(
+            &ben.vault(&tom, HealthArea::Cycle),
+            "cycle_day",
+            "ben wrote",
+        );
+        let _ = note;
+        ben.sync().await;
+        ben_two.sync().await;
+        let refused = |rows: &[lafamilia_core::HealthVault]| {
+            rows.iter()
+                .filter(|v| v.problem == Some(HealthProblem::Untrusted))
+                .count()
+        };
+        let rows = rows_of(&ben_two, &tom);
+        assert_eq!(refused(&rows), 4, "reversed={reversed}");
+        // Rosa's key is new to this phone: nobody can be asked about her yet.
+        assert!(rows.iter().all(|v| v.signer.is_none()));
+        assert_eq!(rows.iter().filter(|v| v.erasable).count(), 4);
+        assert_eq!(
+            Member::problem(
+                ben_two
+                    .core
+                    .health_accept_keeper(tom.clone(), rosa.id())
+                    .unwrap_err()
+            ),
+            HealthProblem::NotAllowed
+        );
+        let key = ben_two
+            .core
+            .health_members()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.person_id == rosa.id())
+            .and_then(|m| m.key)
+            .unwrap();
+        ben_two.core.health_accept_key(rosa.id(), key).unwrap();
+        // Still refused, but now the person is asked, and nothing is offered
+        // for erasing.
+        let rows = rows_of(&ben_two, &tom);
+        assert_eq!(refused(&rows), 4);
+        for row in rows.iter().filter(|v| v.problem.is_some()) {
+            let signer = row.signer.as_ref().unwrap();
+            assert_eq!(
+                (signer.person_id.as_str(), signer.name.as_str()),
+                (rosa.id().as_str(), "Rosa")
+            );
+            assert!(!row.erasable);
+        }
+        assert_eq!(
+            Member::problem(
+                ben_two
+                    .core
+                    .health_erase_stranded(tom.clone())
+                    .await
+                    .unwrap_err()
+            ),
+            HealthProblem::NotAllowed
+        );
+        // Forgetting does not change the question.
+        ben_two
+            .core
+            .health_forget_vaults(tom.clone())
+            .await
+            .unwrap();
+        assert_eq!(refused(&rows_of(&ben_two, &tom)), 4);
+        ben_two
+            .core
+            .health_accept_keeper(tom.clone(), rosa.id())
+            .unwrap();
+        let rows = rows_of(&ben_two, &tom);
+        assert!(
+            rows.iter()
+                .all(|v| v.problem.is_none() && !v.erasable && v.signer.is_none())
+        );
+        let mut areas: Vec<_> = rows.iter().filter_map(|v| v.area).collect();
+        areas.sort_by_key(|a| *a as u8);
+        assert_eq!(areas.len(), 5, "{areas:?}");
+        // What Ben wrote before stays in the vault he wrote it in.
+        assert_eq!(ben_two.vault(&tom, HealthArea::Cycle).id, cycle.id);
+        assert!(ben_two.notes(&cycle).contains("ben wrote"));
+        let error = ben_two
+            .core
+            .health_set_up_child(tom.clone(), Vec::new())
+            .await
+            .unwrap_err();
+        assert_eq!(Member::problem(error), HealthProblem::AlreadySetUp);
+        // The memory is the person's until they let go of it.
+        let rosa_one = ben_two.vault(&tom, HealthArea::Fitness);
+        ben_two.write(&rosa_one, "workout", "from the second phone");
+        ben_two.sync().await;
+        rosa.sync().await;
+        assert!(
+            rosa.notes(&rosa.vault(&tom, HealthArea::Fitness))
+                .contains("from the second phone")
+        );
+    }
+}
+
+/// "No" to the question leaves the harsher way: the vaults may be erased for
+/// everybody then, and the child set up anew.
+#[tokio::test]
+async fn a_guardian_who_does_not_know_the_signer_may_erase_what_the_phone_refuses() {
+    let (_family, rosa, _ben, ben_two, tom) =
+        ben_took_rosa_out_of_one_area_and_his_other_phone_sees_tom_now(false).await;
+    let key = ben_two
+        .core
+        .health_members()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.person_id == rosa.id())
+        .and_then(|m| m.key)
+        .unwrap();
+    ben_two.core.health_accept_key(rosa.id(), key).unwrap();
+    assert!(rows_of(&ben_two, &tom).iter().all(|v| !v.erasable));
+    ben_two
+        .core
+        .health_decline_keeper(tom.clone(), rosa.id())
+        .unwrap();
+    let rows = rows_of(&ben_two, &tom);
+    assert_eq!(rows.iter().filter(|v| v.erasable).count(), 4);
+    // Still there to be asked again.
+    assert_eq!(rows.iter().filter(|v| v.signer.is_some()).count(), 4);
+    ben_two
+        .core
+        .health_erase_stranded(tom.clone())
+        .await
+        .unwrap();
+    assert!(
+        rows_of(&ben_two, &tom)
+            .iter()
+            .all(|v| v.problem != Some(HealthProblem::Untrusted))
+    );
+}
+
+/// Only for a child the caller looks after, never for oneself or another
+/// adult, and never for somebody whose key is not believed.
+#[tokio::test]
+async fn nobody_is_taken_for_a_keeper_but_a_signer_of_a_childs_refused_vault() {
+    let (family, rosa, _ben, ben_two, tom) =
+        ben_took_rosa_out_of_one_area_and_his_other_phone_sees_tom_now(false).await;
+    let key = ben_two
+        .core
+        .health_members()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.person_id == rosa.id())
+        .and_then(|m| m.key)
+        .unwrap();
+    ben_two.core.health_accept_key(rosa.id(), key).unwrap();
+    let denied = |result: Result<(), CoreError>| Member::problem(result.unwrap_err());
+    // The caller's own vaults, an adult's, a person who signed nothing.
+    for (person, keeper) in [
+        (ben_two.id(), rosa.id()),
+        (rosa.id(), ben_two.id()),
+        (tom.clone(), ben_two.id()),
+        (tom.clone(), tom.clone()),
+        (tom.clone(), "nobody".to_owned()),
+    ] {
+        assert_eq!(
+            denied(ben_two.core.health_accept_keeper(person, keeper)),
+            HealthProblem::NotAllowed
+        );
+    }
+    // A signer who started over has a key that is not the one believed.
+    rosa.core.health_start_over().await.unwrap();
+    everybody_refreshes(&[&rosa, &ben_two]).await;
+    assert!(rows_of(&ben_two, &tom).iter().all(|v| v.signer.is_none()));
+    assert_eq!(
+        denied(ben_two.core.health_accept_keeper(tom.clone(), rosa.id())),
+        HealthProblem::NotAllowed
+    );
+    let _ = family;
+}
+
+/// Rosa, taken out by Ben, works with the server and has a vault of her own
+/// listed for Tom beside the true Cycle one, after Ben said yes to "Rosa set
+/// these up". What he wrote into the true vault stays there and is not copied
+/// into hers, and nothing is sent to hers: of two vaults of an area the first
+/// stays the vault.
+#[tokio::test]
+async fn a_second_vault_of_an_area_from_a_keeper_taken_in_gets_nothing_copied_into_it() {
+    let (_family, rosa, _ben, ben_two, tom) =
+        ben_took_rosa_out_of_one_area_and_his_other_phone_sees_tom_now(false).await;
+    let key = ben_two
+        .core
+        .health_members()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.person_id == rosa.id())
+        .and_then(|m| m.key)
+        .unwrap();
+    ben_two.core.health_accept_key(rosa.id(), key).unwrap();
+    ben_two
+        .core
+        .health_accept_keeper(tom.clone(), rosa.id())
+        .unwrap();
+    let cycle = ben_two.vault(&tom, HealthArea::Cycle);
+    ben_two.write(&cycle, "cycle_day", "ben wrote before");
+    ben_two.sync().await;
+    let rosa_identity = identity_of(&rosa);
+    let ben_key = *identity_of(&ben_two).public();
+    let rosas = forged_vault(
+        FORGED,
+        &tom,
+        (&rosa.id(), &rosa_identity),
+        (&ben_two.id(), &ben_key),
+        &VaultKey::from_bytes([0x77; 32]),
+    );
+    show_also(&ben_two, rosas);
+    ben_two.core.health_refresh().await.unwrap();
+    ben_two.write(
+        &ben_two.vault(&tom, HealthArea::Cycle),
+        "cycle_day",
+        "ben wrote after",
+    );
+    let _ = ben_two.core.sync().await;
+    ben_two.core.health_refresh().await.unwrap();
+    assert_eq!(ben_two.vault(&tom, HealthArea::Cycle).id, cycle.id);
+    let notes = ben_two.notes(&cycle);
+    assert!(notes.contains("ben wrote before") && notes.contains("ben wrote after"));
+    assert!(
+        sent_ops(&ben_two, FORGED).is_empty(),
+        "nothing went to her vault"
+    );
+    assert!(
+        rows_of(&ben_two, &tom)
+            .iter()
+            .any(|v| v.problem == Some(HealthProblem::Untrusted))
+    );
+}
+
+/// A vault that Rosa made up for an area of which the true one is there too,
+/// or that this phone holds already: yes could only make second vaults and
+/// would take the erasing away, so the person is not asked, and Rosa is not
+/// taken for a keeper.
+#[tokio::test]
+async fn nobody_is_asked_about_when_two_vaults_claim_an_area_or_the_phone_holds_it() {
+    let (_family, rosa, _ben, ben_two, tom) = ben_took_rosa_out_of_one_area().await;
+    let rosa_identity = identity_of(&rosa);
+    let ben_key = *identity_of(&ben_two).public();
+    // Fitness is code 1: hers beside the true one, listed first.
+    let hers = forged_vault_of(
+        FORGED,
+        &tom,
+        (&rosa.id(), &rosa_identity),
+        (&ben_two.id(), &ben_key),
+        &VaultKey::from_bytes([0x77; 32]),
+        1,
+    );
+    ben_two.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/vaults") && request.method == "GET" {
+            let mut listing: Vaults = serde_json::from_slice(&response.body).unwrap();
+            listing.vaults.insert(0, hers.clone());
+            response.body = serde_json::to_vec(&listing).unwrap();
+        }
+        response
+    });
+    ben_two.core.refresh_households().await.unwrap();
+    ben_two.core.health_refresh().await.unwrap();
+    let key = ben_two
+        .core
+        .health_members()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.person_id == rosa.id())
+        .and_then(|m| m.key)
+        .unwrap();
+    ben_two.core.health_accept_key(rosa.id(), key).unwrap();
+    let rows = rows_of(&ben_two, &tom);
+    assert!(rows.iter().all(|v| v.signer.is_none()));
+    // Her own is no vault that Ben keeps, so only the four true ones are
+    // offered.
+    assert_eq!(rows.iter().filter(|v| v.erasable).count(), 4);
+    assert_eq!(
+        Member::problem(
+            ben_two
+                .core
+                .health_accept_keeper(tom.clone(), rosa.id())
+                .unwrap_err()
+        ),
+        HealthProblem::NotAllowed
+    );
+}
+
+/// The honest cost of saying yes (docs/security.md, "A keeper the person took
+/// on their word"): where the server shows the phone no vault of an area but
+/// one that Rosa made up, it is taken in with the true ones and is the vault
+/// of that area.
+#[tokio::test]
+async fn saying_yes_lets_a_vault_hers_take_an_area_the_server_shows_no_other_of() {
+    let (_family, rosa, ben, ben_two, tom) = ben_took_rosa_out_of_one_area().await;
+    let hidden = ben.vault(&tom, HealthArea::Fitness).id;
+    let rosa_identity = identity_of(&rosa);
+    let ben_key = *identity_of(&ben_two).public();
+    let hers = forged_vault_of(
+        FORGED,
+        &tom,
+        (&rosa.id(), &rosa_identity),
+        (&ben_two.id(), &ben_key),
+        &VaultKey::from_bytes([0x77; 32]),
+        1,
+    );
+    ben_two.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/vaults") && request.method == "GET" {
+            let mut listing: Vaults = serde_json::from_slice(&response.body).unwrap();
+            listing.vaults.retain(|vault| vault.id != hidden);
+            listing.vaults.push(hers.clone());
+            response.body = serde_json::to_vec(&listing).unwrap();
+        }
+        response
+    });
+    ben_two.core.refresh_households().await.unwrap();
+    ben_two.core.health_refresh().await.unwrap();
+    let key = ben_two
+        .core
+        .health_members()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.person_id == rosa.id())
+        .and_then(|m| m.key)
+        .unwrap();
+    ben_two.core.health_accept_key(rosa.id(), key).unwrap();
+    ben_two
+        .core
+        .health_accept_keeper(tom.clone(), rosa.id())
+        .unwrap();
+    assert_eq!(ben_two.vault(&tom, HealthArea::Fitness).id, FORGED);
+    assert_ne!(ben_two.vault(&tom, ILL).id, FORGED);
 }
