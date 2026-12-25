@@ -382,18 +382,22 @@ class FamilyTest {
             WorkManager.getInstance(context).getWorkInfosForUniqueWork(SyncWorker.SOON).get().any { it.state == WorkInfo.State.ENQUEUED }
         }
 
-        // At home.
+        // At home: what Ada did goes out by itself, the app still closed.
         network(true)
         val expected = setOf("Milch" to false, "Käse" to false, "Äpfel" to false, "Brot" to true, "Eier" to true)
-        waitUntil("both phones hold the list that was agreed", 150_000) {
+        waitUntil("Ada's edits are sent without the app being opened", 90_000) { ada.waitingEdits() == 0u }
+        assertTrue("the app was open", !device.hasObject(ofApp()))
+        waitUntil("Grace's phone has the list that was agreed", 60_000) {
             try {
                 runBlocking { grace.sync() }
             } catch (_: CoreException) {
             }
-            shopping(ada, list) == expected && shopping(grace, list) == expected && ada.waitingEdits() == 0u
+            shopping(grace, list) == expected
         }
+        // And what Grace did is there when Ada looks.
         open("lists_shopping")
-        see(text("Äpfel"), 30_000)
+        see(text("Äpfel"), 60_000)
+        waitUntil("Ada's phone has it too", 60_000) { shopping(ada, list) == expected }
         SystemClock.sleep(800)
         shot("c6-merged")
         assertEquals(expected, shopping(ada, list))
