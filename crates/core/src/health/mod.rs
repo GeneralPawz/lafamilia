@@ -752,7 +752,19 @@ impl Session {
                 kept.problem = kept.problem.or(Some(found));
                 continue;
             }
-            match self.open_vault(&listed, &me) {
+            let mut opened = self.open_vault(&listed, &me);
+            // A listing that gives fewer keys than the phone holds, a box of
+            // the previous key that is wrong, would cost the older keys once
+            // the session ends: it waits, and is shown as unreadable.
+            if let (Ok(open), Some(Ok(before))) = (&opened, self.loaded.get(&id).map(|l| &l.open))
+                && before
+                    .keys
+                    .keys()
+                    .any(|epoch| !open.keys.contains_key(epoch))
+            {
+                opened = Err(HealthProblem::Unreadable);
+            }
+            match opened {
                 Ok(mut open) => {
                     // The keys that opened before stay, whatever the new
                     // boxes give: the chain is the same, so they still fit.

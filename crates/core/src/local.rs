@@ -463,13 +463,13 @@ fn take_in(
     Ok(changed)
 }
 
-/// The waiting edits of a vault that this device made: the row of the
-/// outbox, the operation, its slot and what is sealed in it. Deletions hold
-/// nothing sealed and are not among them.
+/// The waiting edits of a vault: the row of the outbox, the operation, its
+/// slot and what is sealed in it. Deletions hold nothing sealed and are not
+/// among them. Slots of other devices count too: what this phone copied from
+/// a lost vault, or queued again after a restore, waits in their slots.
 fn waiting_slots(
     conn: &Connection,
     vault: &str,
-    device: u64,
 ) -> rusqlite::Result<Vec<(i64, Op, String, String)>> {
     let rows = conn
         .prepare("SELECT n, body FROM outbox WHERE space = ?1 ORDER BY n")?
@@ -485,7 +485,7 @@ fn waiting_slots(
                 return None;
             };
             let (field, sealed) = (field.clone(), value.as_str()?.to_owned());
-            (op.stamp.device == device).then_some((n, op, field, sealed))
+            Some((n, op, field, sealed))
         })
         .collect())
 }
@@ -844,18 +844,16 @@ impl Local {
         })
     }
 
-    /// Whether an edit of a vault that this device made waits which `old`
-    /// says is sealed with a key that is not the newest any more.
+    /// Whether an edit of a vault waits which `old` says is sealed with a key that is not the newest any more.
     pub fn waits_sealed(&self, vault: &str, old: impl Fn(&str) -> bool) -> Result<bool, CoreError> {
         self.with(|conn| {
-            let device = clock(conn)?.device();
-            Ok(waiting_slots(conn, vault, device)?
+            Ok(waiting_slots(conn, vault)?
                 .iter()
                 .any(|(_, _, _, sealed)| old(sealed)))
         })
     }
 
-    /// Hands every waiting edit of a vault that this device made to `seal`
+    /// Hands every waiting edit of a vault to `seal`
     /// (record, slot, what is sealed) and keeps what it gives back in its
     /// place, in the record and in the outbox. The stamps stay, and so does
     /// what is inside: somebody who has the edit already changes nothing.
@@ -867,9 +865,8 @@ impl Local {
         let mut outcome = Ok(());
         self.with(|conn| {
             let tx = conn.unchecked_transaction()?;
-            let device = clock(&tx)?.device();
             let text = |e: serde_json::Error| rusqlite::Error::ToSqlConversionFailure(e.into());
-            for (n, op, field, sealed) in waiting_slots(&tx, vault, device)? {
+            for (n, op, field, sealed) in waiting_slots(&tx, vault)? {
                 let again = match seal(&op.record, &field, &sealed) {
                     Ok(Some(again)) => Value::String(again),
                     Ok(None) => continue,

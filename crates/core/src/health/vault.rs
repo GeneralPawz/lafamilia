@@ -914,8 +914,9 @@ impl Core {
     /// Seals what waits in a vault under an older key again with the newest
     /// one. Says whether it may be sent: a locked phone cannot do that, so
     /// there such edits wait until it is unlocked. What does not open, when
-    /// unlocked, goes as it is: it was on the server before, and is only
-    /// sent again.
+    /// unlocked, waits too, and the vault shows `Unreadable`: whether the
+    /// server has it already cannot be told, and under an older key it may
+    /// reach somebody who was taken out since.
     fn sealed_anew(&self, vault: &str) -> Result<bool, CoreError> {
         let epoch = self
             .peek()?
@@ -936,7 +937,7 @@ impl Core {
         if self.live().session.is_none() {
             return Ok(false);
         }
-        self.unlocked(|session, _| {
+        self.unlocked(|session, stored| {
             let Ok(opened) = session.opened_raw(vault) else {
                 return Ok(false);
             };
@@ -947,6 +948,12 @@ impl Core {
                     Ok(None)
                 }
             })?;
+            if self.local.waits_sealed(vault, old)? {
+                if let Some(kept) = stored.kept.iter_mut().find(|kept| kept.vault.id == vault) {
+                    kept.problem = kept.problem.or(Some(HealthProblem::Unreadable));
+                }
+                return Ok(false);
+            }
             Ok(true)
         })
     }

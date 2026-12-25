@@ -6249,3 +6249,116 @@ async fn a_guardian_added_after_the_backup_does_not_block_the_repair() {
     assert!(ben.notes(&ben.vault(&tom, ILL)).contains("better"));
 }
 
+/// What "bring back" copied waits in the slot of another phone. When somebody
+/// is taken out before it is sent, it is sealed anew first.
+#[tokio::test]
+async fn copied_entries_in_the_slot_of_another_phone_are_sealed_anew_before_they_are_sent() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    let two = linked(&family, &rosa).await;
+    rosa.core
+        .health_share(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    let lost = rosa.vault(&me, ILL);
+    let record = rosa.write(&lost, "symptom", "written before");
+    rosa.sync().await;
+    two.sync().await;
+    two.core.health_refresh().await.unwrap();
+    rosa.core
+        .health_delete_vault(me.clone(), ILL)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    rosa.core
+        .health_share(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    let new = rosa.vault(&me, ILL).id;
+    two.sync().await;
+    two.core.health_refresh().await.unwrap();
+    let bens = listed(&family, &ben)
+        .await
+        .into_iter()
+        .find(|v| v.id == new)
+        .unwrap();
+    let old = grant_key(&bens, &ben.id(), &identity_of(&ben));
+    two.core.health_restore_vaults(me.clone()).await.unwrap();
+    rosa.core
+        .health_unshare(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    two.sync().await;
+    assert_eq!(two.vault(&me, ILL).epoch, 3, "the phone knows Ben is out");
+    let op = op_of(&two, &new, &record);
+    assert!(
+        !opened_with(&old, &new, &op),
+        "not sent under the key Ben has"
+    );
+}
+
+/// The server passes a new epoch on with a wrong box of the previous key. The
+/// older keys stay on the phone, and what waits is not sent under the old key.
+#[tokio::test]
+async fn a_wrong_box_does_not_cost_the_older_keys_or_send_under_the_old_key() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    let two = linked(&family, &rosa).await;
+    rosa.core
+        .health_share(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    rosa.write(&rosa.vault(&me, ILL), "symptom", "old entry");
+    everybody_refreshes(&[&rosa, &two, &ben]).await;
+    let id = rosa.vault(&me, ILL).id;
+    let bens = listed(&family, &ben)
+        .await
+        .into_iter()
+        .find(|v| v.id == id)
+        .unwrap();
+    let old = grant_key(&bens, &ben.id(), &identity_of(&ben));
+    let handle = two.vault(&me, ILL);
+    let record = two.write(&handle, "symptom", "written on the train");
+    rosa.core
+        .health_unshare(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    let wrong = seal_previous(
+        &VaultKey::from_bytes([1; 32]),
+        &VaultKey::from_bytes([2; 32]),
+        &id,
+        3,
+    )
+    .unwrap();
+    let v = id.clone();
+    listing(&two, move |vaults| {
+        for vault in vaults.iter_mut().filter(|x| x.id == v) {
+            vault.epochs[2].previous = Some(URL_SAFE_NO_PAD.encode(&wrong));
+        }
+    });
+    two.core.health_lock();
+    two.sync().await;
+    two.core.health_unlock().unwrap();
+    two.sync().await;
+    assert_eq!(
+        shown(&two, ILL, &me).problem,
+        Some(HealthProblem::Unreadable)
+    );
+    assert!(sent_ops(&two, &id).iter().all(|op| op.record != record));
+    // After the next lock the older entries are still there.
+    two.core.health_lock();
+    two.core.health_unlock().unwrap();
+    assert_eq!(
+        two.notes(&handle),
+        set(&["old entry", "written on the train"])
+    );
+    // Once the server shows the true box, the entry goes out, and not under
+    // the key Ben has.
+    two.phone.http.honest();
+    two.core.health_refresh().await.unwrap();
+    two.sync().await;
+    assert_eq!(shown(&two, ILL, &me).problem, None);
+    let op = op_of(&two, &id, &record);
+    assert!(!opened_with(&old, &id, &op), "not under Ben's key");
+}
+
