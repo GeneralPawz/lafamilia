@@ -1,11 +1,12 @@
 name: Device
 
 # The app on a running Android: touched from outside, filmed, and measured
-# while it rests. Slower than the CI, so only when the app or the core changed.
+# while it rests, and with a family of two phones on a real server. Slower than
+# the CI, so only when the app or the core changed.
 on:
   push:
     branches: [main]
-    paths: ["android/**", "crates/**", "i18n/**", "design/**", "scripts/device-test.sh", ".github/workflows/device.yml"]
+    paths: ["android/**", "crates/**", "i18n/**", "design/**", "deploy/compose.dev.yml", "scripts/device-test.sh", "scripts/family-stack.sh", ".github/workflows/device.yml"]
   workflow_dispatch:
 
 permissions:
@@ -19,7 +20,7 @@ jobs:
   emulator:
     name: Emulator
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -34,6 +35,10 @@ jobs:
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
           make android
           cd android && ./gradlew :app:assembleDebugAndroidTest
+      - name: Build the server
+        run: cargo build -p lafamilia-server
+      - name: Start the server and the test identity provider
+        run: scripts/family-stack.sh up
       - name: Let the emulator use the machine's virtualisation
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -50,7 +55,13 @@ jobs:
           ram-size: 4096M
           disable-animations: false
           emulator-options: -no-window -gpu swangle_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
-          script: scripts/device-test.sh target/device
+          script: LAFAMILIA_FAMILY_SERVER=http://10.0.2.2:8787 scripts/device-test.sh target/device
+      - name: What the server and Dex said
+        if: always()
+        run: |
+          mkdir -p target/device
+          cp target/family-stack/server.log target/device/server.log || true
+          docker logs "$(docker ps -aq --filter name=lafamilia-family-test | head -n 1)" > target/device/dex.log 2>&1 || true
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
