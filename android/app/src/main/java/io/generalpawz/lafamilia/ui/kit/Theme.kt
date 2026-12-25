@@ -105,12 +105,13 @@ object Look {
 
 /**
  * The look of a screen of [module] (`null`: of none, such as Today).
- * Material's own parts take their colours from the same tones.
+ * Material's own parts take their colours from the same tones. [own] are
+ * a screen's own, for the one that must not glare (the quiet attack screen).
  */
 @Composable
-fun LaFamiliaTheme(module: String? = null, dark: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
+fun LaFamiliaTheme(module: String? = null, dark: Boolean = isSystemInDarkTheme(), own: Tones? = null, content: @Composable () -> Unit) {
     val all = if (dark) DarkTones else LightTones
-    val tones = all[module] ?: all.getValue("neutral")
+    val tones = own ?: all[module] ?: all.getValue("neutral")
     val states = if (dark) States(DarkGood, DarkWarn, DarkAlarm) else States(LightGood, LightWarn, LightAlarm)
     val scheme = remember(tones) {
         (if (dark) darkColorScheme() else lightColorScheme()).copy(

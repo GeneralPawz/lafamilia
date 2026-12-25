@@ -1,0 +1,163 @@
+package io.generalpawz.lafamilia
+
+import android.content.Intent
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ActivityScenario
+import androidx.test.core.app.ApplicationProvider
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.captureScreenRoboImage
+import io.generalpawz.lafamilia.core.Core
+import io.generalpawz.lafamilia.core.HealthPrefs
+import java.io.File
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+private const val PHONE = "de-w412dp-h915dp-notnight-420dpi"
+
+/**
+ * The quiet screen of an attack, every page and state of it, drawn into
+ * `android/app/build/shots` like the other screens: `make shots ONLY=quiet`.
+ * It has a class of its own so that it does not share lines with the others.
+ */
+@OptIn(ExperimentalRoborazziApi::class, ExperimentalTestApi::class)
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [36], qualifiers = PHONE, application = DemoApp::class)
+class QuietScreensTest {
+    @get:Rule
+    val compose = createEmptyComposeRule()
+
+    /** What the test does to the core before the screen opens; returns the key to open, or `null` for the person's own. */
+    private fun shot(
+        name: String,
+        night: Boolean = false,
+        large: Boolean = false,
+        diary: Boolean = true,
+        prepare: (Core) -> String? = { null },
+        act: (Core, String?) -> Unit = { _, _ -> },
+    ) {
+        assumeTrue(name.contains(System.getProperty("lafamilia.only").orEmpty()))
+        if (night) RuntimeEnvironment.setQualifiers("+night")
+        if (large) {
+            RuntimeEnvironment.setQualifiers("en-w360dp-h800dp-notnight-420dpi")
+            RuntimeEnvironment.setFontScale(1.5f)
+        }
+        val core = demoCore(Stage.Full)
+        DemoApp.demo = core
+        runBlocking { core.healthSetUp() }
+        if (diary) fillAttacks(core) else runBlocking { }
+        val key = prepare(core)
+        val start = QuietActivity.intent(ApplicationProvider.getApplicationContext(), key)
+        ActivityScenario.launch<QuietActivity>(start).use {
+            compose.waitForIdle()
+            act(core, key)
+            settle()
+            captureScreenRoboImage(File(System.getProperty("lafamilia.shots")!!, "$name.png").path)
+        }
+    }
+
+    private fun settle() = repeat(4) {
+        compose.waitForIdle()
+        Thread.sleep(80)
+        compose.waitForIdle()
+    }
+
+    private fun see(text: String) = try {
+        compose.waitUntilAtLeastOneExists(hasText(text, substring = true), timeoutMillis = 10_000)
+    } catch (e: androidx.compose.ui.test.ComposeTimeoutException) {
+        captureScreenRoboImage(File(System.getProperty("lafamilia.shots")!!, "failed-quiet.png").path)
+        throw e
+    }
+
+    private fun tap(text: String) {
+        see(text)
+        // A button at the foot of a long page is below the edge until it is scrolled to.
+        compose.onAllNodesWithText(text, substring = true)[0].performScrollTo().performClick()
+        settle()
+    }
+
+    private fun running(core: Core) = startAttack(core, 110, 15)
+
+    // The main page: the attack runs, one dose is noted.
+    @Test fun main() = shot("quiet-main", prepare = { running(it); it.migraineNow(System.currentTimeMillis()).running.first().key }) { _, _ -> see("genommen") }
+    @Test fun mainNight() = shot("quiet-main-night", night = true, prepare = { running(it) }) { _, _ -> see("genommen") }
+    @Test fun mainLarge() = shot("quiet-large-main", large = true, prepare = { running(it) }) { _, _ -> see("taken") }
+
+    /** The widget or a tap on "starts now": nothing runs, so the screen begins one at once. */
+    @Test fun begins() = shot("quiet-begins") { _, _ -> see("Rückgängig") }
+    @Test fun beginsUndo() = shot("quiet-begins-undone") { _, _ -> tap("Rückgängig") }
+
+    @Test fun doseTaken() = shot("quiet-dose-taken", prepare = { running(it) }) { _, _ -> tap("genommen"); see("Rückgängig") }
+    @Test fun doseDue() = shot("quiet-dose-due", prepare = { startAttack(it, 200, 20) }) { _, _ -> see("nach dem Medikament") }
+    @Test fun doseDueLarge() = shot("quiet-large-dose-due", large = true, prepare = { startAttack(it, 200, 20) }) { _, _ -> see("after the medicine") }
+    @Test fun medicines() = shot("quiet-medicines", prepare = { running(it) }) { _, _ -> tap("Anderes Medikament"); see("Welches") }
+    @Test fun how() = shot("quiet-how", prepare = { running(it) }) { _, _ -> tap("Wie ist es?"); tap("Mittel"); tap("Links") }
+    @Test fun howLarge() = shot("quiet-large-how", large = true, prepare = { running(it) }) { _, _ -> tap("How is it?"); tap("Moderate"); tap("Left") }
+    @Test fun startTime() = shot("quiet-start-time", prepare = { running(it) }) { _, _ -> tap("Wie ist es?"); tap("früher begonnen"); tap("1 Std früher") }
+
+    @Test fun end() = shot("quiet-end", prepare = { running(it) }) { _, _ -> tap("Vorbei"); see("Jetzt vorbei") }
+    /** Nothing was noted for hours: "now" is not offered. */
+    @Test fun endNeedsTime() = shot("quiet-end-needs-time", prepare = { startAttack(it, 400) }) { _, _ -> tap("Vorbei"); see("War früher vorbei") }
+    @Test fun endTime() = shot("quiet-end-time", prepare = { startAttack(it, 400) }) { _, _ -> tap("Vorbei"); tap("War früher vorbei"); tap("1 Std früher") }
+    @Test fun endTimeLarge() = shot("quiet-large-end-time", large = true, prepare = { startAttack(it, 400) }) { _, _ -> tap("It is over"); tap("It was over earlier"); tap("1 h earlier") }
+    @Test fun ended() = shot("quiet-ended", prepare = { running(it) }) { _, _ -> tap("Vorbei"); tap("Jetzt vorbei"); see("Vorbei um") }
+    @Test fun endedAsks() = shot("quiet-ended-asks", prepare = { startAttack(it, 200, 20) }) { _, _ -> tap("Vorbei"); tap("Jetzt vorbei"); see("nach dem Medikament") }
+
+    @Test fun unsure() = shot("quiet-unsure", prepare = { startAttack(it, 20 * 60) }) { _, _ -> see("Läuft es noch") }
+    @Test fun unsureLarge() = shot("quiet-large-unsure", large = true, prepare = { startAttack(it, 20 * 60) }) { _, _ -> see("still on") }
+    @Test fun long() = shot("quiet-long", prepare = { core ->
+        val key = startAttack(core, 80 * 60)
+        core.migraineNote(key, io.generalpawz.lafamilia.core.AttackDraft("", null, null, null, null, null, io.generalpawz.lafamilia.core.Pain.MODERATE, null, null, null, null, null, null, null))
+        key
+    }) { _, _ -> see("drei Tagen") }
+
+    @Test fun help() = shot("quiet-help", prepare = { running(it) }) { _, _ -> tap("Wann sofort Hilfe"); see("Im Zweifel") }
+    @Test fun helpLarge() = shot("quiet-large-help", large = true, prepare = { running(it) }) { _, _ -> tap("When to get help"); see("If in doubt") }
+
+    /** With "ask before opening" on and no open session the core names no medicine. */
+    @Test fun namesHidden() = shot("quiet-names-hidden", prepare = {
+        running(it)
+        it.setHealthPrefs(HealthPrefs(false, true))
+        it.healthLock()
+        null
+    }) { _, _ -> see("Medikament genommen") }
+
+    /** The attack was taken back on another phone: the next tap is refused, and says so with the time of the tap. */
+    @Test fun failed() = shot("quiet-failed", prepare = { running(it) }) { core, _ ->
+        see("genommen")
+        core.migraineNow(System.currentTimeMillis()).running.forEach { core.migraineEnd(it.key, System.currentTimeMillis() - 60_000) }
+        tap("genommen")
+        see("Nicht notiert")
+    }
+    @Test fun failedLarge() = shot("quiet-large-failed", large = true, prepare = { running(it) }) { core, _ ->
+        see("taken")
+        core.migraineNow(System.currentTimeMillis()).running.forEach { core.migraineEnd(it.key, System.currentTimeMillis() - 60_000) }
+        tap("taken")
+        see("Not noted")
+    }
+
+    @Test fun nothingRuns() = shot("quiet-idle", prepare = { "mig|none|none" }) { _, _ -> see("Gerade läuft kein Anfall") }
+    @Test fun diaryOff() = shot("quiet-off", diary = false) { _, _ -> see("ist aus") }
+
+    @Test fun tapsAreSaved() = shot("quiet-saved-check", prepare = { running(it) }) { core, _ ->
+        tap("Wie ist es?")
+        tap("Mittel")
+        tap("Zurück")
+        val seen = core.migraineNow(System.currentTimeMillis()).running.single().attack
+        assertTrue(seen.pain == io.generalpawz.lafamilia.core.Pain.MODERATE)
+        assertTrue(seen.doses.size == 1)
+    }
+}

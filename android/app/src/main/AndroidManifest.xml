@@ -60,6 +60,16 @@
             </intent-filter>
         </activity>
 
+        <!-- The screen of an attack that is on: a task of its own (back never shows the bright app), not in the recents. -->
+        <activity
+            android:name=".QuietActivity"
+            android:exported="false"
+            android:taskAffinity=""
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:theme="@style/Theme.LaFamilia.Quiet"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden" />
+
         <!-- What the UnifiedPush distributor says: the server wakes the phone with it. -->
         <service android:name=".platform.PushReceiver" android:exported="false">
             <intent-filter>
