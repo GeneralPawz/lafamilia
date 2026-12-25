@@ -34,6 +34,16 @@ done
 "$adb" shell mkdir -p /data/local/tmp/film
 "$adb" logcat -c || true
 
+# A device that has just started is busy with itself for a while. The runner
+# makes the demo family while the app starts, and Android ends an app that
+# takes too long over that: so wait until less waits than there are processors.
+for _ in $(seq 1 36); do
+  load="$("$adb" shell cat /proc/loadavg | cut -d. -f1)"
+  [ "${load:-9}" -lt 3 ] && break
+  sleep 5
+done
+echo "the load of the device is ${load:-unknown}"
+
 # A film of everything, in parts, since one may last three minutes at most.
 ( n=10; while "$adb" shell "screenrecord --size 540x1200 --bit-rate 3000000 --time-limit 170 /data/local/tmp/film/$n.mp4"; do n=$((n + 1)); done ) >/dev/null 2>&1 &
 film=$!
