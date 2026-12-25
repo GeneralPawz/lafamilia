@@ -10,6 +10,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -166,13 +167,15 @@ fun SideButton(
     enabled: Boolean = true,
     wide: Boolean = false,
     icon: ImageVector? = null,
+    compact: Boolean = false,
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(16.dp),
         colors = ButtonDefaults.buttonColors(containerColor = Look.tones.raised, contentColor = Look.tones.ink),
-        modifier = modifier.heightIn(min = 46.dp).then(if (wide) Modifier.fillMaxWidth() else Modifier),
+        contentPadding = if (compact) PaddingValues(horizontal = 14.dp, vertical = 8.dp) else ButtonDefaults.ContentPadding,
+        modifier = modifier.heightIn(min = 48.dp).then(if (wide) Modifier.fillMaxWidth() else Modifier),
     ) {
         if (icon != null) {
             Icon(icon, contentDescription = null, modifier = Modifier.size(19.dp))

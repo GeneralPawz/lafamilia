@@ -8,17 +8,18 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.RotateRight
@@ -51,6 +52,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -62,12 +64,20 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import io.generalpawz.lafamilia.R
@@ -120,6 +130,9 @@ private sealed interface Drag {
     data class Thing(val thing: FurnitureInfo) : Drag
 }
 
+/** The least that a finger is given to take hold of on the plan. */
+private val HANDLE = 48.dp
+
 private val DOOR = Color(0xFFA1887F)
 private val WINDOW = Color(0xFF42A5F5)
 
@@ -134,6 +147,7 @@ private fun HomePlan.with(room: RoomInfo): HomePlan = copy(rooms = rooms.map { i
  * The screen decides nothing about the plan: what a touch hits and where a
  * drag ends come from the core, and so does every change.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
     val model = scope.model
@@ -151,6 +165,7 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
     var picking by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf(false) }
 
+    val density = LocalDensity.current
     val current by rememberUpdatedState(plan)
     val shown = draft ?: plan
     val selectedRoom = shown.room(selection?.room)?.takeIf { it.level == level }
@@ -173,12 +188,13 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
         }
         val (left, right) = points.minOf { it.x } to points.maxOf { it.x }
         val (top, bottom) = points.minOf { it.y } to points.maxOf { it.y }
-        // Room above for the controls, and below for the menu's orb.
-        val usable = Size(size.width * 0.86f, size.height * 0.62f)
+        // Room above for the controls, and below for the chosen part's buttons, two rows of them, and the menu's orb.
+        val (above, below) = with(density) { 104.dp.toPx() to 210.dp.toPx() }
+        val usable = Size(size.width * 0.86f, (size.height - above - below).coerceAtLeast(size.height * 0.3f))
         scale = min(usable.width / max(right - left, 100), usable.height / max(bottom - top, 100))
         offset = Offset(
             size.width / 2f - (left + right) / 2f * scale,
-            size.height * 0.52f - (top + bottom) / 2f * scale,
+            above + usable.height / 2f - (top + bottom) / 2f * scale,
         )
     }
     val roomsHere = plan.rooms.count { it.level == level }
@@ -206,7 +222,8 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                         val start = down.position
                         fun onPlan(at: Offset) =
                             PlanPoint(((at.x - offset.x) / scale).roundToInt(), ((at.y - offset.y) / scale).roundToInt())
-                        val reach = (22.dp.toPx() / scale).roundToInt().coerceAtLeast(4)
+                        // A thumb takes hold of a handle within half of the 48 dp that it is given.
+                        val reach = (HANDLE.toPx() / 2 / scale).roundToInt().coerceAtLeast(4)
                         val snap = (10.dp.toPx() / scale).roundToInt().coerceIn(3, 40)
                         val hit = planHit(base, nav.level, onPlan(start), reach, selection?.room)
                         val drag = if (canEdit) dragFor(hit, selection, base) else null
@@ -354,6 +371,8 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                 }
                 drawPath(paths.getValue(room.id), color, style = Stroke(wallWidth))
             }
+            // What a wall's length must not cover: doors and windows, and the rooms' names.
+            val taken = mutableListOf<Rect>()
             for (room in rooms) {
                 for (opening in room.openings) {
                     val wall = opening.wall.toInt()
@@ -372,6 +391,7 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                         from, to, wallWidth * if (selected) 1.1f else 0.5f, StrokeCap.Round,
                     )
                     if (selected) drawLine(colors.primary, from, to, wallWidth * 0.3f, StrokeCap.Round)
+                    taken += Rect(Offset(min(from.x, to.x), min(from.y, to.y)), Offset(max(from.x, to.x), max(from.y, to.y))).inflate(wallWidth)
                 }
             }
             for (room in rooms) {
@@ -402,6 +422,7 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                         (if (room.id == selection?.room) colors.primaryContainer else colors.surfaceVariant).copy(alpha = 0.86f),
                         middle - Offset(wide / 2, name.size.height + 3.dp.toPx()), Size(wide, tall), CornerRadius(8.dp.toPx()),
                     )
+                    taken += Rect(middle - Offset(wide / 2, name.size.height + 3.dp.toPx()), Size(wide, tall))
                     drawText(name, topLeft = middle - Offset(name.size.width / 2f, name.size.height.toFloat()))
                     drawText(area, topLeft = middle - Offset(area.size.width / 2f, 0f))
                 }
@@ -414,10 +435,13 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                     val (a, b) = at(p) to at(q)
                     val metres = hypot((q.x - p.x).toDouble(), (q.y - p.y).toDouble()) / 100
                     val text = measurer.measure(number(metres) + " m", smallStyle.copy(color = colors.onPrimary))
-                    if ((b - a).getDistance() > text.size.width * 1.4f) {
-                        val middle = (a + b) / 2f
-                        val pad = Offset(4.dp.toPx(), 1.dp.toPx())
-                        val corner = middle - Offset(text.size.width / 2f, text.size.height / 2f)
+                    val middle = (a + b) / 2f
+                    val pad = Offset(4.dp.toPx(), 1.dp.toPx())
+                    val corner = middle - Offset(text.size.width / 2f, text.size.height / 2f)
+                    val chip = Rect(corner - pad, Size(text.size.width + 2 * pad.x, text.size.height + 2 * pad.y))
+                    // A length that would cover a name, a door or another length is left out, so that nothing is cut off.
+                    if ((b - a).getDistance() > text.size.width * 1.4f && taken.none { it.overlaps(chip) }) {
+                        taken += chip
                         drawRoundRect(
                             colors.primary, corner - pad,
                             Size(text.size.width + 2 * pad.x, text.size.height + 2 * pad.y), CornerRadius(6.dp.toPx()),
@@ -442,9 +466,13 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
         ) {
             LevelStepper(level, onChange = { nav.level = it; selection = null })
             Box(Modifier.weight(1f))
-            RoundButton(Icons.Filled.ViewInAr, stringResource(R.string.nav_home_view_3d), { nav.open("home_view_3d") })
+            RoundButton(Icons.Filled.ViewInAr, stringResource(R.string.nav_home_view_3d), { nav.open("home_view_3d") }, size = HANDLE)
             Box(Modifier.size(Space.s))
-            RoundButton(Icons.Filled.ZoomOutMap, stringResource(R.string.home_fit), ::fit)
+            RoundButton(Icons.Filled.ZoomOutMap, stringResource(R.string.home_fit), ::fit, size = HANDLE)
+        }
+
+        if (scale > 0f) {
+            PlanNodes(shown.rooms.filter { it.level == level }, selection, selectedRoom, at = { Offset(offset.x + it.x * scale, offset.y + it.y * scale) }, scale) { selection = it }
         }
 
         if (roomsHere == 0) {
@@ -487,9 +515,11 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                         )
                     }
                     if (chosen != null) {
-                        Row(
-                            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = Space.m),
+                        // All of them in sight: a row that scrolls hides its last button without a hint.
+                        FlowRow(
+                            Modifier.padding(horizontal = Space.m),
                             horizontalArrangement = Arrangement.spacedBy(Space.s),
+                            verticalArrangement = Arrangement.spacedBy(Space.s),
                         ) { Actions(chosen, selectedRoom, onProperties = { editing = true }, onFurniture = { picking = true }, change = ::change, select = { selection = it }, onContents = { nav.open("inventory_places", it) }) }
                     }
                 }
@@ -516,6 +546,86 @@ fun PlanEditor(scope: Scope, plan: HomePlan, modifier: Modifier = Modifier) {
                     made = core.addFurniture(space, room.id, shape)
                 }
             }
+        }
+    }
+}
+
+/**
+ * The plan for whatever cannot see it, such as a screen reader, and for a
+ * test that touches it from outside: a node over every room, and over each
+ * part of the chosen room that a finger can take hold of, exactly where it
+ * is drawn. The nodes draw nothing and take no touch of their own.
+ */
+@Composable
+private fun PlanNodes(
+    rooms: List<RoomInfo>,
+    selection: Selection?,
+    chosen: RoomInfo?,
+    at: (PlanPoint) -> Offset,
+    scale: Float,
+    select: (Selection) -> Unit,
+) {
+    val density = LocalDensity.current
+    val context = LocalContext.current
+    val (cornerWord, wallWord) = stringResource(R.string.home_corner) to stringResource(R.string.home_wall)
+    val (doorWord, windowWord) = stringResource(R.string.home_door) to stringResource(R.string.home_window)
+    val handle = with(density) { HANDLE.toPx() }
+
+    @Composable
+    fun Node(left: Float, top: Float, width: Float, height: Float, description: String, selected: Boolean, pick: () -> Unit) {
+        Box(
+            Modifier
+                .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
+                .size(with(density) { width.roundToInt().toDp() }, with(density) { height.roundToInt().toDp() })
+                .semantics {
+                    contentDescription = description
+                    this.selected = selected
+                    role = Role.Button
+                    onClick { pick(); true }
+                },
+        )
+    }
+
+    /** A node that is at least one handle wide and high, around a point. */
+    @Composable
+    fun Around(centre: Offset, description: String, selected: Boolean, wide: Float = handle, high: Float = handle, pick: () -> Unit) {
+        val (w, h) = max(wide, handle) to max(high, handle)
+        Node(centre.x - w / 2, centre.y - h / 2, w, h, description, selected, pick)
+    }
+
+    for (room in rooms) {
+        val (from, to) = at(PlanPoint(room.outline.minOf { it.x }, room.outline.minOf { it.y })) to
+            at(PlanPoint(room.outline.maxOf { it.x }, room.outline.maxOf { it.y }))
+        Node(from.x, from.y, to.x - from.x, to.y - from.y, room.name + ", " + number(room.area) + " m²", chosen?.id == room.id) { select(Selection.Whole(room.id)) }
+    }
+    if (chosen == null) return
+    val n = chosen.outline.size
+    for (i in 0 until n) {
+        val (a, b) = at(chosen.outline[i]) to at(chosen.outline[(i + 1) % n])
+        val here = (selection as? Selection.Wall)?.takeIf { it.wall == i }
+        Around((a + b) / 2f, "$wallWord ${i + 1}", here != null) {
+            val (p, q) = chosen.outline[i] to chosen.outline[(i + 1) % n]
+            select(Selection.Wall(chosen.id, i, (hypot((q.x - p.x).toDouble(), (q.y - p.y).toDouble()) / 2).roundToInt()))
+        }
+    }
+    chosen.outline.forEachIndexed { i, point ->
+        Around(at(point), "$cornerWord ${i + 1}", (selection as? Selection.Corner)?.corner == i) { select(Selection.Corner(chosen.id, i)) }
+    }
+    for (opening in chosen.openings) {
+        val wall = opening.wall.toInt()
+        if (wall >= n) continue
+        val (a, b) = at(chosen.outline[wall]) to at(chosen.outline[(wall + 1) % n])
+        val length = (b - a).getDistance()
+        if (length <= 0f) continue
+        val centre = a + (b - a) / length * (opening.at * scale)
+        val word = if (opening.kind == OpeningType.DOOR) doorWord else windowWord
+        Around(centre, "$word · ${opening.width} cm", (selection as? Selection.Opening)?.id == opening.id) { select(Selection.Opening(chosen.id, opening.id)) }
+    }
+    for (thing in chosen.furniture) {
+        val name = thing.name.ifEmpty { homeText(context, "shape", thing.shape) }
+        val reach = max(thing.width, thing.depth) * scale
+        Around(at(PlanPoint(thing.x, thing.y)), name, (selection as? Selection.Thing)?.id == thing.id, wide = reach, high = reach) {
+            select(Selection.Thing(chosen.id, thing.id))
         }
     }
 }
@@ -611,7 +721,7 @@ private fun selectionFor(hit: PlanHit): Selection? = when (hit) {
 }
 
 @Composable
-private fun Action(icon: ImageVector, text: String, onClick: () -> Unit) = SideButton(text, onClick, icon = icon)
+private fun Action(icon: ImageVector, text: String, onClick: () -> Unit) = SideButton(text, onClick, icon = icon, compact = true)
 
 /** The furniture there is to choose from, as tiles. */
 @Composable
