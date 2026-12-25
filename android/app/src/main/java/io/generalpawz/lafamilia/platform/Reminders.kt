@@ -62,8 +62,10 @@ object Reminders {
         val alarm = PendingIntent.getBroadcast(
             context, 0, Intent(context, ReminderReceiver::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
+        // One alarm for both: the next reminder, and when something about a running attack changes by itself.
+        val change = Attacks.refresh(context, core)
         // Without anything to come, look again in a week.
-        val next = coming.minOfOrNull { it.atMs } ?: (now + 6 * DAY)
+        val next = listOfNotNull(coming.minOfOrNull { it.atMs }, change).minOrNull() ?: (now + 6 * DAY)
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || alarms.canScheduleExactAlarms()) {
             alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, alarm)
         } else {

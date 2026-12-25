@@ -69,6 +69,7 @@ object Widgets {
     suspend fun update(context: Context) {
         TodayWidget().updateAll(context)
         ShoppingWidget().updateAll(context)
+        QuietWidget().updateAll(context)
     }
 }
 
