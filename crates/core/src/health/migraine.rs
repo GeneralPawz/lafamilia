@@ -1843,6 +1843,11 @@ fn runs_into_another(all: &[mm::Attack], replacing: Option<&str>, next: &mm::Att
 }
 
 impl Core {
+    /// What is wrong with a vault of this phone, if anything.
+    fn vault_problem(&self, vault: &str) -> Result<Option<HealthProblem>, CoreError> {
+        self.unlocked(|_, stored| Ok(stored.entry(vault).and_then(|kept| kept.problem)))
+    }
+
     /// Why a person has no migraine vault that opens: what is wrong with one
     /// of theirs, else that it is not there.
     fn why_missing(&self, person: &str) -> CoreError {
@@ -1906,7 +1911,20 @@ impl Core {
             return Err(problem(HealthProblem::NotAllowed));
         }
         match self.area(&person, HealthArea::Migraine) {
-            Ok(_) => {}
+            Ok(handle) => {
+                // A vault the server no longer has, or that does not open as
+                // it should, takes entries that go nowhere: look again once,
+                // which may find the one another phone made, and else say why.
+                if self.vault_problem(&handle.id)?.is_some() {
+                    let listing = self.hold_listing().await;
+                    self.fetch_health(&listing).await?;
+                    drop(listing);
+                    let handle = self.area(&person, HealthArea::Migraine)?;
+                    if let Some(wrong) = self.vault_problem(&handle.id)? {
+                        return Err(problem(wrong));
+                    }
+                }
+            }
             Err(CoreError::Health {
                 problem: HealthProblem::NotAllowed,
             }) => {

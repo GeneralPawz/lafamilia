@@ -342,7 +342,7 @@ fn without(kind: &str) -> bool {
 }
 
 /// How many stories `Rng::block` tells.
-const BLOCKS: u8 = 24;
+const BLOCKS: u8 = 25;
 
 struct Rng(u64);
 
@@ -578,6 +578,10 @@ impl Rng {
                 person: self.pick(&[0, 0, 1, 1, 2]),
             },
             109 => Step::Join,
+            112..=113 => Step::TurnOn {
+                phone,
+                subject: self.pick(&[ROSA as u8, TOM as u8, TOM as u8]),
+            },
             110..=111 => Step::LinkHidden {
                 person: self.pick(&[0, 0, 1]),
                 subject: self.pick(&[TOM as u8, TOM as u8, ROSA as u8]),
@@ -1477,6 +1481,50 @@ impl Rng {
                     Step::Unlock { phone: r2 },
                     Step::Honest { phone: r2 },
                     sync(r2, true),
+                ]);
+            }
+            // A guardian is taken out of the child's vaults while the server
+            // shows another guardian's phone what it should not; the diary of
+            // the child is turned on from the older state.
+            24 => {
+                let attack = self.pick(&[
+                    Spec::Garble { subject: tom, area },
+                    Spec::Withhold { subject: tom, area },
+                    Spec::Older { subject: tom, area },
+                ]);
+                out.extend([
+                    Step::SetUpChild { phone: r, with: 1 },
+                    sync(r, true),
+                    sync(b, true),
+                    Step::Unshare {
+                        phone: b,
+                        subject: tom,
+                        area,
+                        with: rosa,
+                    },
+                    Step::Unshare {
+                        phone: r,
+                        subject: tom,
+                        area,
+                        with: ben,
+                    },
+                    sync(r, false),
+                    Step::Hostile {
+                        phone: r,
+                        spec: attack,
+                    },
+                    Step::TurnOn {
+                        phone: r,
+                        subject: tom,
+                    },
+                    sync(r, true),
+                    Step::Honest { phone: r },
+                    Step::TurnOn {
+                        phone: r,
+                        subject: tom,
+                    },
+                    sync(r, true),
+                    sync(b, true),
                 ]);
             }
             // The data gets another name over and over.

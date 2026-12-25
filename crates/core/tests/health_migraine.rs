@@ -1172,15 +1172,16 @@ async fn a_guardian_who_keeps_nothing_is_told_why_and_a_stranger_is_refused() {
         .await
         .unwrap();
     ben.refresh().await;
-    // Ben may look after Tom, but holds none of his vaults: he is told so,
-    // and nothing is made beside the vaults that are there.
+    // Ben may look after Tom, but holds none of his vaults: from his phone
+    // that is a child nobody set up. Setting up is then refused by the server
+    // as done already, which says why; nothing is made beside what is there.
     assert_eq!(
         problem_of(
             ben.core
                 .migraine_turn_on(tom.clone(), TODAY.to_owned())
                 .await
         ),
-        HealthProblem::NotAllowed
+        HealthProblem::NotSetUp
     );
     // Somebody who is no guardian of Tom is refused up front.
     let guest = family
@@ -2385,4 +2386,184 @@ async fn a_dose_dated_far_ahead_does_not_make_the_overview_slow_or_long() {
     let seen = overview(&rosa, &me, at("2026-12-24", "12:00"));
     assert!(seen.months.len() <= 13);
     assert!(began.elapsed() < Duration::from_secs(5));
+}
+
+// --- review: the keepers of a child's new vault ----------------------------------------
+
+fn migraine_vaults_of(member: &Member, person: &str) -> usize {
+    member
+        .core
+        .health_vaults()
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.person_id == person && v.area == Some(HealthArea::Migraine))
+        .count()
+}
+
+#[tokio::test]
+async fn a_vault_of_the_child_that_does_not_open_stops_the_new_one() {
+    let (_family, rosa, _ben, tom) = tom_with_four_vaults().await;
+    // The server shows Rosa's phone grants that do not open, as it would
+    // after rosters it does not let her read: her phone must not sign a new
+    // vault from rosters that may name somebody who was taken out.
+    let child = tom.clone();
+    rosa.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/vaults") && request.method == "GET" {
+            let mut listing: lafamilia_api::Vaults =
+                serde_json::from_slice(&response.body).unwrap();
+            for vault in listing.vaults.iter_mut().filter(|v| v.person_id == child) {
+                vault.grant = Some(base64::Engine::encode(
+                    &base64::engine::general_purpose::URL_SAFE_NO_PAD,
+                    [1u8; 82],
+                ));
+            }
+            response.body = serde_json::to_vec(&listing).unwrap();
+        }
+        response
+    });
+    rosa.core.health_refresh().await.unwrap();
+    assert_eq!(
+        problem_of(
+            rosa.core
+                .migraine_turn_on(tom.clone(), TODAY.to_owned())
+                .await
+        ),
+        HealthProblem::Unreadable
+    );
+    rosa.phone.http.honest();
+    rosa.core.health_refresh().await.unwrap();
+    assert_eq!(migraine_vaults_of(&rosa, &tom), 0);
+}
+
+#[tokio::test]
+async fn a_keeper_whose_role_changed_does_not_stop_the_diary_and_is_left_out() {
+    let (_family, rosa, ben, tom) = tom_with_four_vaults().await;
+    let house = rosa.core.households().unwrap().remove(0).id;
+    rosa.core
+        .set_role(house, ben.id(), lafamilia_core::MemberRole::Teen)
+        .await
+        .unwrap();
+    rosa.refresh().await;
+    on(&rosa, &tom).await;
+    let readers: Vec<String> = rosa
+        .core
+        .health_vaults()
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.person_id == tom && v.area == Some(HealthArea::Migraine))
+        .flat_map(|v| v.readers.into_iter().map(|r| r.name))
+        .collect();
+    assert!(!readers.contains(&"Ben".to_owned()), "{readers:?}");
+    assert!(overview(&rosa, &tom, now()).enabled);
+}
+
+#[tokio::test]
+async fn a_child_nobody_set_up_is_not_set_up_by_turning_the_diary_on() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let household = rosa.core.households().unwrap().remove(0);
+    rosa.core
+        .add_managed_member(household.id, "Tom".to_owned())
+        .await
+        .unwrap();
+    let tom = rosa
+        .core
+        .households()
+        .unwrap()
+        .remove(0)
+        .members
+        .into_iter()
+        .find(|member| member.name == "Tom")
+        .unwrap()
+        .person_id;
+    rosa.refresh().await;
+    ben.refresh().await;
+    assert_eq!(
+        problem_of(
+            rosa.core
+                .migraine_turn_on(tom.clone(), TODAY.to_owned())
+                .await
+        ),
+        HealthProblem::NotSetUp
+    );
+    // Ben can still be named when it is set up properly.
+    rosa.core
+        .health_set_up_child(tom, vec![ben.id()])
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn the_other_guardian_stays_a_keeper_when_the_illness_vault_of_the_child_was_erased() {
+    let (_family, rosa, ben, tom) = tom_with_four_vaults().await;
+    rosa.core
+        .health_delete_vault(tom.clone(), HealthArea::Illness)
+        .await
+        .unwrap();
+    rosa.sync().await;
+    rosa.refresh().await;
+    ben.sync().await;
+    ben.refresh().await;
+    on(&rosa, &tom).await;
+    let readers: Vec<String> = rosa
+        .core
+        .health_vaults()
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.person_id == tom && v.area == Some(HealthArea::Migraine))
+        .flat_map(|v| v.readers.into_iter().map(|r| r.name))
+        .collect();
+    assert!(readers.contains(&"Ben".to_owned()), "{readers:?}");
+    // Only the Migraine area was made: the erased vault stays erased.
+    let illness = rosa
+        .core
+        .health_vaults()
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.person_id == tom && v.area == Some(HealthArea::Illness))
+        .count();
+    assert_eq!(illness, 0);
+}
+
+#[tokio::test]
+async fn turning_on_a_vault_the_server_lost_is_not_success() {
+    let (_family, rosa, me) = rosa_on().await;
+    let two = _family.another_phone(&rosa).await;
+    rosa.sync().await;
+    two.sync().await;
+    // Phone one erases the diary; phone two still holds it.
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Migraine)
+        .await
+        .unwrap();
+    rosa.sync().await;
+    two.core.health_refresh().await.unwrap();
+    let shown = two
+        .core
+        .health_vaults()
+        .unwrap()
+        .into_iter()
+        .find(|v| v.person_id == me && v.area == Some(HealthArea::Migraine))
+        .map(|v| v.problem);
+    assert_eq!(shown, Some(Some(HealthProblem::Missing)));
+    // Where two sees the vault as lost, turning on says so: entries made now
+    // would go nowhere.
+    assert_eq!(
+        problem_of(
+            two.core
+                .migraine_turn_on(me.clone(), TODAY.to_owned())
+                .await
+        ),
+        HealthProblem::Missing
+    );
+    // Once phone one made a new vault, two takes that one.
+    rosa.core
+        .migraine_turn_on(me.clone(), TODAY.to_owned())
+        .await
+        .unwrap();
+    rosa.sync().await;
+    two.core
+        .migraine_turn_on(me.clone(), TODAY.to_owned())
+        .await
+        .unwrap();
+    assert!(overview(&two, &me, now()).enabled);
 }

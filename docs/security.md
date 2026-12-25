@@ -121,7 +121,11 @@ run it whom you would also hand your family calendar to.
   household, every new person is shown as a changed key until accepted.
 - **Signing out asks** before it deletes a health key, and so does every
   other end of a sign-in that would. The phone's own store holds what each
-  vault is for (the area), which the server never learns.
+  vault is for (the area), which the server never learns. It can still
+  guess that a vault is the migraine diary where that vault was made later
+  than the others, as for somebody who used health before that area existed
+  and for a child whose guardian pressed "turn on" (see "What still leaks"
+  in health-vaults.md).
 - **Restoring the server from a backup** with `lafamilia-server restore`, at
   the same address or another, is noticed by the phones (a new generation),
   which send again what they hold of health vaults, whoever wrote it, and

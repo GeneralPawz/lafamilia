@@ -171,6 +171,12 @@ pub enum Step {
     },
     /// Cy joins the household and sets up health.
     Join,
+    /// The migraine diary of the subject is turned on: the fifth vault is
+    /// made if it is lacking, with the keepers the phone may believe.
+    TurnOn {
+        phone: P,
+        subject: u8,
+    },
     /// `with` becomes a guardian of Tom in all his vaults.
     AddGuardian {
         phone: P,
@@ -250,6 +256,7 @@ impl Step {
             | Self::EraseStranded { phone, .. }
             | Self::Hostile { phone, .. }
             | Self::AddGuardian { phone, .. }
+            | Self::TurnOn { phone, .. }
             | Self::ForgetPerson { phone, .. }
             | Self::Restart { phone, .. }
             | Self::Relock { phone }
@@ -380,6 +387,17 @@ impl Step {
                     .core
                     .health_set_up_child(world.id(TOM).to_owned(), guards)
                     .await;
+            }
+            Self::TurnOn { phone, subject: s } => {
+                let Some(p) = phone_of(world, phone) else {
+                    return Ok(());
+                };
+                let si = usize::from(s) % world.people.len();
+                let done = world.phones[p]
+                    .core
+                    .migraine_turn_on(world.id(si).to_owned(), "2026-12-24".to_owned())
+                    .await;
+                trace(&format!("{done:?}"));
             }
             Self::SetUp { person } => {
                 let person = usize::from(person) % 4;
