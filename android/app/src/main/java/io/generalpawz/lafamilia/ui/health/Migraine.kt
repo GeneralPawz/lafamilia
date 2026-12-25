@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import io.generalpawz.lafamilia.QuietActivity
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.AttackInfo
 import io.generalpawz.lafamilia.core.AttackState
@@ -112,20 +113,12 @@ private sealed interface Open {
     data object TurnOff : Open
 }
 
-/** The first line of a running attack: since when, as a time of day when it is today. */
-@Composable
-internal fun sinceText(at: Long): String {
-    val moment = momentOf(at)
-    val time = timeText("%02d:%02d".format(moment.hour, moment.minute))
-    return stringResource(R.string.health_migraine_since, if (moment.toLocalDate() == LocalDate.now()) time else momentText(at))
-}
-
 /** The last attacks, the days they and the medicine fell on, and what is running now. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Migraine(scope: Scope, at: String?) {
     if (at == "help") {
-        MigraineHelp()
+        HelpAtOnce()
         return
     }
     val context = LocalContext.current
@@ -143,7 +136,7 @@ fun Migraine(scope: Scope, at: String?) {
     val titles = listOf(R.string.health_migraine_unended, R.string.health_migraine_attacks_month, R.string.health_migraine_pills_month, R.string.health_migraine_triggers_title, R.string.health_migraine_latest, R.string.health_migraine_medicines).map { stringResource(it) }
     val begin = {
         var key: String? = null
-        scope.model.change(onDone = { QuietDoor.open(context, key) }) { core, _ -> key = core.migraineStart(whose.id, System.currentTimeMillis(), here(), false) }
+        scope.model.change(onDone = { QuietActivity.open(context, key) }) { core, _ -> key = core.migraineStart(whose.id, System.currentTimeMillis(), here(), false) }
     }
     Page(stringResource(R.string.nav_health_migraine)) {
         item(key = "whose") { whose.choose() }
@@ -161,7 +154,7 @@ fun Migraine(scope: Scope, at: String?) {
         }
         val empty = kept.attacks.isEmpty() && kept.running.isEmpty() && kept.unended.isEmpty() && kept.months.all { it.painkillerDays == 0u }
         for (each in kept.running) {
-            item(key = "running-${each.key}") { Running(each, onOpen = { QuietDoor.open(context, each.key) }) }
+            item(key = "running-${each.key}") { Running(each, onOpen = { QuietActivity.open(context, each.key) }) }
         }
         if (empty) {
             item(key = "empty") {
@@ -266,7 +259,7 @@ fun Migraine(scope: Scope, at: String?) {
         }
         item(key = "help") {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                QuietButton(stringResource(R.string.health_migraine_help_line), { scope.nav.open("health_migraine", "help") }, mood = Mood.Quiet, modifier = Touch)
+                QuietButton(stringResource(R.string.health_quiet_help), { scope.nav.open("health_migraine", "help") }, mood = Mood.Quiet, modifier = Touch)
             }
         }
         item(key = "notice") { Notice(stringResource(R.string.health_migraine_notice) + " " + stringResource(R.string.health_migraine_counted)) }
@@ -446,22 +439,5 @@ private fun Triggers(overview: MigraineOverview) {
             }
             Text(stringResource(R.string.health_migraine_trigger_none), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
         }
-    }
-}
-
-/** One still page: what to do at once, and who to call. It dials nothing and does not guess the country. */
-@Composable
-fun MigraineHelp() {
-    Page(stringResource(R.string.health_migraine_help_title)) {
-        item(key = "help") {
-            Card {
-                Row(Modifier.padding(Space.l), horizontalArrangement = Arrangement.spacedBy(Space.m)) {
-                    Icon(Icons.Filled.Warning, contentDescription = null, tint = Look.states.alarm.text, modifier = Modifier.size(28.dp))
-                    Text(stringResource(R.string.health_migraine_help), style = MaterialTheme.typography.bodyLarge)
-                }
-            }
-        }
-        item(key = "urgent") { Text(stringResource(R.string.health_migraine_help_urgent), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = Space.l, start = Space.xs)) }
-        item(key = "notice") { Notice(stringResource(R.string.health_migraine_notice)) }
     }
 }

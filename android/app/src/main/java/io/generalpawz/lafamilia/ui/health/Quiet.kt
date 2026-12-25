@@ -403,7 +403,7 @@ private fun stamp(at: Long): String {
 
 /** `Seit 14:10`; of another day, `Seit gestern, 22:40`. */
 @Composable
-private fun sinceText(at: Long): String {
+internal fun sinceText(at: Long): String {
     val day = momentOf(at).toLocalDate()
     if (day == LocalDate.now()) return stringResource(R.string.health_quiet_since, clock(at))
     // In the middle of a sentence "yesterday" is not capitalised, a weekday's name is.

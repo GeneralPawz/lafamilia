@@ -16,7 +16,7 @@ private const val MINUTE = 60_000L
 private const val HOUR = 60 * MINUTE
 
 /** One finished attack of the demo half year: how many days ago it began, at which hour, how long it lasted. */
-private class Past(val daysAgo: Long, val hour: Int, val hours: Long, val pain: Pain, val side: Side, val aura: Said, val nausea: Said, val took: String, val effect: Effect)
+private class PastAttack(val daysAgo: Long, val hour: Int, val hours: Long, val pain: Pain, val side: Side, val aura: Said, val nausea: Said, val took: String, val effect: Effect)
 
 /**
  * A half year of Ada's migraine diary: three medicines and about fifteen
@@ -32,21 +32,21 @@ fun fillAttacks(core: Core) = runBlocking {
     core.saveMigraineMedicine(me, MigraineMedicineDraft("", "Paracetamol", "500 mg", true))
     val medicine = mapOf("ibuprofen" to ibuprofen, "triptan" to triptan)
     val past = listOf(
-        Past(178, 7, 9, Pain.MODERATE, Side.LEFT, Said.NO, Said.YES, "ibuprofen", Effect.BETTER),
-        Past(160, 21, 11, Pain.SEVERE, Side.BOTH, Said.YES, Said.YES, "triptan", Effect.FREE),
-        Past(149, 14, 6, Pain.MILD, Side.RIGHT, Said.NO, Said.NO, "ibuprofen", Effect.FREE),
-        Past(131, 6, 14, Pain.SEVERE, Side.LEFT, Said.NO, Said.YES, "triptan", Effect.BETTER),
-        Past(122, 18, 5, Pain.MODERATE, Side.LEFT, Said.YES, Said.NO, "ibuprofen", Effect.BETTER),
-        Past(104, 9, 8, Pain.MODERATE, Side.RIGHT, Said.NO, Said.YES, "ibuprofen", Effect.NONE),
-        Past(97, 22, 10, Pain.SEVERE, Side.LEFT, Said.YES, Said.YES, "triptan", Effect.FREE),
-        Past(83, 12, 4, Pain.MILD, Side.BOTH, Said.NO, Said.NO, "ibuprofen", Effect.FREE),
-        Past(71, 5, 12, Pain.SEVERE, Side.LEFT, Said.NO, Said.YES, "triptan", Effect.BETTER),
-        Past(58, 16, 7, Pain.MODERATE, Side.RIGHT, Said.NO, Said.NO, "ibuprofen", Effect.BETTER),
-        Past(49, 8, 9, Pain.MODERATE, Side.LEFT, Said.YES, Said.YES, "ibuprofen", Effect.NONE),
-        Past(36, 19, 6, Pain.MILD, Side.LEFT, Said.NO, Said.NO, "ibuprofen", Effect.FREE),
-        Past(27, 7, 13, Pain.SEVERE, Side.BOTH, Said.NO, Said.YES, "triptan", Effect.BETTER),
-        Past(15, 13, 5, Pain.MODERATE, Side.RIGHT, Said.NO, Said.NO, "ibuprofen", Effect.BETTER),
-        Past(8, 6, 10, Pain.MODERATE, Side.LEFT, Said.YES, Said.YES, "triptan", Effect.FREE),
+        PastAttack(178, 7, 9, Pain.MODERATE, Side.LEFT, Said.NO, Said.YES, "ibuprofen", Effect.BETTER),
+        PastAttack(160, 21, 11, Pain.SEVERE, Side.BOTH, Said.YES, Said.YES, "triptan", Effect.FREE),
+        PastAttack(149, 14, 6, Pain.MILD, Side.RIGHT, Said.NO, Said.NO, "ibuprofen", Effect.FREE),
+        PastAttack(131, 6, 14, Pain.SEVERE, Side.LEFT, Said.NO, Said.YES, "triptan", Effect.BETTER),
+        PastAttack(122, 18, 5, Pain.MODERATE, Side.LEFT, Said.YES, Said.NO, "ibuprofen", Effect.BETTER),
+        PastAttack(104, 9, 8, Pain.MODERATE, Side.RIGHT, Said.NO, Said.YES, "ibuprofen", Effect.NONE),
+        PastAttack(97, 22, 10, Pain.SEVERE, Side.LEFT, Said.YES, Said.YES, "triptan", Effect.FREE),
+        PastAttack(83, 12, 4, Pain.MILD, Side.BOTH, Said.NO, Said.NO, "ibuprofen", Effect.FREE),
+        PastAttack(71, 5, 12, Pain.SEVERE, Side.LEFT, Said.NO, Said.YES, "triptan", Effect.BETTER),
+        PastAttack(58, 16, 7, Pain.MODERATE, Side.RIGHT, Said.NO, Said.NO, "ibuprofen", Effect.BETTER),
+        PastAttack(49, 8, 9, Pain.MODERATE, Side.LEFT, Said.YES, Said.YES, "ibuprofen", Effect.NONE),
+        PastAttack(36, 19, 6, Pain.MILD, Side.LEFT, Said.NO, Said.NO, "ibuprofen", Effect.FREE),
+        PastAttack(27, 7, 13, Pain.SEVERE, Side.BOTH, Said.NO, Said.YES, "triptan", Effect.BETTER),
+        PastAttack(15, 13, 5, Pain.MODERATE, Side.RIGHT, Said.NO, Said.NO, "ibuprofen", Effect.BETTER),
+        PastAttack(8, 6, 10, Pain.MODERATE, Side.LEFT, Said.YES, Said.YES, "triptan", Effect.FREE),
     )
     for (one in past) {
         val start = LocalDate.now().minusDays(one.daysAgo).atTime(one.hour, 20).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
