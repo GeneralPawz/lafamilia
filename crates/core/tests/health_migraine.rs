@@ -2711,3 +2711,33 @@ async fn the_effect_of_a_dose_is_taken_back_on_every_phone() {
         .unwrap();
     assert_eq!(records(&one, &me, "migraine_dose")[0].fields, before);
 }
+
+#[tokio::test]
+async fn a_migraine_vault_taken_on_the_servers_word_does_not_ring_until_the_keepers_key_is_checked() {
+    let (_family, rosa, ben, tom) = tom_with_four_vaults().await;
+    on(&rosa, &tom).await;
+    rosa.sync().await;
+    ben.refresh().await;
+    ben.sync().await;
+    ben.sync().await;
+    let rings = |member: &Member| {
+        member
+            .core
+            .health_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|vault| vault.person_id == tom && vault.area == Some(HealthArea::Migraine))
+            .unwrap()
+            .rings
+    };
+    // Rosa made it herself; Ben has only the server's word for it, so the
+    // page can say that his phone shows nothing of a running attack.
+    assert!(rings(&rosa));
+    assert!(!rings(&ben));
+    ben.core.health_lock();
+    ben.core
+        .health_verify(rosa.core.health_verify_code().unwrap())
+        .unwrap();
+    ben.core.health_unlock().unwrap();
+    assert!(rings(&ben));
+}

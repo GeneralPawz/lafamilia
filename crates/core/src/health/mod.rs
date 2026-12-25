@@ -292,11 +292,12 @@ pub struct HealthVault {
     pub problem: Option<HealthProblem>,
     /// Entries of the vault that do not open here. They are skipped.
     pub unreadable: u32,
-    /// This phone rings for the medicine of this vault: it is an illness
-    /// vault that opens, and the person set it up themself or its keepers'
-    /// keys were checked by scanning their codes. A vault taken on the
-    /// server's word, at first contact, does not ring: say so where the
-    /// people to remind are chosen.
+    /// This phone rings for the medicine of this vault, and shows a running
+    /// attack in a notification and a widget: it is an illness or a
+    /// migraine vault that opens, and the person set it up themself or its
+    /// keepers' keys were checked by scanning their codes. A vault taken on
+    /// the server's word, at first contact, does neither: say so where the
+    /// people to remind are chosen and on the migraine page.
     pub rings: bool,
     /// Nobody who keeps the vault shares a household with its person any
     /// more. It can still be read by who has its key; an admin may erase it

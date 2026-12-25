@@ -1408,9 +1408,9 @@ impl Core {
                 if found.is_none() && unreadable > 0 {
                     found = Some(HealthProblem::Unreadable);
                 }
-                let rings = opened
-                    .as_ref()
-                    .is_ok_and(|(area, _)| *area == HealthArea::Illness)
+                let rings = opened.as_ref().is_ok_and(|(area, _)| {
+                    matches!(*area, HealthArea::Illness | HealthArea::Migraine)
+                })
                     && kept.trusted
                     && trust::accepted_by_self(&stored.pins, listed);
                 out.push(HealthVault {
