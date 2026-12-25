@@ -77,6 +77,8 @@ pub struct Model {
     accepted: HashMap<(usize, String), String>,
     /// Keys a phone checked by code or accepted on purpose.
     pub checked: HashMap<(usize, String), String>,
+    /// The name each of them had when it was checked.
+    names: HashMap<(usize, String), String>,
     pub backed_up: bool,
     pub wiped: bool,
     /// What the server held when the keys were last read, so that nothing is
@@ -492,7 +494,11 @@ impl Model {
                                 );
                             }
                         }
+                        // Checked under that name, by the person's own code:
+                        // then it is theirs (health-vaults.md 2, "A real rename
+                        // is confirmed the same way").
                         if applied.contains(&format!("name:{id}"))
+                            && self.names.get(&(p, id.clone())) != Some(&m.name)
                             && !matches!(m.trust, KeyTrust::Changed | KeyTrust::Newcomer)
                         {
                             return violation(
@@ -545,10 +551,9 @@ impl Model {
             };
             for m in members {
                 if let Some(key) = m.key
-                    && matches!(
-                        m.trust,
-                        KeyTrust::New | KeyTrust::Unverified | KeyTrust::Verified
-                    )
+                    // One that is only `New` was never used: it is still first
+                    // contact.
+                    && matches!(m.trust, KeyTrust::Unverified | KeyTrust::Verified)
                 {
                     self.accepted.insert((p, m.person_id.clone()), key);
                 }
@@ -577,11 +582,13 @@ impl Model {
     }
 
     /// The person accepted or checked this key on this phone.
-    pub fn accept(&mut self, phone: usize, person: &str, key: String, checked: bool) {
+    pub fn accept(&mut self, phone: usize, person: &str, name: &str, key: String, checked: bool) {
         self.accepted
             .insert((phone, person.to_owned()), key.clone());
         if checked {
             self.checked.insert((phone, person.to_owned()), key);
+            self.names
+                .insert((phone, person.to_owned()), name.to_owned());
         }
     }
 

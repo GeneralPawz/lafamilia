@@ -493,12 +493,10 @@ impl Step {
                 if let Ok(code) = b.core.health_verify_code()
                     && a.core.health_verify(code).is_ok()
                     && let Ok(members) = a.core.health_members()
-                    && let Some(key) = members
-                        .iter()
-                        .find(|x| x.person_id == b.id())
-                        .and_then(|x| x.key.clone())
+                    && let Some(shown) = members.iter().find(|x| x.person_id == b.id())
+                    && let Some(key) = shown.key.clone()
                 {
-                    m.accept(pa, &b.id(), key, true);
+                    m.accept(pa, &b.id(), &shown.name, key, true);
                 }
             }
             Self::Forget { phone, subject: s } => {
@@ -575,7 +573,14 @@ pub async fn accept(world: &World, m: &mut Model, p: usize, id: &str) {
             .health_accept_key(id.to_owned(), key.clone())
             .is_ok()
     {
-        m.accept(p, id, key.clone(), true);
+        // The name the phone shows from now on.
+        let name = ph
+            .core
+            .health_members()
+            .ok()
+            .and_then(|all| all.into_iter().find(|x| x.person_id == id))
+            .map_or_else(|| shown.name.clone(), |x| x.name);
+        m.accept(p, id, &name, key.clone(), true);
     }
 }
 

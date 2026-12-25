@@ -77,15 +77,15 @@ async fn finish(world: &mut World, m: &mut Model) -> Result<(), Violation> {
     for ph in &world.phones {
         ph.gate.arm(None);
     }
-    for round in 0..3 {
+    for _ in 0..3 {
         for p in world.live() {
             world.phones[p].gate.reset();
             let ph = &world.phones[p];
             let _ = ph.core.health_unlock();
-            if round == 0 {
-                let _ = ph.core.refresh_households().await;
-                let _ = ph.core.health_refresh().await;
-            }
+            // Opening the health page: it also repairs what another phone
+            // brought back from an older state in the round before.
+            let _ = ph.core.refresh_households().await;
+            let _ = ph.core.health_refresh().await;
             let _ = ph.core.sync().await;
             if let Ok(members) = ph.core.health_members() {
                 for member in members {
@@ -932,7 +932,7 @@ fn search(first: u64, count: u64, threads: u64, shrink_budget: usize) -> Vec<Str
 /// for.
 #[test]
 fn the_adversary_finds_no_hole() {
-    let seeds = env_number("LAFAMILIA_ADVERSARY_SEEDS", 3);
+    let seeds = env_number("LAFAMILIA_ADVERSARY_SEEDS", 16);
     let first = env_number("LAFAMILIA_ADVERSARY_FIRST", 1);
     let threads = env_number("LAFAMILIA_ADVERSARY_THREADS", 3);
     let shrink = env_number("LAFAMILIA_ADVERSARY_SHRINK", 40) as usize;
