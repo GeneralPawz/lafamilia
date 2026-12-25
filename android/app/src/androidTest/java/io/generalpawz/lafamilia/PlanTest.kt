@@ -281,7 +281,7 @@ class PlanTest {
         for ((room, area) in all.zip(listOf(24.75, 7.5, 6.0, 16.875))) assertEquals(room.name, area, room.area, 0.01)
         assertEquals("the L has six corners", 6, all.last().outline.size)
         // The room that was made last is the one that is chosen, ready to be pulled into shape.
-        assertTrue("the new room is not the chosen one", device.hasObject(By.text("Schlafen")))
+        until("the new room is the chosen one") { device.hasObject(By.text("Schlafen")) }
         assertFalse(device.hasObject(By.text("Wohnen")))
     }
 

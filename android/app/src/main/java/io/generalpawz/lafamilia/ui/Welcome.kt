@@ -99,11 +99,7 @@ fun Connect(state: UiState, onConnect: (String) -> Unit) {
     Welcome(state, stringResource(R.string.app_connect_title), stringResource(R.string.app_connect_text)) {
         // Scanning is what most people do: the administrator shows the code. Whoever types an address goes on below it.
         val typed = address.isNotBlank()
-        if (typed) {
-            SideButton(stringResource(R.string.app_scan_code), scan, enabled = !busy, icon = Icons.Filled.QrCodeScanner, wide = true)
-        } else {
-            MainButton(stringResource(R.string.app_scan_code), scan, enabled = !busy, icon = Icons.Filled.QrCodeScanner)
-        }
+        MainButton(stringResource(R.string.app_scan_code), scan, enabled = !busy, icon = Icons.Filled.QrCodeScanner, quiet = typed)
         Or()
         Field(
             address,
@@ -120,7 +116,7 @@ fun Connect(state: UiState, onConnect: (String) -> Unit) {
             MainButton(stringResource(R.string.app_local_network_allow), askNetwork, enabled = !busy)
         }
         val connect = stringResource(if (state.busy == Busy.Connecting) R.string.app_connecting else R.string.app_connect_button)
-        if (typed) MainButton(connect, { onConnect(address) }, enabled = !busy) else SideButton(connect, {}, enabled = false, wide = true)
+        MainButton(connect, { onConnect(address) }, enabled = !busy && typed)
     }
 }
 

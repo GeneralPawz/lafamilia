@@ -139,12 +139,16 @@ fun MainButton(
     enabled: Boolean = true,
     wide: Boolean = true,
     icon: ImageVector? = null,
+    quiet: Boolean = false,
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
         shape = RoundedCornerShape(18.dp),
+        // Quiet: the same button while another one is the way on, so that nothing moves when they change places.
         colors = ButtonDefaults.buttonColors(
+            containerColor = if (quiet) Look.tones.raised else MaterialTheme.colorScheme.primary,
+            contentColor = if (quiet) Look.tones.ink else MaterialTheme.colorScheme.onPrimary,
             disabledContainerColor = Look.tones.raised,
             disabledContentColor = Look.tones.inkSoft,
         ),
