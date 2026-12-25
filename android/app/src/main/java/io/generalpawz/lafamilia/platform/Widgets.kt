@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.ColorFilter
@@ -12,11 +13,13 @@ import androidx.glance.GlanceModifier
 import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
+import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
+import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
@@ -150,18 +153,25 @@ private val Id = ActionParameters.Key<String>("id")
 
 /** Today's events and what is to be done. */
 class TodayWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Responsive(setOf(DpSize(180.dp, 110.dp), DpSize(WIDE.dp, 110.dp)))
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val lines = withContext(Dispatchers.IO) { (context.applicationContext as LaFamiliaApp).core.here { space, person -> read(context, space, person) } }
         provideContent {
             Frame(
-                LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, d.")), lines?.size?.takeIf { it > 0 }?.toString().orEmpty(),
+                dayTitle(LocalDate.now(), wide = LocalSize.current.width >= WIDE.dp), lines?.size?.takeIf { it > 0 }?.toString().orEmpty(),
                 "neutral", "today", lines, context.getString(R.string.tasks_free),
             ) { line -> Entry(line, if (line.tick) "tasks_my_day" else "calendar_agenda", if (line.tick) actionRunCallback<DoTask>(actionParametersOf(Id to line.id)) else null) }
         }
     }
 
-    private companion object {
-        fun read(context: Context, space: String, person: String): List<Line> {
+    internal companion object {
+        /** From here on, in dp, the longest day's name fits beside the number, also in large type. */
+        const val WIDE = 260
+
+        fun dayTitle(day: LocalDate, wide: Boolean): String = day.format(DateTimeFormatter.ofPattern(if (wide) "EEEE, d." else "EEE, d."))
+
+        private fun read(context: Context, space: String, person: String): List<Line> {
             val core = (context.applicationContext as LaFamiliaApp).core
             val clock = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)
             val now = System.currentTimeMillis()
