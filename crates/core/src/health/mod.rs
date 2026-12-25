@@ -186,6 +186,10 @@ pub enum HealthProblem {
     Missing,
     /// The server shows a vault that nobody this phone trusts has signed.
     Untrusted,
+    /// The vault that is listed again has readers that the lost one did not
+    /// have: what is in the lost one must not be copied into it. Taking the
+    /// readers out of it (`health_unshare`) lets it be brought back.
+    MoreReaders,
 }
 
 impl std::fmt::Display for HealthProblem {
@@ -204,6 +208,7 @@ impl std::fmt::Display for HealthProblem {
             Self::WentBack => "the server went back to an older state",
             Self::Missing => "the server does not list this vault any more",
             Self::Untrusted => "nobody this phone trusts has signed this",
+            Self::MoreReaders => "this vault has readers that the one it replaces did not have",
         })
     }
 }
@@ -354,6 +359,11 @@ pub(crate) struct VaultMemory {
     pub epoch: u32,
     pub digest: String,
     pub keepers: BTreeMap<String, String>,
+    /// What the vault was for, once this phone knew: the area is inside the
+    /// grant, which only an unlocked phone opens. Memories from before this
+    /// was kept have none.
+    #[serde(default)]
+    pub area: Option<HealthArea>,
 }
 
 /// Whether a character shows nothing: control, format and variation
@@ -522,7 +532,11 @@ impl Pins {
         }
         for (vault, memory) in other.vaults {
             match self.vaults.get(&vault) {
-                Some(ours) if ours.epoch >= memory.epoch => {}
+                Some(ours) if ours.epoch >= memory.epoch => {
+                    if let Some(ours) = self.vaults.get_mut(&vault) {
+                        ours.area = ours.area.or(memory.area);
+                    }
+                }
                 _ => {
                     self.vaults.insert(vault, memory);
                 }
@@ -670,9 +684,11 @@ struct Loaded {
     trusted: bool,
     open: Result<Opened, HealthProblem>,
     /// Another vault of the same person and area came before this one: the
-    /// first one accepted is the vault, a second one is not trusted. A
-    /// server that lists a made-up vault beside a true one gets nowhere.
-    duplicate: bool,
+    /// first one accepted is the vault, a second one is not trusted
+    /// (`Untrusted`). A server that lists a made-up vault beside a true one
+    /// gets nowhere. `MoreReaders` for one that is not used because it has
+    /// readers that the lost vault in its place did not have.
+    duplicate: Option<HealthProblem>,
     /// This person signed one of its rosters.
     own: bool,
     /// The newer listing that was tried in this session and did not open,
@@ -730,7 +746,7 @@ impl Session {
                         from: kept.vault.clone(),
                         trusted: kept.trusted,
                         open,
-                        duplicate: false,
+                        duplicate: None,
                         own: trust::read(&kept.vault)
                             .is_ok_and(|chain| trust::signed_by(&chain, &me, &own_key)),
                         failed: None,
@@ -790,7 +806,7 @@ impl Session {
                             from: listed,
                             trusted: true,
                             open: Ok(open),
-                            duplicate: false,
+                            duplicate: None,
                             own: trust::read(&kept.vault)
                                 .is_ok_and(|chain| trust::signed_by(&chain, &me, &own_key)),
                             failed: None,
@@ -809,33 +825,74 @@ impl Session {
         // this person signed comes first, so that a made-up vault listed
         // earlier cannot be it; then the order they were accepted in. The
         // area of one that does not open now is the one it had.
+        for kept in &mut stored.kept {
+            if let Some(Ok(open)) = self.loaded.get(&kept.vault.id).map(|l| &l.open) {
+                kept.area = Some(open.area);
+            }
+            // What the phone remembers of a vault says what it was for, so
+            // that a phone that is linked later knows it too.
+            if let Some(memory) = stored.pins.vaults.get_mut(&kept.vault.id) {
+                memory.area = memory.area.or(kept.area);
+            }
+        }
         // Of those this person signed, one the server still lists beats one
         // it lost: another phone, or this one, made it anew, and this one
-        // has to write into it.
+        // has to write into it. Unless what is lost would be copied into it
+        // and has fewer readers: it stays the vault, and what is written
+        // waits in it, and the listed one is shown with the problem.
+        let own = |kept: &Kept| self.loaded.get(&kept.vault.id).is_some_and(|l| l.own);
+        let lost = |kept: &Kept| {
+            kept.trusted
+                && kept.problem == Some(HealthProblem::Missing)
+                && (own(kept) || kept.vault.person_id == me)
+        };
+        let mut held_back: HashMap<usize, HealthProblem> = HashMap::new();
+        for (at, listed) in stored.kept.iter().enumerate() {
+            let Some(area) = listed.area.filter(|_| {
+                listed.trusted && listed.problem != Some(HealthProblem::Missing) && own(listed)
+            }) else {
+                continue;
+            };
+            for gone in stored.kept.iter().filter(|gone| {
+                lost(gone)
+                    && gone.vault.person_id == listed.vault.person_id
+                    && gone.area == Some(area)
+            }) {
+                let own_vault = listed.vault.person_id == me;
+                if let Err(found) =
+                    trust::vouches(&listed.vault, &gone.vault, &stored.pins, own_vault)
+                {
+                    held_back.insert(at, found);
+                }
+            }
+        }
         let mut order: Vec<usize> = (0..stored.kept.len()).collect();
         order.sort_by_key(|at| {
             let kept = &stored.kept[*at];
-            let own = self
-                .loaded
-                .get(&kept.vault.id)
-                .is_some_and(|loaded| loaded.own);
             (
-                !own,
-                (own || kept.vault.person_id == me) && kept.problem == Some(HealthProblem::Missing),
+                !own(kept),
+                if held_back.contains_key(at) {
+                    2
+                } else {
+                    u8::from(lost(kept))
+                },
             )
         });
         let mut first = HashSet::new();
         for at in order {
-            let kept = &mut stored.kept[at];
+            let kept = &stored.kept[at];
             let Some(loaded) = self.loaded.get_mut(&kept.vault.id) else {
                 continue;
             };
-            if let Ok(open) = &loaded.open {
-                kept.area = Some(open.area);
-            }
             loaded.duplicate = kept
                 .area
-                .is_some_and(|area| !first.insert((kept.vault.person_id.clone(), area)));
+                .filter(|area| !first.insert((kept.vault.person_id.clone(), *area)))
+                .map(|_| {
+                    held_back
+                        .get(&at)
+                        .copied()
+                        .unwrap_or(HealthProblem::Untrusted)
+                });
         }
     }
 
@@ -917,8 +974,9 @@ impl Session {
     pub(crate) fn opened(&self, vault: &str) -> Result<&Opened, HealthProblem> {
         match self.loaded.get(vault) {
             Some(Loaded {
-                duplicate: true, ..
-            }) => Err(HealthProblem::Untrusted),
+                duplicate: Some(found),
+                ..
+            }) => Err(*found),
             _ => self.opened_raw(vault),
         }
     }

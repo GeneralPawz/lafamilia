@@ -398,6 +398,7 @@ fun shellProblem(state: UiState): String? = when (val error = state.error) {
             HealthProblem.WENT_BACK -> R.string.health_problem_back
             HealthProblem.MISSING -> R.string.health_problem_missing
             HealthProblem.UNTRUSTED -> R.string.health_problem_untrusted
+            HealthProblem.MORE_READERS -> R.string.health_problem_more_readers
             HealthProblem.LOCKED, HealthProblem.UNREADABLE -> R.string.health_problem_unreadable
             HealthProblem.ALREADY_SET_UP -> R.string.health_set_up_elsewhere
             HealthProblem.NOT_SET_UP, HealthProblem.NO_KEYS -> R.string.health_problem_keys

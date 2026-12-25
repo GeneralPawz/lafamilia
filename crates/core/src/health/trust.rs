@@ -241,6 +241,8 @@ fn remember(chain: &Chain, vault: &Vault, pins: &mut Pins) {
                 .filter(|member| member.manages)
                 .map(|member| (member.person.clone(), member.key.clone()))
                 .collect(),
+            // Kept once the vault opens: the chain does not say.
+            area: pins.vaults.get(&vault.id).and_then(|memory| memory.area),
         },
     );
     // What is known of the subject's keepers now is what stays when the
@@ -275,23 +277,53 @@ pub(crate) fn accepted_by_self(pins: &Pins, vault: &Vault) -> bool {
         })
 }
 
-/// Whether the vault `target` may take in what the lost vault `lost` holds:
-/// the newest roster of `target` was signed by somebody who keeps `lost` in
-/// its last roster, with the key that roster lists for them. A vault of
-/// one's own (`own`) takes in only what this person signed themself.
-pub(crate) fn vouches(target: &Vault, lost: &Vault, pins: &Pins, own: bool) -> bool {
+/// Whether the vault `target` may take in what the lost vault `lost` holds,
+/// and if not, why not. Two things must be so:
+///
+/// - the newest roster of `target` was signed by somebody who keeps `lost` in
+///   its last roster, with the key that roster lists for them (a vault of
+///   one's own, `own`, takes in only what this person signed themself):
+///   otherwise `Untrusted`;
+/// - everybody who is given the key in `target` was given it in `lost`, with
+///   the same key: otherwise `MoreReaders`. What was written since the vault
+///   was lost must not reach somebody who could not read it then. Taking them
+///   out of `target` is the way out.
+pub(crate) fn vouches(
+    target: &Vault,
+    lost: &Vault,
+    pins: &Pins,
+    own: bool,
+) -> Result<(), HealthProblem> {
     let (Ok(theirs), Ok(mine)) = (read(target), read(lost)) else {
-        return false;
+        return Err(HealthProblem::Untrusted);
     };
     let (Some(newest), Some(last)) = (theirs.rosters.last(), mine.rosters.last()) else {
-        return false;
+        return Err(HealthProblem::Untrusted);
     };
     let key = signer_key(newest);
     if key.is_empty() || (own && !(newest.signer == pins.person && key == pins.key)) {
-        return false;
+        return Err(HealthProblem::Untrusted);
     }
-    last.member(&newest.signer)
+    if !last
+        .member(&newest.signer)
         .is_some_and(|member| member.manages && member.key == key)
+    {
+        return Err(HealthProblem::Untrusted);
+    }
+    let known = |reader: &&lafamilia_crypto::RosterMember| {
+        last.member(&reader.person)
+            .is_some_and(|before| before.given && before.key == reader.key)
+    };
+    if newest
+        .members
+        .iter()
+        .filter(|member| member.given)
+        .all(|member| known(&member))
+    {
+        Ok(())
+    } else {
+        Err(HealthProblem::MoreReaders)
+    }
 }
 
 /// How many rosters of `held` the listed vault shows, if it shows a true
@@ -802,20 +834,57 @@ mod tests {
         let lost = vault(A, "dan", &[("ada", &ada)], &[("bea", &bea)]);
         // Signed by me, who keep the lost one: for a child, and for my own.
         let mine = vault(B, "dan", &[("ada", &ada)], &[]);
-        assert!(vouches(&mine, &lost, &pins, false) && vouches(&mine, &lost, &pins, true));
+        assert_eq!(vouches(&mine, &lost, &pins, false), Ok(()));
+        assert_eq!(vouches(&mine, &lost, &pins, true), Ok(()));
         // Signed by a reader of the lost one, or by a stranger: not.
         let by_reader = vault(B, "dan", &[("bea", &bea)], &[]);
         let by_stranger = vault(B, "dan", &[("eve", &eve)], &[]);
-        assert!(!vouches(&by_reader, &lost, &pins, false));
-        assert!(!vouches(&by_stranger, &lost, &pins, false));
+        assert_eq!(
+            vouches(&by_reader, &lost, &pins, false),
+            Err(HealthProblem::Untrusted)
+        );
+        assert_eq!(
+            vouches(&by_stranger, &lost, &pins, false),
+            Err(HealthProblem::Untrusted)
+        );
         // A keeper of the lost one, with another key than the roster lists.
         let other_key = vault(B, "dan", &[("ada", &eve)], &[]);
-        assert!(!vouches(&other_key, &lost, &pins, false));
+        assert_eq!(
+            vouches(&other_key, &lost, &pins, false),
+            Err(HealthProblem::Untrusted)
+        );
         // For one's own vault only this person's own signature counts.
         let also = vault(A, "dan", &[("ada", &ada), ("bea", &bea)], &[]);
         let bea_signed = vault(B, "dan", &[("ada", &ada), ("bea", &bea)], &[]);
-        assert!(vouches(&bea_signed, &also, &pins, false));
-        assert!(!vouches(&bea_signed, &also, &pins, true));
+        assert_eq!(vouches(&bea_signed, &also, &pins, false), Ok(()));
+        assert_eq!(
+            vouches(&bea_signed, &also, &pins, true),
+            Err(HealthProblem::Untrusted)
+        );
+    }
+
+    #[test]
+    fn a_vault_with_a_reader_the_lost_one_did_not_have_takes_nothing_in() {
+        let (ada, bea, eve) = (who(1), who(2), who(3));
+        let pins = pins_of("ada", &ada);
+        let lost = vault(A, "ada", &[("ada", &ada)], &[]);
+        // Bea reads the listed one, not the lost one.
+        let shared = vault(B, "ada", &[("ada", &ada)], &[("bea", &bea)]);
+        assert_eq!(
+            vouches(&shared, &lost, &pins, true),
+            Err(HealthProblem::MoreReaders)
+        );
+        // A reader who has a key of the same person that the lost one did not
+        // list is a reader of it all the same.
+        let read_before = vault(A, "ada", &[("ada", &ada)], &[("bea", &bea)]);
+        let other_key = vault(B, "ada", &[("ada", &ada)], &[("bea", &eve)]);
+        assert_eq!(
+            vouches(&other_key, &read_before, &pins, true),
+            Err(HealthProblem::MoreReaders)
+        );
+        // Fewer or the same readers are fine.
+        assert_eq!(vouches(&lost, &shared, &pins, true), Ok(()));
+        assert_eq!(vouches(&shared, &read_before, &pins, true), Ok(()));
     }
 
     #[test]

@@ -309,6 +309,7 @@ internal fun HealthVault.odd(me: String): Boolean = when (problem) {
 private fun oddText(problem: HealthProblem?): Int = when (problem) {
     HealthProblem.MISSING -> R.string.health_problem_missing
     HealthProblem.UNTRUSTED -> R.string.health_problem_untrusted
+    HealthProblem.MORE_READERS -> R.string.health_problem_more_readers
     HealthProblem.WENT_BACK -> R.string.health_problem_back
     HealthProblem.NOT_ALLOWED, HealthProblem.NO_KEYS -> R.string.health_problem_waiting
     HealthProblem.KEY_CHANGED -> R.string.health_problem_keeper

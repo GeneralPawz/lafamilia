@@ -6362,3 +6362,70 @@ async fn a_wrong_box_does_not_cost_the_older_keys_or_send_under_the_old_key() {
     assert!(!opened_with(&old, &id, &op), "not under Ben's key");
 }
 
+/// Honest server, honest people. Rosa erases what she shared with Ben and
+/// begins anew, for herself. The server is restored from before. On her other
+/// phone the old vault is listed again, and "bring back" would copy the new,
+/// private entries into the vault Ben reads: it is refused with its own
+/// problem, writes wait in the vault that stays, and taking Ben out is the way
+/// to bring it back.
+#[tokio::test]
+async fn bringing_back_never_hands_private_entries_to_a_former_reader() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    let two = linked(&family, &rosa).await;
+    rosa.core
+        .health_share(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    let old = rosa.vault(&me, ILL).id;
+    everybody_refreshes(&[&rosa, &two, &ben]).await;
+    back_up_all(&family.server).await;
+    rosa.core
+        .health_delete_vault(me.clone(), ILL)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    let private = rosa.vault(&me, ILL);
+    assert_ne!(private.id, old);
+    rosa.write(&private, "symptom", "for nobody but me");
+    everybody_refreshes(&[&rosa, &two]).await;
+    assert_eq!(two.vault(&me, ILL).id, private.id);
+    restore_all(&family.server).await;
+    let _ = two.core.sync().await;
+    let _ = two.core.health_refresh().await;
+    // The vault with the readers is listed again, and is not the vault.
+    let shown_old = || {
+        two.core
+            .health_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.problem == Some(HealthProblem::MoreReaders))
+    };
+    assert!(
+        shown_old().is_some(),
+        "the old vault says why it is not used"
+    );
+    assert_eq!(two.vault(&me, ILL).id, private.id, "writes stay in the new");
+    two.write(&two.vault(&me, ILL), "symptom", "still for nobody but me");
+    assert_eq!(
+        problem_of(two.core.health_restore_vaults(me.clone()).await),
+        HealthProblem::MoreReaders
+    );
+    two.sync().await;
+    everybody_refreshes(&[&ben]).await;
+    let bens = ben.vault(&me, ILL);
+    assert!(!ben.notes(&bens).contains("for nobody but me"));
+    assert!(!ben.notes(&bens).contains("still for nobody but me"));
+    // The way out: take Ben out, then bring back.
+    two.core
+        .health_unshare(me.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    two.core.health_restore_vaults(me.clone()).await.unwrap();
+    assert_eq!(two.vault(&me, ILL).id, old, "the old vault is the vault");
+    assert!(shown(&two, ILL, &me).readers.is_empty());
+    assert!(
+        two.notes(&two.vault(&me, ILL))
+            .contains("for nobody but me")
+    );
+}

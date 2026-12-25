@@ -958,6 +958,7 @@ problem_unreadable = "Diese Einträge lassen sich mit deinem Schlüssel nicht ö
 problem_back = "Der Server zeigt einen älteren Stand als zuvor. Was du einträgst, bleibt auf diesem Handy, bis das geklärt ist."
 problem_missing = "Der Server hat diese Einträge nicht mehr. Dieses Handy hat sie noch."
 problem_untrusted = "Der Server zeigt Einträge, die niemand unterschrieben hat, dem du vertraust. Dieses Handy benutzt sie nicht."
+problem_more_readers = "Diese Einträge sind mit Leuten geteilt, die die verlorenen nicht sehen konnten. Dieses Handy kopiert nicht hinein, was du seitdem geschrieben hast. Nimm diese Leute zuerst heraus und hol die Einträge dann zurück."
 look_title = "Schau einmal nach, wer mitliest"
 readers_check = "Dieses Handy musste mit dem anfangen, was der Server sagt. Sieh nach, wer deine Einträge sieht, nimm heraus, wer nicht dazugehört, und vergleicht die Codes neu."
 looked = "Stimmt alles"

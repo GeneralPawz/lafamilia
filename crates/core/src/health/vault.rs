@@ -1652,22 +1652,38 @@ impl Core {
             });
             if beside.next().is_some() {
                 // Only a vault that is the vault of its area now, and whose
-                // newest roster somebody signed who keeps the lost one:
+                // newest roster somebody signed who keeps the lost one, and
+                // that nobody reads who could not read the lost one:
                 // otherwise the server could list one of its own making and
-                // have the entries sealed under a key it holds.
-                let target = stored.kept.iter().find(|other| {
+                // have the entries sealed under a key it holds, or what was
+                // written since would go to a reader of the old one.
+                let mut near = stored.kept.iter().filter(|other| {
                     other.vault.id != id
                         && other.vault.person_id == person
                         && other.trusted
                         && other.problem.is_none()
                         && other.area == Some(area)
-                        && session.opened(&other.vault.id).is_ok()
                 });
-                let Some(target) = target
-                    .filter(|target| trust::vouches(&target.vault, &kept.vault, &stored.pins, own))
-                else {
-                    return Err(problem(HealthProblem::Untrusted));
+                let target = near
+                    .clone()
+                    .find(|other| session.opened(&other.vault.id).is_ok());
+                let Some(target) = target else {
+                    // A listed vault that is not used because of its readers
+                    // says so.
+                    return Err(problem(
+                        if near.any(|other| {
+                            matches!(
+                                session.opened(&other.vault.id),
+                                Err(HealthProblem::MoreReaders)
+                            )
+                        }) {
+                            HealthProblem::MoreReaders
+                        } else {
+                            HealthProblem::Untrusted
+                        },
+                    ));
                 };
+                trust::vouches(&target.vault, &kept.vault, &stored.pins, own).map_err(problem)?;
                 let target = target.vault.id.clone();
                 self.copy_entries(session, id, &target)?;
                 self.let_go(stored, id)?;
