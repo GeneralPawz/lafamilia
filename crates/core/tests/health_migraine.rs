@@ -254,10 +254,10 @@ async fn every_action_of_a_running_attack_works_locked_and_offline() {
     rosa.core.migraine_cancel(mistaken).unwrap();
     locked(&rosa);
     // The old attack was marked as one with no known end when the new one
-    // began. It is left as that, and a tap that says it goes on takes it back.
+    // began; taking the new one back takes that back, and the old one runs.
     rosa.core.health_unlock().unwrap();
     assert_eq!(attacks(&rosa, &me).len(), 1);
-    assert!(now_of(&rosa).running.is_empty());
+    assert_eq!(now_of(&rosa).running.len(), 1);
     let first = attacks(&rosa, &me)[0].id.clone();
     let vault = rosa.core.vault_of(&me, HealthArea::Migraine).unwrap().id;
     rosa.core
@@ -1873,4 +1873,160 @@ async fn an_attack_that_was_entered_with_a_tidied_away_id_is_still_found() {
     assert!(kept < gone);
     small.core.delete_migraine_attack(me.clone(), gone).unwrap();
     assert!(attacks(small, &me).is_empty());
+}
+
+// --- review: an older attack must not reach into a later one ------------------
+
+fn running_keys(member: &Member) -> Vec<String> {
+    now_of(member)
+        .running
+        .iter()
+        .map(|r| r.key.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tap_on_an_older_attack_does_not_swallow_the_later_one() {
+    let (_family, rosa, me) = rosa().await;
+    let old = start(&rosa, &me, now() - 5 * HOUR);
+    rosa.core
+        .migraine_take(
+            old.clone(),
+            String::new(),
+            now() - 3 * HOUR,
+            ZONE.to_owned(),
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let new = rosa
+        .core
+        .migraine_start(me.clone(), now(), ZONE.to_owned(), true)
+        .unwrap();
+    // A stale quiet screen answers the old attack.
+    rosa.core
+        .migraine_effect(old.clone(), Effect::Better, now())
+        .unwrap();
+    let mut says = draft();
+    says.pain = Some(Pain::Mild);
+    rosa.core.migraine_note(old.clone(), says).unwrap();
+    rosa.core
+        .migraine_take(old, String::new(), now() - 4 * HOUR, ZONE.to_owned())
+        .unwrap();
+    assert_eq!(running_keys(&rosa), [new]);
+    assert_eq!(overview(&rosa, &me, now()).attacks.len(), 2);
+}
+
+#[tokio::test]
+async fn an_older_forgotten_attack_is_not_joined_to_the_later_one_by_a_note() {
+    let (_family, rosa, me) = rosa().await;
+    let old = start(&rosa, &me, now() - 80 * HOUR);
+    let new = start(&rosa, &me, now() - HOUR);
+    assert_ne!(old, new);
+    let mut says = draft();
+    says.pain = Some(Pain::Severe);
+    rosa.core.migraine_note(old, says).unwrap();
+    assert_eq!(overview(&rosa, &me, now()).attacks.len(), 2);
+    assert_eq!(running_keys(&rosa), [new]);
+}
+
+#[tokio::test]
+async fn an_earlier_start_that_runs_into_the_previous_attack_is_refused() {
+    let (_family, rosa, me) = rosa().await;
+    let mut first = draft();
+    first.start = Some(now() - 10 * HOUR);
+    first.zone = Some(ZONE.to_owned());
+    first.end = Some(now() - 8 * HOUR);
+    first.pain = Some(Pain::Severe);
+    rosa.core.save_migraine_attack(me.clone(), first).unwrap();
+    let key = start(&rosa, &me, now() - 2 * HOUR);
+    let mut early = draft();
+    early.start = Some(now() - 9 * HOUR);
+    assert!(is_invalid(rosa.core.migraine_note(key.clone(), early)));
+    assert_eq!(overview(&rosa, &me, now()).attacks.len(), 2);
+    assert_eq!(attacks(&rosa, &me).len(), 2);
+    let mut later = draft();
+    later.start = Some(now() - 3 * HOUR);
+    rosa.core.migraine_note(key, later).unwrap();
+}
+
+#[tokio::test]
+async fn a_start_inside_an_attack_that_is_over_is_never_a_key_that_shows_nothing() {
+    let (_family, rosa, me) = rosa().await;
+    // Another phone's fast clock said the end four minutes ahead.
+    let old = start(&rosa, &me, now() - 5 * HOUR);
+    rosa.core
+        .migraine_end(old.clone(), now() + 4 * MINUTE)
+        .unwrap();
+    assert!(running_keys(&rosa).is_empty());
+    // A start that begins before the said end, a long time before it ended.
+    let again = rosa
+        .core
+        .migraine_start(me.clone(), now(), ZONE.to_owned(), false);
+    match again {
+        Ok(key) => assert_eq!(running_keys(&rosa), [key]),
+        Err(error) => assert!(matches!(error, CoreError::Invalid { .. })),
+    }
+    assert_eq!(attacks(&rosa, &me).len(), 1);
+
+    // An attack over for a while: a start before its end is refused.
+    let (_family, rosa, me) = rosa_on().await;
+    let mut first = draft();
+    first.start = Some(now() - 5 * HOUR);
+    first.zone = Some(ZONE.to_owned());
+    first.end = Some(now() - 5 * MINUTE);
+    rosa.core.save_migraine_attack(me.clone(), first).unwrap();
+    for new_one in [false, true] {
+        assert!(is_invalid(rosa.core.migraine_start(
+            me.clone(),
+            now() - 15 * MINUTE,
+            ZONE.to_owned(),
+            new_one
+        )));
+    }
+    assert_eq!(attacks(&rosa, &me).len(), 1);
+    assert!(running_keys(&rosa).is_empty());
+}
+
+#[tokio::test]
+async fn taking_back_a_new_attack_gives_the_old_one_back() {
+    let (_family, rosa, me) = rosa().await;
+    let old = start(&rosa, &me, now() - 5 * HOUR);
+    std::thread::sleep(Duration::from_millis(5));
+    let new = rosa
+        .core
+        .migraine_start(me.clone(), now(), ZONE.to_owned(), true)
+        .unwrap();
+    assert_eq!(running_keys(&rosa), [new.clone()]);
+    rosa.core.migraine_cancel(new).unwrap();
+    assert_eq!(running_keys(&rosa), [old.clone()]);
+    assert_eq!(
+        rosa.core
+            .migraine_start(me.clone(), now(), ZONE.to_owned(), false)
+            .unwrap(),
+        old
+    );
+    assert_eq!(attacks(&rosa, &me).len(), 1);
+}
+
+#[tokio::test]
+async fn an_attack_that_begins_ahead_of_the_clock_can_be_taken_back() {
+    let (_family, rosa, me) = rosa().await;
+    // Begun while another phone's clock ran a day fast.
+    let id = put(
+        &rosa,
+        &me,
+        vec![
+            ("kind", json!("migraine_attack")),
+            ("start", json!(now() + 24 * HOUR)),
+            ("zone", json!(ZONE)),
+            ("saved", json!(now())),
+        ],
+    );
+    let vault = rosa.core.vault_of(&me, HealthArea::Migraine).unwrap().id;
+    let key = format!("mig|{vault}|{id}");
+    let mut says = draft();
+    says.pain = Some(Pain::Mild);
+    assert!(is_invalid(rosa.core.migraine_note(key.clone(), says)));
+    rosa.core.migraine_cancel(key).unwrap();
+    assert!(attacks(&rosa, &me).is_empty());
 }

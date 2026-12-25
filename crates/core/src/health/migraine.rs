@@ -611,7 +611,9 @@ fn not_ahead(ms: i64, now: i64, what: &str) -> Result<i64, CoreError> {
         return Err(invalid(format!("{what} is after 1970")));
     }
     if ms > now.saturating_add(AHEAD_MS) {
-        return Err(invalid(format!("{what} is not in the future")));
+        return Err(invalid(format!(
+            "{what} lies ahead of the clock; set an earlier one, or take the attack back"
+        )));
     }
     Ok(ms)
 }
@@ -770,9 +772,12 @@ fn check(attack: &mm::Attack, now: i64) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// A sign that the attack is still on, for one that has no end.
-fn sign(attack: &mut mm::Attack, at: i64) {
-    if attack.end.is_none() {
+/// A sign that the attack is still on, for one that has no end and that no
+/// later attack follows. A tap on an older attack, from a screen that was
+/// left open, answers it and nothing more: a sign past the start of the later
+/// attack would join the two into one that nobody can split again.
+fn sign(attack: &mut mm::Attack, found: &Found, at: i64) {
+    if attack.end.is_none() && found.next_start.is_none() {
         attack.sign = attack.sign.max(at);
     }
 }
@@ -863,6 +868,11 @@ impl Core {
         next: &mm::Attack,
     ) -> Result<(), CoreError> {
         let kept = &found.attack.id;
+        // What would join another attack could not be told apart again, and
+        // the next write would delete its record.
+        if runs_into_another(&found.all, Some(kept), next) {
+            return Err(invalid("the attack would run into another one"));
+        }
         let held = diary
             .entries
             .iter()
@@ -896,9 +906,11 @@ impl Core {
         stored: &Stored,
         diary: &Diary,
         attack: &mm::Attack,
+        extra: Vec<(String, Value)>,
     ) -> Result<String, CoreError> {
         let mut fields = attack_pairs(attack);
         fields.retain(|(name, value)| !is_default(name, value));
+        fields.extend(extra);
         fields.push(("saved".to_owned(), json!(clock())));
         self.put_in(session, stored, &diary.held(), ATTACK, "", fields)
     }
@@ -1017,12 +1029,14 @@ impl Core {
         let zone = zone_of(&zone)?.to_owned();
         self.with_keys(|session, stored| {
             let diary = self.diary_of(session, stored, &person, true)?;
+            let new = mm::Attack::new("", at, &zone);
             let open = diary
                 .attacks(now)
                 .into_iter()
                 .rev()
                 .find(|a| matches!(a.state, mm::State::Running | mm::State::Unsure));
-            if let Some(open) = open {
+            let mut all = mm::join(&diary.records());
+            if let Some(open) = &open {
                 if !new_one {
                     return Ok(key_of(&diary.vault, &open.id));
                 }
@@ -1031,13 +1045,37 @@ impl Core {
                         "a new attack begins after the last sign of the one that was open",
                     ));
                 }
+                for a in all.iter_mut().filter(|a| a.id == open.id) {
+                    a.end_unknown = true;
+                }
+            }
+            if runs_into_another(&all, None, &new) {
+                // The end somebody said lies after this start: another phone's
+                // clock ran ahead. If that was the last attack and its end is
+                // still to come, it is the one that goes on.
+                let last = all.last().filter(|a| a.end.is_some_and(|end| end > now));
+                let (Some(last), None) = (last, &open) else {
+                    return Err(invalid(
+                        "this start lies inside an attack that is already over or open",
+                    ));
+                };
+                let found = found_in(&diary, &last.id, now)?;
+                let mut next = found.attack.clone();
+                next.end = None;
+                sign(&mut next, &found, now);
+                self.write_attack(session, stored, &diary, &found, &next)?;
+                return Ok(key_of(&diary.vault, &found.attack.id));
+            }
+            let mut after = Vec::new();
+            if let Some(open) = open {
                 let found = found_in(&diary, &open.id, now)?;
                 let mut next = found.attack.clone();
                 next.end_unknown = true;
                 self.write_attack(session, stored, &diary, &found, &next)?;
+                // So that taking the new attack back can take this back.
+                after.push(("after".to_owned(), json!(found.attack.id)));
             }
-            let id =
-                self.create_attack(session, stored, &diary, &mm::Attack::new("", at, &zone))?;
+            let id = self.create_attack(session, stored, &diary, &new, after)?;
             Ok(key_of(&diary.vault, &id))
         })
     }
@@ -1052,7 +1090,7 @@ impl Core {
             let mut next = found.attack.clone();
             apply_draft(&mut next, &draft, false, now)?;
             check(&next, now)?;
-            sign(&mut next, now);
+            sign(&mut next, &found, now);
             self.write_attack(session, stored, &diary, &found, &next)
         })
     }
@@ -1085,7 +1123,7 @@ impl Core {
                 ),
             };
             let mut next = found.attack.clone();
-            sign(&mut next, now);
+            sign(&mut next, &found, now);
             let twice = diary
                 .doses()
                 .into_iter()
@@ -1172,7 +1210,7 @@ impl Core {
                 )?;
             }
             let mut next = found.attack.clone();
-            sign(&mut next, now);
+            sign(&mut next, &found, now);
             self.write_attack(session, stored, &diary, &found, &next)
         })
     }
@@ -1192,7 +1230,7 @@ impl Core {
             }
             let mut next = found.attack.clone();
             next.end_unknown = false;
-            sign(&mut next, now);
+            sign(&mut next, &found, now);
             self.write_attack(session, stored, &diary, &found, &next)
         })
     }
@@ -1233,7 +1271,7 @@ impl Core {
             }
             let mut next = found.attack.clone();
             next.end = None;
-            sign(&mut next, now);
+            sign(&mut next, &found, now);
             self.write_attack(session, stored, &diary, &found, &next)
         })
     }
@@ -1249,8 +1287,25 @@ impl Core {
                     "an attack can be taken back in its first ten minutes",
                 ));
             }
+            // The attack this one marked as without a known end, if it did.
+            let after: Option<String> = of_kind(&diary.entries, ATTACK)
+                .filter(|entry| found.members.contains(&entry.id))
+                .find_map(|entry| {
+                    let f = Fields(entry);
+                    f.has("after").then(|| f.str("after").to_owned())
+                });
             for id in &found.members {
                 self.delete_in(session, stored, &diary.held(), ATTACK, id)?;
+            }
+            if let Some(after) = after {
+                let diary = self.diary(session, stored, &diary.vault, true)?;
+                if let Ok(back) = found_in(&diary, &after, now) {
+                    if back.attack.end.is_none() && back.attack.end_unknown {
+                        let mut next = back.attack.clone();
+                        next.end_unknown = false;
+                        self.write_attack(session, stored, &diary, &back, &next)?;
+                    }
+                }
             }
             Ok(())
         })
@@ -1936,7 +1991,7 @@ impl Core {
                         "the attack runs into another one; say when that one ended first",
                     ));
                 }
-                return self.create_attack(session, stored, &diary, &next);
+                return self.create_attack(session, stored, &diary, &next, Vec::new());
             }
             let found = found_in(&diary, &draft.id, now)?;
             let mut next = found.attack.clone();

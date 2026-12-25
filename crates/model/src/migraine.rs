@@ -538,9 +538,10 @@ pub fn is_long(attack: &AttackInfo, now: i64) -> bool {
 }
 
 /// Whether an attack began less than [`CANCEL_MS`] before `now`, so that a
-/// tap by mistake can be taken back.
+/// tap by mistake can be taken back. One that begins ahead of the clock, as
+/// after a clock that ran fast, can always be: nothing else takes it back.
 pub fn can_cancel(attack: &AttackInfo, now: i64) -> bool {
-    (0..CANCEL_MS).contains(&now.saturating_sub(attack.start))
+    now.saturating_sub(attack.start) < CANCEL_MS
 }
 
 /// The first moment after `now` at which something about a running or unsure
