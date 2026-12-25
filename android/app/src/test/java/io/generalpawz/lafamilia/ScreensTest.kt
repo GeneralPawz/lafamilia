@@ -67,9 +67,20 @@ class ScreensTest {
             compose.waitForIdle()
             act()
             compose.waitUntil(10_000) { compose.onAllNodesWithTag(PHOTO_WAITS, useUnmergedTree = true).fetchSemanticsNodes().isEmpty() }
-            compose.waitForIdle()
+            settle()
             captureScreenRoboImage(File(System.getProperty("lafamilia.shots")!!, "$name.png").path)
         }
+    }
+
+    /**
+     * Lets what is read in the background arrive. Compose counts as idle while
+     * a part of the screen still waits for the core, and this thread is the
+     * one that shows the answer: so it looks away and back a few times.
+     */
+    private fun settle() = repeat(4) {
+        compose.waitForIdle()
+        Thread.sleep(60)
+        compose.waitForIdle()
     }
 
     /** Waits until a text is on screen: what the core answers comes from another thread. */
@@ -133,7 +144,7 @@ class ScreensTest {
             "home_view_3d", "home_plan", "home_rooms", "home_maintenance", "home_meters", "home_manual",
             "inventory_places", "inventory_search", "inventory_scan", "inventory_expiring", "inventory_low_stock",
             "family_members", "family_board", "family_documents", "family_contacts", "family_activity",
-        )) shot("empty-${section.replace('_', '-')}", Stage.EmptyHome, route = section) { Thread.sleep(300) }
+        )) shot("empty-${section.replace('_', '-')}", Stage.EmptyHome, route = section)
     }
     /** The list everybody has makes itself. */
     @Test fun emptyShopping() = shot("empty-lists-shopping", Stage.EmptyHome, route = "lists_shopping") { see("Nichts fehlt") }
