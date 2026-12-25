@@ -102,6 +102,16 @@ run it whom you would also hand your family calendar to.
   admin of the child's household may erase those that no keeper reaches.
   They do not stand in the way of setting the child up, and an admin
   erases them with `health_erase_stranded`.
+- **A guardian whose phone refuses a child's vaults** (everybody who signed
+  them started over, or the phone remembers other keepers) is still a keeper
+  by the server's list, and the server counts the vaults. She may erase them
+  for everybody (`health_erase_stranded`, on her command, only for a child
+  she looks after, and the server decides), so that the child can be set up
+  anew. Another guardian's phone may have read those vaults: what they held is
+  gone for all of them.
+- **A phone that erased a vault on purpose** deletes it again when it brings
+  a newer vault back after the server was restored from before the erase. Only
+  what it erased itself, on the person's command; the server decides.
 - **A phone rings for a child's medicine only** once the keepers' keys have
   been checked by scanning codes, or when the person set the vaults up
   themself; a vault taken on the server's word does not ring.
@@ -133,9 +143,12 @@ run it whom you would also hand your family calendar to.
 - **One stolen phone** cannot be shut out of health alone: the key belongs to
   the person, not to the device. Start over with a new key if a phone was
   stolen unlocked.
-- **Restoring a server that has health records** is under repair
-  (issue #39): a removed reader can come back with the old state, and a phone
-  may need the area shared or un-shared by hand before it goes on.
+- **Restoring a server that has health records** is repaired by the phones
+  on the person's command (`health_restore_vaults`): a randomised hostile
+  server (`crates/core/tests/health_adversary.rs`) finds no way left in which
+  a removed reader comes back or a person is stuck, in 600 games of its own
+  choosing; that is a test, not a proof. A phone may still ask the person to
+  share or un-share an area by hand where the repair cannot tell who may read.
 - The project has not been audited by an outside party.
 
 ## Reporting a problem
