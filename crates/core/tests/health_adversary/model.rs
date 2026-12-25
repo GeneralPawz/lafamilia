@@ -381,13 +381,23 @@ impl Model {
             let mut now: HashMap<(usize, u8), BTreeSet<String>> = HashMap::new();
             let own = world.id(ph.person);
             let listed = ph.gate.state.lock().unwrap().listed.clone();
-            for (vault, (_, given)) in listed {
+            for (vault, (epoch, given)) in listed {
                 // A vault that was erased says nothing about who reads the
                 // area now.
                 if !self.live.contains(&vault) {
                     continue;
                 }
                 if let Some((subject, area)) = self.vault_place(world, &vault) {
+                    // What the phone did itself since that listing is newer:
+                    // the one it made the last roster of, by sharing, say.
+                    let newer = AREAS
+                        .iter()
+                        .filter(|each| area_no(**each) == area)
+                        .filter_map(|each| ph.core.vault_of(world.id(subject), *each).ok())
+                        .any(|own| own.id == vault && own.epoch as usize > epoch);
+                    if newer {
+                        continue;
+                    }
                     now.entry((subject, area)).or_default().extend(
                         given
                             .iter()

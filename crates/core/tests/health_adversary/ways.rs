@@ -121,6 +121,22 @@ async fn apply(world: &World, p: usize, subject: &str, way: Way) -> Option<Strin
             Ok(())
         }
         Way::TakeOut => {
+            // Only where the app asks for it: somebody reads along who could
+            // not read what was lost. Tried anywhere else it would take a
+            // keeper out who has done nothing, and leave them without a way.
+            let along = mine
+                .iter()
+                .any(|v| v.problem == Some(HealthProblem::MoreReaders))
+                || (mine.iter().any(|v| lost(v))
+                    && matches!(
+                        core.health_restore_vaults(subject.to_owned()).await,
+                        Err(lafamilia_core::CoreError::Health {
+                            problem: HealthProblem::MoreReaders
+                        })
+                    ));
+            if !along {
+                return None;
+            }
             // Whoever reads along is taken out of every area one may change,
             // on this phone or on another phone of the person, which may
             // show readers that this one does not; then what is lost is
