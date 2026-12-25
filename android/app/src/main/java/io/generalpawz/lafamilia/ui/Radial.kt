@@ -4,12 +4,8 @@ import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.exponentialDecay
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -38,6 +34,8 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -77,12 +75,14 @@ import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.NavModule
 import io.generalpawz.lafamilia.ui.kit.Look
 import io.generalpawz.lafamilia.ui.kit.moduleRing
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
@@ -552,6 +552,10 @@ private fun WheelItem(
 }
 
 @OptIn(ExperimentalFoundationApi::class)
+/** How long the resting orb takes for a breath, and how long it holds still before the next. */
+private const val BREATH = 2800L
+private const val REST = 3500L
+
 @Composable
 private fun Orb(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
@@ -568,11 +572,20 @@ private fun Orb(
     val moves = remember {
         Settings.Global.getFloat(context.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f
     }
-    val pulse = if (resting && moves) {
-        val transition = rememberInfiniteTransition(label = "pulse")
-        transition.animateFloat(0f, 1f, infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "pulse").value
-    } else {
-        0f
+    // One breath, then a rest in which nothing is drawn: a pulse without a
+    // pause would redraw the screen at its full rate for as long as it is on.
+    // It is read where it is drawn, so a breath recomposes nothing either.
+    val pulse = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(resting && moves) {
+        pulse.floatValue = 0f
+        while (resting && moves) {
+            val start = withInfiniteAnimationFrameMillis { it }
+            do {
+                val time = withInfiniteAnimationFrameMillis { it } - start
+                pulse.floatValue = (1f - cos(2f * PI.toFloat() * (time.toFloat() / BREATH).coerceAtMost(1f))) / 2f
+            } while (time < BREATH)
+            delay(REST)
+        }
     }
     Box(modifier.size(ORB), contentAlignment = Alignment.Center) {
         // The halo that breathes around the resting orb.
@@ -580,9 +593,9 @@ private fun Orb(
             Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = 1f + 0.35f * pulse
+                    scaleX = 1f + 0.35f * pulse.floatValue
                     scaleY = scaleX
-                    alpha = 0.35f * (1f - pulse)
+                    alpha = 0.35f * (1f - pulse.floatValue)
                 }
                 .background(color, CircleShape),
         )
@@ -591,7 +604,7 @@ private fun Orb(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = 1f + 0.04f * pulse
+                    scaleX = 1f + 0.04f * pulse.floatValue
                     scaleY = scaleX
                 }
                 .shadow(8.dp, CircleShape)

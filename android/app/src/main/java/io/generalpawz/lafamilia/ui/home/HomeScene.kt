@@ -72,18 +72,44 @@ internal class HomeScene(context: Context) {
     private var above = 0.9f
     private var fitted = false
 
+    // Pictures still to be drawn. Nothing moves by itself in here, so the view
+    // rests until something changes, and costs nothing while it does.
+    private var due = 0
+    private var waiting = false
+
+    /** Whether the app is in front. In the background nothing is drawn, whatever changes. */
+    var awake = true
+        set(value) {
+            field = value
+            if (value) draw()
+        }
+
     private val frame = object : Choreographer.FrameCallback {
         override fun doFrame(nanos: Long) {
-            if (!alive) return
-            choreographer.postFrameCallback(this)
-            if (!uiHelper.isReadyToRender) return
+            waiting = false
+            if (!alive || !awake || !uiHelper.isReadyToRender) return
             val chain = swapChain ?: return
             look()
+            // Filament may skip one to keep pace: then it is still due.
             if (renderer.beginFrame(chain, nanos)) {
                 renderer.render(picture)
                 renderer.endFrame()
+                due--
             }
+            if (due > 0) next()
         }
+    }
+
+    private fun next() {
+        if (waiting || !alive) return
+        waiting = true
+        choreographer.postFrameCallback(frame)
+    }
+
+    /** Something has changed: a few pictures, since the surface keeps more than one. */
+    private fun draw() {
+        due = 3
+        next()
     }
 
     init {
@@ -127,6 +153,7 @@ internal class HomeScene(context: Context) {
                 swapChain?.let { engine.destroySwapChain(it) }
                 swapChain = engine.createSwapChain(surface, uiHelper.swapChainFlags)
                 displayHelper.attach(renderer, view.display)
+                draw()
             }
 
             override fun onDetachedFromSurface() {
@@ -145,13 +172,12 @@ internal class HomeScene(context: Context) {
                 val fence = engine.createFence()
                 fence.wait(Fence.Mode.FLUSH, Fence.WAIT_FOR_EVER)
                 engine.destroyFence(fence)
+                draw()
             }
         }
         uiHelper.attachTo(view)
         view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-            override fun onViewAttachedToWindow(v: View) {
-                if (alive) choreographer.postFrameCallback(frame)
-            }
+            override fun onViewAttachedToWindow(v: View) = draw()
 
             override fun onViewDetachedFromWindow(v: View) = destroy()
         })
@@ -184,6 +210,7 @@ internal class HomeScene(context: Context) {
                 }
             }
         }
+        draw()
     }
 
     /**
@@ -214,11 +241,13 @@ internal class HomeScene(context: Context) {
     fun turn(dx: Float, dy: Float) {
         around -= dx * 4f
         above = (above + dy * 2.5f).coerceIn(0.12f, 1.5f)
+        draw()
     }
 
     /** Comes nearer (above 1) or steps back. */
     fun zoom(factor: Float) {
         distance = (distance / factor).coerceIn(1.5f, 150f)
+        draw()
     }
 
     /** Moves what the camera looks at along the ground, by fractions of the picture. */
@@ -227,6 +256,7 @@ internal class HomeScene(context: Context) {
         val (sin, cos) = sin(around) to cos(around)
         target[0] += (-dx * cos - dy * sin) * reach
         target[2] += (dx * sin - dy * cos) * reach
+        draw()
     }
 
     private fun look() {

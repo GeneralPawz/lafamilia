@@ -36,6 +36,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.compose.ui.viewinterop.AndroidView
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.HomePlan
@@ -72,6 +73,10 @@ fun View3D(scope: Scope, plan: HomePlan, highlight: String?, modifier: Modifier 
     val context = LocalContext.current
     val tones = Look.tones
     val scene = remember { HomeScene(context) }
+    LifecycleStartEffect(scene) {
+        scene.awake = true
+        onStopOrDispose { scene.awake = false }
+    }
     // `null`: every storey.
     var level by rememberSaveable { mutableStateOf<Int?>(null) }
     var shownLevel by remember { mutableStateOf<Int?>(-99) }
