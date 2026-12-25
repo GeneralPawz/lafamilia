@@ -158,7 +158,13 @@ class PlanTest {
 
     private fun frame(name: String): Frame {
         val room = room(name)
-        val bounds = see(By.descStartsWith("$name, ")).visibleBounds
+        // The plan is fitted to the screen after it has come: where it rests is what counts.
+        var bounds = see(By.descStartsWith("$name, ")).visibleBounds
+        do {
+            val before = bounds
+            SystemClock.sleep(700)
+            bounds = see(By.descStartsWith("$name, ")).visibleBounds
+        } while (bounds != before)
         val scale = bounds.width().toDouble() / (room.right() - room.left())
         return Frame(scale, bounds.left - room.left() * scale, bounds.top - room.top() * scale)
     }
@@ -310,7 +316,7 @@ class PlanTest {
         openPlan()
         // Flur is narrower on this plan than a thumb reaches to both sides: a touch in its middle is Flur all the same.
         val flur = room("Flur")
-        frame("Flur").let { device.click(it.x((flur.left() + flur.right()) / 2), it.y(flur.bottom() - 60)) }
+        frame("Flur").let { note("Flur at scale ${it.scale}, touched at ${it.x((flur.left() + flur.right()) / 2)} ${it.y(flur.bottom() - 60)}"); device.click(it.x((flur.left() + flur.right()) / 2), it.y(flur.bottom() - 60)) }
         see(By.text("Möbel"))
         see(By.text("Flur"))
         // A wall: the right wall of Wohnen, a metre outwards.

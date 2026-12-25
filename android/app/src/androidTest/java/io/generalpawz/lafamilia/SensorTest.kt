@@ -146,8 +146,9 @@ class SensorTest : Phone() {
         // The way an app asks on Android 14 and later: health permissions are runtime permissions.
         openHealth("health_fitness")
         see(By.desc("Menü"))
-        val activity = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).first()
-        instrumentation.runOnMainSync { activity.requestPermissions(writing.toTypedArray(), 77) }
+        instrumentation.runOnMainSync {
+            ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).first().requestPermissions(writing.toTypedArray(), 77)
+        }
         if (!answer("Allow|Zulassen", first = "Allow all|Alle zulassen")) {
             dumpScreen("k-no-writing-dialog")
             throw AssertionError("Android's question about writing into Health Connect did not come")
