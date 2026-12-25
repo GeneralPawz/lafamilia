@@ -14,6 +14,7 @@ android {
         versionName = "0.1.0"
         // Phones are arm64; the emulator of the CI is x86_64.
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        testInstrumentationRunner = "io.generalpawz.lafamilia.DemoRunner"
     }
     buildTypes {
         debug {
@@ -47,6 +48,11 @@ android {
     }
     // The colours and measures that `cargo xtask design` writes.
     sourceSets["main"].kotlin.directories += "src/generated/kotlin"
+    // The demo family lives in the tests on this machine and in those on a
+    // device; the device gets its records and pictures as assets.
+    sourceSets["test"].kotlin.directories += "src/demo/java"
+    sourceSets["androidTest"].kotlin.directories += "src/demo/java"
+    sourceSets["androidTest"].assets.directories += "../../demo"
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
@@ -104,4 +110,9 @@ dependencies {
     testImplementation(platform(libs.compose.bom))
     testImplementation(libs.compose.ui.test)
     debugImplementation(libs.compose.ui.test.manifest)
+
+    // On a device or an emulator the app is touched from outside, like a phone.
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.androidx.test.junit)
+    androidTestImplementation(libs.androidx.test.uiautomator)
 }

@@ -24,7 +24,7 @@ class QuietActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        if ((application as LaFamiliaApp).hidesFromPictures) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         // Dim for this window only: the phone's own brightness comes back with the screen.
         window.attributes = window.attributes.also { it.screenBrightness = DIM }
         enableEdgeToEdge(

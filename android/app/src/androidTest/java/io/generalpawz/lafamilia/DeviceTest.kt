@@ -1,0 +1,314 @@
+package io.generalpawz.lafamilia
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Point
+import android.os.Process
+import android.os.SystemClock
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.uiautomator.By
+import androidx.test.uiautomator.BySelector
+import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.UiObject2
+import androidx.test.uiautomator.Until
+import io.generalpawz.lafamilia.core.HealthPrefs
+import io.generalpawz.lafamilia.core.RepeatRule
+import io.generalpawz.lafamilia.core.TaskDraft
+import io.generalpawz.lafamilia.platform.Reminders
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import kotlin.math.cos
+import kotlin.math.sin
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.FixMethodOrder
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.junit.runners.MethodSorters
+
+/**
+ * The real app on a real Android, touched from outside like a phone: what the
+ * pictures of the other tests cannot show. Every step leaves a picture in
+ * [SHOTS], for a person to look at.
+ */
+@RunWith(AndroidJUnit4::class)
+@FixMethodOrder(MethodSorters.NAME_ASCENDING)
+class DeviceTest {
+    private val instrumentation = InstrumentationRegistry.getInstrumentation()
+    private val device = UiDevice.getInstance(instrumentation)
+    private val context get() = instrumentation.targetContext
+    private val core get() = DemoApp.demo
+
+    private fun shell(command: String): String = device.executeShellCommand(command)
+
+    @Before
+    fun setUp() {
+        shell("mkdir -p $SHOTS")
+        shell("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
+        shell("cmd locale set-app-locales ${context.packageName} --locales de-DE")
+        if (!device.isScreenOn) device.wakeUp()
+        shell("wm dismiss-keyguard")
+        device.setOrientationNatural()
+    }
+
+    @After
+    fun leave() {
+        core.migraineNow(System.currentTimeMillis()).running.forEach { core.migraineEnd(it.key, System.currentTimeMillis()) }
+        device.pressHome()
+    }
+
+    private fun shot(name: String) {
+        shell("screencap -p $SHOTS/$name.png")
+    }
+
+    private fun picture(name: String): Bitmap {
+        shot(name)
+        // The shell wrote it: read it back through the shell as well.
+        val bytes = instrumentation.uiAutomation.executeShellCommand("cat $SHOTS/$name.png")
+            .let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { stream -> stream.readBytes() } }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+    }
+
+    private fun open(route: String? = null) {
+        context.startActivity(
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                .apply { if (route != null) putExtra(MainActivity.ROUTE, route) },
+        )
+        assertTrue("the app did not come", device.wait(Until.hasObject(By.pkg(context.packageName).depth(0)), 20_000))
+    }
+
+    private fun see(what: BySelector, millis: Long = 15_000): UiObject2 {
+        val found = device.wait(Until.findObject(what), millis)
+        if (found == null) shot("missing-${System.currentTimeMillis() % 100_000}")
+        assertNotNull("not on screen: $what", found)
+        return found
+    }
+
+    private fun text(part: String) = By.textContains(part)
+
+    /** How much of one processor the app used while nobody touched it, in percent. */
+    private fun idle(millis: Long = 6_000): Long {
+        SystemClock.sleep(2_500)
+        val before = Process.getElapsedCpuTime()
+        SystemClock.sleep(millis)
+        return (Process.getElapsedCpuTime() - before) * 100 / millis
+    }
+
+    private fun note(line: String) = shell("log -t LaFamiliaDevice $line")
+
+    // --- the round menu ---------------------------------------------------------
+
+    /** A point on a ring of the menu: [degrees] from straight left, upwards. */
+    private fun onRing(orb: Point, radiusDp: Int, degrees: Double): Point {
+        val r = radiusDp * context.resources.displayMetrics.density
+        val a = Math.toRadians(degrees)
+        return Point((orb.x - r * cos(a)).toInt(), (orb.y - r * sin(a)).toInt())
+    }
+
+    @Test
+    fun a_theRoundMenuTurnsAndOpens() {
+        open()
+        val orb = see(By.desc("Menü")).visibleCenter
+        shot("a1-today")
+        device.click(orb.x, orb.y)
+        see(By.desc("Menü schließen"))
+        SystemClock.sleep(600)
+        shot("a2-ring")
+        // Round the ring with a finger, slowly, as somebody looking for something.
+        device.swipe(Array(12) { onRing(orb, 108, 80.0 - it * 6) }, 6)
+        SystemClock.sleep(900)
+        shot("a3-turned")
+        // And with a fling.
+        device.swipe(Array(6) { onRing(orb, 108, 15.0 + it * 12) }, 2)
+        SystemClock.sleep(1200)
+        shot("a4-flung")
+        // The names, by holding the round button.
+        device.swipe(orb.x, orb.y, orb.x, orb.y, 120)
+        SystemClock.sleep(600)
+        shot("a5-names")
+        device.swipe(orb.x, orb.y, orb.x, orb.y, 120)
+        // A module opens the outer ring; one of that opens a page.
+        val module = onRing(orb, 108, 45.0)
+        device.click(module.x, module.y)
+        SystemClock.sleep(900)
+        shot("a6-outer")
+        device.swipe(Array(12) { onRing(orb, 192, 75.0 - it * 5) }, 6)
+        SystemClock.sleep(900)
+        shot("a7-outer-turned")
+        val section = onRing(orb, 192, 45.0)
+        device.click(section.x, section.y)
+        see(By.desc("Menü"))
+        SystemClock.sleep(900)
+        shot("a8-page")
+        // Back closes nothing that is closed: it leads back to today.
+        device.pressBack()
+        see(text("Ada"))
+    }
+
+    @Test
+    fun b_nothingRunsWhileNobodyTouches() {
+        open()
+        see(By.desc("Menü"))
+        val today = idle()
+        device.pressHome()
+        val behind = idle()
+        note("idle today $today% behind $behind%")
+        assertTrue("Today uses $today % of a processor while it rests", today < 40)
+        assertTrue("the app uses $behind % of a processor in the background", behind < 5)
+    }
+
+    // --- the home in 3D ----------------------------------------------------------
+
+    @Test
+    fun c_theHomeInThreeDimensions() {
+        open("home_view_3d")
+        SystemClock.sleep(6_000)
+        val before = picture("c1-home")
+        val (w, h) = device.displayWidth to device.displayHeight
+        device.swipe(w / 4, h / 2, w * 3 / 4, h / 2, 30)
+        SystemClock.sleep(1_500)
+        val turned = picture("c2-turned")
+        assertTrue("the view did not turn", differs(before, turned) > 0.02)
+        val resting = idle()
+        device.pressHome()
+        val behind = idle()
+        note("3D resting $resting% behind $behind%")
+        assertTrue("the 3D view uses $behind % of a processor in the background", behind < 5)
+        assertTrue("the 3D view uses $resting % of a processor while nothing moves", resting < 40)
+    }
+
+    /** The part of the picture's middle that is another colour. */
+    private fun differs(a: Bitmap, b: Bitmap): Double {
+        var other = 0
+        var all = 0
+        for (x in a.width / 8 until a.width * 7 / 8 step 7) for (y in a.height / 5 until a.height * 3 / 4 step 7) {
+            all++
+            if (a.getPixel(x, y) != b.getPixel(x, y)) other++
+        }
+        return other.toDouble() / all
+    }
+
+    @Test
+    fun d_thePlanMovesUnderTwoFingers() {
+        open("home_plan")
+        see(text("Erdgeschoss"))
+        SystemClock.sleep(1_500)
+        val before = picture("d1-plan")
+        val plan = device.findObject(By.pkg(context.packageName).depth(0))
+        plan.pinchOpen(0.5f, 900)
+        SystemClock.sleep(1_000)
+        assertTrue("two fingers did not zoom", differs(before, picture("d2-zoomed")) > 0.02)
+    }
+
+    // --- an attack of migraine -----------------------------------------------------
+
+    @Test
+    fun e_anAttackFromBeginningToEnd() {
+        core.setHealthPrefs(HealthPrefs(false, false))
+        open("health_migraine")
+        see(text("Anfall beginnt")).click()
+        // The black screen: nothing bright on the way there, which the recording shows.
+        see(text("Vorbei"))
+        SystemClock.sleep(700)
+        val quiet = picture("e1-quiet")
+        assertTrue("the quiet screen is not dark", quiet.getPixel(quiet.width / 2, quiet.height * 6 / 10) and 0xffffff < 0x202020)
+        assertEquals(1, core.migraineNow(System.currentTimeMillis()).running.size)
+
+        see(text("genommen")).click()
+        see(text("Rückgängig"))
+        shot("e2-taken")
+        assertEquals(1, core.migraineNow(System.currentTimeMillis()).running.single().attack.doses.size)
+
+        // The notification, and a dose from it.
+        device.pressHome()
+        device.openNotification()
+        see(text("Seit "))
+        SystemClock.sleep(800)
+        shot("e3-notification")
+        device.pressBack()
+
+        // Back into it from the page, and to the end.
+        open("health_migraine")
+        see(text("Öffnen")).click()
+        see(text("Vorbei")).click()
+        see(text("Jetzt vorbei"))
+        shot("e4-end")
+        see(text("Jetzt vorbei")).click()
+        see(text("Geht doch weiter"))
+        shot("e5-over")
+        assertTrue(core.migraineNow(System.currentTimeMillis()).running.isEmpty())
+        // Back never shows the bright app behind it.
+        device.pressBack()
+        SystemClock.sleep(800)
+        shot("e6-after-back")
+    }
+
+    @Test
+    fun f_whatALockedPhoneShows() {
+        core.setHealthPrefs(HealthPrefs(true, true))
+        startAttack(core, 125, 1)
+        Reminders.plan(context, core)
+        device.sleep()
+        SystemClock.sleep(1_500)
+        device.wakeUp()
+        SystemClock.sleep(1_500)
+        shot("f1-locked")
+        shell("wm dismiss-keyguard")
+        device.openNotification()
+        SystemClock.sleep(1_200)
+        shot("f2-shade-discreet")
+        for (word in listOf("Migräne", "Ibuprofen", "Schmerz", "Sumatriptan", "Anfall")) {
+            assertTrue("a discreet phone says “$word”", !device.hasObject(text(word)))
+        }
+        device.pressBack()
+    }
+
+    // --- paper --------------------------------------------------------------------
+
+    @Test
+    fun g_theSummaryPrints() {
+        open("health_migraine")
+        see(text("Anfall beginnt"))
+        var tries = 0
+        while (!device.hasObject(text("Für die Praxis drucken")) && tries++ < 14) {
+            device.swipe(device.displayWidth / 3, device.displayHeight * 3 / 4, device.displayWidth / 3, device.displayHeight / 4, 12)
+            SystemClock.sleep(350)
+        }
+        see(text("Für die Praxis drucken")).click()
+        see(By.text("Drucken")).click()
+        assertTrue("Android's own print page did not come", device.wait(Until.hasObject(By.pkg("com.android.printspooler")), 20_000))
+        SystemClock.sleep(6_000)
+        shot("g1-print")
+        device.pressBack()
+    }
+
+    // --- a reminder that rings ------------------------------------------------------
+
+    @Test
+    fun h_aTaskRingsOnTime() {
+        val at = LocalDateTime.now().plusMinutes(2).withSecond(0)
+        core.saveTask(
+            "space-home",
+            TaskDraft("", "Klingelt gleich", "", null, LocalDate.now().toString(), at.format(DateTimeFormatter.ofPattern("HH:mm")), RepeatRule.Never, listOf("ada"), false, 0u, false, emptyList()),
+            LocalDate.now().toString(),
+        )
+        Reminders.plan(context, core)
+        device.pressHome()
+        device.openNotification()
+        val wait = at.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli() - System.currentTimeMillis() + 45_000
+        see(text("Klingelt gleich"), wait)
+        shot("h1-rings")
+        device.pressBack()
+    }
+
+    private companion object {
+        const val SHOTS = "/data/local/tmp/lafamilia-shots"
+    }
+}

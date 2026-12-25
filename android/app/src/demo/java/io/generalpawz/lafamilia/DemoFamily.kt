@@ -169,7 +169,7 @@ fun demoCore(stage: Stage): Core {
 }
 
 private fun fill(core: Core) {
-    val records = JSONArray(File(System.getProperty("lafamilia.demo")!!).readText())
+    val records = JSONArray(String(demoFile("family.json")))
     val now = System.currentTimeMillis()
     for (i in 0 until records.length()) {
         val record = records.getJSONObject(i)
@@ -191,7 +191,7 @@ private fun fill(core: Core) {
 
 /** Keeps a picture of `demo/photos` as the family's own and tells its name. */
 private fun photo(core: Core, name: String): String =
-    core.addPhoto(SPACE, File(System.getProperty("lafamilia.demo")!!).resolveSibling("photos/$name.jpg").readBytes())
+    core.addPhoto(SPACE, demoFile("photos/$name.jpg"))
 
 /** A waste calendar as towns publish them. */
 private val WASTE: String = buildString {
@@ -245,6 +245,7 @@ fun fillHealth(core: Core) = runBlocking {
 /** The app with a core that a test chose. */
 class DemoApp : LaFamiliaApp() {
     override val core: Core get() = demo
+    override val hidesFromPictures: Boolean get() = false
 
     override fun onCreate() {
         super.onCreate()

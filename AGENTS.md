@@ -25,6 +25,8 @@ For people and for coding agents. `README.md` says what the parts are.
 
 `make test` must pass: rustfmt, clippy with warnings as errors, all tests.
 When the bindings or the app changed, also `make android android-test`.
+`scripts/device-test.sh` runs the app on an emulator, touched from outside; the
+`Device` workflow does it for every change and keeps the pictures and films.
 Tests come with the change that needs them, in the same commit.
 
 ## Commits

@@ -16,6 +16,12 @@ open class LaFamiliaApp : Application() {
         Push.load(this)
     }
 
+    /**
+     * Whether screens that show health keep themselves out of pictures of the
+     * screen. Always, on a phone; a test that looks at them says no.
+     */
+    open val hidesFromPictures: Boolean get() = true
+
     /** Tells while the app is open that others have changed something. */
     val live: Live by lazy { Live(this) }
 
