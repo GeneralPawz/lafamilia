@@ -82,7 +82,8 @@ private fun SaidRow(label: String, value: Said, onChange: (Said) -> Unit) {
 /**
  * An attack, noted afterwards or changed. What is not touched is not
  * written, so that two phones do not undo each other; an answer that was
- * given cannot be taken back to "not said".
+ * given can be taken back to "not said", which is then written like any
+ * other change.
  */
 @Composable
 fun AttackSheet(
@@ -129,7 +130,8 @@ fun AttackSheet(
         stringResource(if (attack == null) R.string.health_migraine_attack_new else R.string.health_migraine_attack), onDismiss, canSave = timesRight,
         onSave = {
             val had = attack
-            fun <T> only(value: T, was: T?, none: T? = null): T? = value.takeIf { it != was && it != none }
+            // What was changed, taking an answer back ("not said") included; what was not touched is not written.
+            fun <T> only(value: T, was: T?, none: T): T? = value.takeIf { it != (was ?: none) }
             val draft = AttackDraft(
                 id = had?.id.orEmpty(),
                 start = start.takeIf { had == null || it != had.start },
@@ -204,6 +206,12 @@ fun AttackSheet(
         }
     }
 }
+
+/** `Ibuprofen 400 mg · Besser`: what a dose is, for a row that already has its time. */
+@Composable
+internal fun doseLine(dose: MigraineDoseInfo): String = listOfNotNull(
+    listOf(dose.name, dose.dose).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { null }, effectText(dose.effect),
+).joinToString(" · ")
 
 /** `heute, 14:30 · Ibuprofen 400 mg · Besser` */
 @Composable

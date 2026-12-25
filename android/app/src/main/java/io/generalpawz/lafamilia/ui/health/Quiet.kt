@@ -344,8 +344,19 @@ internal class QuietModel(app: Application) : AndroidViewModel(app) {
     fun effect(value: Effect) {
         val k = attack?.key ?: return
         val at = System.currentTimeMillis()
-        // What is asked is answered for every dose that was due.
-        save(at, then = { attack = attack?.copy(asksEffect = false) }) { it.migraineEffect(k, value, at); null }
+        val word = text(
+            when (value) {
+                Effect.FREE -> R.string.health_quiet_free
+                Effect.BETTER -> R.string.health_quiet_better
+                else -> R.string.health_quiet_worse
+            },
+        )
+        // What is asked is answered for every dose that was due; a wrong tap is taken back, and the question is due again.
+        save(at, what = text(R.string.health_quiet_answered, word), then = { attack = attack?.copy(asksEffect = false) }) { core ->
+            core.migraineEffect(k, value, at)
+            val back: () -> Unit = { save(System.currentTimeMillis()) { it.migraineEffect(k, Effect.NOT_SAID, System.currentTimeMillis()); null } }
+            back
+        }
     }
 
     fun still() {
@@ -614,14 +625,15 @@ private fun EffectQuestion(model: QuietModel) {
     val answers = listOf(
         Effect.FREE to R.string.health_quiet_free, Effect.BETTER to R.string.health_quiet_better, Effect.NONE to R.string.health_quiet_worse,
     )
+    // The question is what is due now: its answers are what stands out.
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
         Heading(stringResource(R.string.health_quiet_effect))
         if (LocalDensity.current.fontScale <= 1.15f) {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                for ((value, text) in answers) Big(stringResource(text), { model.effect(value) }, Modifier.weight(1f), tight = true)
+                for ((value, text) in answers) Big(stringResource(text), { model.effect(value) }, Modifier.weight(1f), weight = Weight.Main, tight = true)
             }
         } else {
-            for ((value, text) in answers) Big(stringResource(text), { model.effect(value) })
+            for ((value, text) in answers) Big(stringResource(text), { model.effect(value) }, weight = Weight.Main)
         }
     }
 }
@@ -673,10 +685,11 @@ private fun Main(model: QuietModel, attack: RunningAttack, onClose: () -> Unit) 
                 Card { Text(stringResource(R.string.health_quiet_long), Modifier.padding(Space.l), style = MaterialTheme.typography.titleMedium, color = Look.tones.ink) }
             }
             if (attack.asksEffect) EffectQuestion(model)
+            // Only the first dose of an attack is the bright one: the screen never looks like an invitation to take more.
             Big(
                 if (first != null && !model.hidden) stringResource(R.string.health_quiet_taken, first.name) else stringResource(R.string.health_quiet_taken_plain),
                 { model.take(first) },
-                weight = Weight.Main,
+                weight = if (attack.attack.doses.isEmpty()) Weight.Main else Weight.Plain,
             )
             if (attack.medicines.size > 1) Big(stringResource(R.string.health_quiet_other), { model.step = Step.Medicine })
             if (model.hidden) Text(stringResource(R.string.health_quiet_name_later), style = MaterialTheme.typography.titleMedium, color = Look.tones.inkSoft)
@@ -732,14 +745,14 @@ private fun How(model: QuietModel, attack: RunningAttack) {
             Heading(stringResource(R.string.health_quiet_strength))
             Options(
                 listOf(Pain.NONE to R.string.health_quiet_pain_none, Pain.MILD to R.string.health_quiet_pain_mild, Pain.MODERATE to R.string.health_quiet_pain_moderate, Pain.SEVERE to R.string.health_quiet_pain_severe),
-                info.pain, model::pain,
+                info.pain, Pain.NOT_SAID, model::pain,
             )
             Heading(stringResource(R.string.health_quiet_side))
             Options(
                 listOf(Side.LEFT to R.string.health_quiet_left, Side.RIGHT to R.string.health_quiet_right, Side.BOTH to R.string.health_quiet_both),
-                info.side, model::side,
+                info.side, Side.NOT_SAID, model::side,
             )
-            Answer(R.string.health_quiet_aura, info.aura, model::aura)
+            Answer(R.string.health_migraine_aura, info.aura, model::aura)
             Answer(R.string.health_quiet_nausea, info.nausea, model::nausea)
             Answer(R.string.health_quiet_light, info.light, model::light)
             Answer(R.string.health_quiet_sound, info.sound, model::sound)
@@ -751,31 +764,32 @@ private fun How(model: QuietModel, attack: RunningAttack) {
 
 /**
  * One answer of several, two side by side; one under the other when the type
- * is large, so that no word is broken.
+ * is large, so that no word is broken. Tapping the one that was said takes it
+ * back to [none].
  */
 @Composable
-private fun <T> Options(options: List<Pair<T, Int>>, said: T, say: (T) -> Unit) {
+private fun <T> Options(options: List<Pair<T, Int>>, said: T, none: T, say: (T) -> Unit) {
     val stacked = LocalDensity.current.fontScale > 1.15f
     for (row in if (stacked) options.map { listOf(it) } else options.chunked(2)) {
         if (row.size == 1) {
             val (value, text) = row.single()
-            Big(stringResource(text), { say(value) }, chosen = said == value)
+            Big(stringResource(text), { say(if (said == value) none else value) }, chosen = said == value)
         } else {
             Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-                for ((value, text) in row) Big(stringResource(text), { say(value) }, Modifier.weight(1f), chosen = said == value)
+                for ((value, text) in row) Big(stringResource(text), { say(if (said == value) none else value) }, Modifier.weight(1f), chosen = said == value)
             }
         }
     }
 }
 
-/** Yes or no to one thing; what was said stays marked. */
+/** Yes or no to one thing; what was said stays marked, and tapping it again takes it back. */
 @Composable
 private fun Answer(text: Int, said: Said, say: (Said) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(Space.s)) {
         Text(stringResource(text), style = MaterialTheme.typography.titleLarge, color = Look.tones.ink)
         Row(horizontalArrangement = Arrangement.spacedBy(Space.s)) {
-            Big(stringResource(R.string.health_quiet_yes), { say(Said.YES) }, Modifier.weight(1f), chosen = said == Said.YES)
-            Big(stringResource(R.string.health_quiet_no), { say(Said.NO) }, Modifier.weight(1f), chosen = said == Said.NO)
+            Big(stringResource(R.string.health_quiet_yes), { say(if (said == Said.YES) Said.NOT_SAID else Said.YES) }, Modifier.weight(1f), chosen = said == Said.YES)
+            Big(stringResource(R.string.health_quiet_no), { say(if (said == Said.NO) Said.NOT_SAID else Said.NO) }, Modifier.weight(1f), chosen = said == Said.NO)
         }
     }
 }
@@ -854,7 +868,10 @@ private fun Ended(model: QuietModel, attack: RunningAttack, onClose: () -> Unit)
             if (attack.asksEffect) EffectQuestion(model)
             Big(stringResource(R.string.health_quiet_close), onClose, weight = Weight.Main)
         },
-        foot = { Big(stringResource(R.string.health_quiet_goes_on), model::goesOn, weight = Weight.Outline) },
+        foot = {
+            model.undo?.let { UndoLine(it, model::undoNow) }
+            Big(stringResource(R.string.health_quiet_goes_on), model::goesOn, weight = Weight.Outline)
+        },
     )
 }
 

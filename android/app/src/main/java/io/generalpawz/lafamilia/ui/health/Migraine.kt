@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -41,6 +42,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -57,14 +59,19 @@ import io.generalpawz.lafamilia.core.MigraineDoseInfo
 import io.generalpawz.lafamilia.core.MigraineMedicineInfo
 import io.generalpawz.lafamilia.core.MigraineMonth
 import io.generalpawz.lafamilia.core.MigraineOverview
+import io.generalpawz.lafamilia.core.MigrainePerson
+import io.generalpawz.lafamilia.core.EffectSummary
 import io.generalpawz.lafamilia.core.Pain
 import io.generalpawz.lafamilia.core.RunningAttack
 import io.generalpawz.lafamilia.today
 import io.generalpawz.lafamilia.ui.Scope
 import io.generalpawz.lafamilia.ui.dayText
+import io.generalpawz.lafamilia.ui.firstName
 import io.generalpawz.lafamilia.ui.home.number
 import io.generalpawz.lafamilia.ui.kit.Badge
 import io.generalpawz.lafamilia.ui.kit.Card
+import io.generalpawz.lafamilia.ui.kit.Choice
+import io.generalpawz.lafamilia.ui.kit.Choices
 import io.generalpawz.lafamilia.ui.kit.Empty
 import io.generalpawz.lafamilia.ui.kit.ListRow
 import io.generalpawz.lafamilia.ui.kit.Look
@@ -95,6 +102,12 @@ internal sealed interface Diary {
     data class Kept(val overview: MigraineOverview) : Diary
 }
 
+/**
+ * How the page reads a diary. A test stands a reader's view in for it: nobody
+ * who only reads is in the demo family.
+ */
+internal var diaryReader: (Core, String) -> Diary = { core, person -> core.diaryOf(person) }
+
 internal fun Core.diaryOf(person: String): Diary = try {
     Diary.Kept(migraineOverview(person, System.currentTimeMillis(), here()))
 } catch (e: CoreException.Health) {
@@ -108,6 +121,8 @@ private val Touch = Modifier.heightIn(min = 48.dp)
 private sealed interface Open {
     data class Attack(val attack: AttackInfo?, val start: Long?) : Open
     data class Dose(val dose: MigraineDoseInfo?) : Open
+    /** A day of the calendar: what is on it decides what opens. */
+    data class Day(val day: LocalDate) : Open
     data class Medicine(val medicine: MigraineMedicineInfo?) : Open
     data object Print : Open
     data object TurnOff : Open
@@ -123,16 +138,21 @@ fun Migraine(scope: Scope, at: String?) {
     }
     val context = LocalContext.current
     val me = scope.account.personId
-    val whose = rememberWhose(scope, HealthArea.MIGRAINE)
+    val chosen = rememberMigraineWhose(scope)
+    val whose = chosen.whose
     // A running attack is looked at on its own screen: when that closes, the page asks again.
     var back by remember { mutableIntStateOf(0) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { back++ }
-    val diary = scope.loaded(whose.id, back) { core, _ -> core.diaryOf(whose.id) }
+    val diary = scope.loaded(whose.id, back) { core, _ -> diaryReader(core, whose.id) }
+    // This phone shows a child's running attack only for keys it has checked.
+    val unchecked = whose.id != me && scope.loaded(whose.id, back) { core, _ ->
+        core.healthVaults().any { it.personId == whose.id && it.area == HealthArea.MIGRAINE && it.problem == null && !it.rings }
+    } == true
     var month by remember { mutableStateOf(YearMonth.now()) }
     var open by remember { mutableStateOf<Open?>(null) }
     var older by remember { mutableStateOf(false) }
     val kept = (diary as? Diary.Kept)?.overview
-    val write = kept?.canWrite ?: (whose.id == me)
+    val write = kept?.canWrite ?: (chosen.person?.canTurnOn ?: (whose.id == me))
     val titles = listOf(R.string.health_migraine_unended, R.string.health_migraine_attacks_month, R.string.health_migraine_pills_month, R.string.health_migraine_triggers_title, R.string.health_migraine_latest, R.string.health_migraine_medicines).map { stringResource(it) }
     val begin = {
         var key: String? = null
@@ -142,19 +162,30 @@ fun Migraine(scope: Scope, at: String?) {
         item(key = "whose") { whose.choose() }
         diary ?: return@Page
         if (kept == null || !kept.enabled) {
+            val own = whose.id == me
+            val turnOn = chosen.person?.canTurnOn ?: own
             item(key = "off") {
                 Empty(
-                    Icons.Outlined.Psychology, stringResource(R.string.health_migraine_off_title), stringResource(R.string.health_migraine_off),
-                    action = stringResource(R.string.health_migraine_on).takeIf { write },
+                    Icons.Outlined.Psychology, stringResource(R.string.health_migraine_off_title),
+                    if (own) stringResource(R.string.health_migraine_off) else stringResource(R.string.health_migraine_child_off, scope.firstName(whose.id)) + "\n\n" + keepersText(chosen.person?.keepers.orEmpty()),
+                    action = stringResource(R.string.health_migraine_on).takeIf { turnOn },
                     onAction = { scope.model.change { core, _ -> core.migraineTurnOn(whose.id, today()) } },
                 )
             }
-            item(key = "notice") { Notice(stringResource(if (write) R.string.health_migraine_notice else R.string.health_migraine_not_on)) }
+            item(key = "notice") { Notice(stringResource(if (turnOn) R.string.health_migraine_notice else R.string.health_migraine_not_on)) }
             return@Page
+        }
+        if (unchecked) {
+            item(key = "unchecked") {
+                Text(
+                    stringResource(R.string.health_migraine_rings_unchecked, scope.firstName(whose.id)),
+                    style = MaterialTheme.typography.bodySmall, color = Look.states.alarm.text, modifier = Modifier.padding(top = Space.s, start = Space.xs, end = Space.xs),
+                )
+            }
         }
         val empty = kept.attacks.isEmpty() && kept.running.isEmpty() && kept.unended.isEmpty() && kept.months.all { it.painkillerDays == 0u }
         for (each in kept.running) {
-            item(key = "running-${each.key}") { Running(each, onOpen = { QuietActivity.open(context, each.key) }) }
+            item(key = "running-${each.key}") { Running(each, onOpen = if (write) ({ QuietActivity.open(context, each.key) }) else null) }
         }
         if (empty) {
             item(key = "empty") {
@@ -194,7 +225,7 @@ fun Migraine(scope: Scope, at: String?) {
             item(key = "calendar") {
                 Card(Modifier.padding(top = Space.l)) {
                     Column(Modifier.padding(Space.l)) {
-                        MigraineMonthGrid(scope, whose.id, month, back, onMonth = { month = it }, onDay = if (write) ({ day: LocalDate -> open = dayOpening(kept, day) }) else null)
+                        MigraineMonthGrid(scope, whose.id, month, back, onMonth = { month = it }, onDay = if (write) ({ day: LocalDate -> open = Open.Day(day) }) else null)
                     }
                 }
             }
@@ -234,17 +265,7 @@ fun Migraine(scope: Scope, at: String?) {
                     onClick = if (write) ({ open = Open.Medicine(each) }) else null,
                 )
             }
-            if (kept.effects.answered > 0u) {
-                item(key = "effects") {
-                    val effects = kept.effects
-                    Text(
-                        stringResource(
-                            R.string.health_migraine_effects, effects.answered.toString(), effects.alone.toString(), effects.free.toString(), effects.better.toString(), effects.none.toString(),
-                        ),
-                        style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft, modifier = Modifier.fillMaxWidth().padding(top = Space.s, start = Space.xs),
-                    )
-                }
-            }
+            if (kept.effects.answered > 0u) item(key = "effects") { Effects(kept.effects) }
             if (write) {
                 item(key = "medicine-buttons") {
                     Column(Modifier.padding(top = Space.s), verticalArrangement = Arrangement.spacedBy(Space.s)) {
@@ -272,6 +293,7 @@ fun Migraine(scope: Scope, at: String?) {
     when (val sheet = open) {
         is Open.Attack -> AttackSheet(scope, whose.id, sheet.attack, sheet.start, null, { open = null }, onDose = { open = Open.Dose(it) })
         is Open.Dose -> DoseSheet(scope, whose.id, sheet.dose, null) { open = null }
+        is Open.Day -> if (kept != null) DayResolve(scope, whose.id, kept, sheet.day, onOpen = { open = it }, onDismiss = { open = null })
         is Open.Medicine -> MedicineSheet(scope, whose.id, sheet.medicine, null) { open = null }
         Open.Print -> PrintSheet(scope, whose.id) { open = null }
         Open.TurnOff -> Sheet(stringResource(R.string.health_migraine_off_do), onDismiss = { open = null }, save = stringResource(R.string.health_migraine_off_do), onSave = {
@@ -282,12 +304,38 @@ fun Migraine(scope: Scope, at: String?) {
     }
 }
 
-/** What a tap on a day of the calendar opens: the attack that covers it, or a new one on that day. */
-private fun dayOpening(overview: MigraineOverview, day: LocalDate): Open.Attack {
-    val found = (overview.attacks + overview.unended).firstOrNull { day.toString() in it.firstDay..it.lastDay }
-    if (found != null) return Open.Attack(found, null)
-    val noon = if (day == LocalDate.now()) System.currentTimeMillis() else millisOf(day.atTime(12, 0))
-    return Open.Attack(null, noon)
+/**
+ * What a tap on a day of the calendar opens: the one thing that is on it (an
+ * attack, or a dose that belongs to none), a new attack when there is nothing,
+ * and a small sheet to choose from when there are several.
+ */
+@Composable
+private fun DayResolve(scope: Scope, person: String, overview: MigraineOverview, day: LocalDate, onOpen: (Open) -> Unit, onDismiss: () -> Unit) {
+    val doses = scope.loaded(person, day) { core, _ -> core.migraineDoses(person, day.toString(), day.toString()) } ?: return
+    val attacks = (overview.attacks + overview.unended).filter { day.toString() in it.firstDay..it.lastDay }.distinctBy { it.id }
+    // A dose of an attack is part of that attack's sheet.
+    val inAttacks = attacks.flatMap { it.doses }.map { it.id }.toSet()
+    val alone = doses.filter { it.id !in inAttacks }
+    val things = attacks.size + alone.size
+    if (things > 1) {
+        // The sheet's title is the day: a row says the time, and what it is.
+        Sheet(longDay(day), onDismiss = onDismiss) {
+            val clock = { at: Long -> momentOf(at).let { timeText("%02d:%02d".format(it.hour, it.minute)) } }
+            val rows = attacks.map { each -> Triple(each.start, Open.Attack(each, null), @Composable { ListRow(clock(each.start), supporting = attackLine(each), leading = { Badge(Icons.Filled.Psychology) }, onClick = { onOpen(Open.Attack(each, null)) }) }) } +
+                alone.map { each -> Triple(each.at, Open.Dose(each), @Composable { ListRow(clock(each.at), supporting = doseLine(each).ifEmpty { null }, leading = { Badge(Icons.Filled.Medication) }, onClick = { onOpen(Open.Dose(each)) }) }) }
+            for ((_, _, row) in rows.sortedBy { it.first }) row()
+        }
+    } else {
+        LaunchedEffect(Unit) {
+            onOpen(
+                when {
+                    attacks.isNotEmpty() -> Open.Attack(attacks.single(), null)
+                    alone.isNotEmpty() -> Open.Dose(alone.single())
+                    else -> Open.Attack(null, if (day == LocalDate.now()) System.currentTimeMillis() else millisOf(day.atTime(12, 0)))
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -297,7 +345,7 @@ private fun Notice(text: String) {
 
 /** An attack that runs or may run: it opens the quiet screen. */
 @Composable
-private fun Running(running: RunningAttack, onOpen: () -> Unit) {
+private fun Running(running: RunningAttack, onOpen: (() -> Unit)?) {
     val attack = running.attack
     val unsure = attack.state == AttackState.UNSURE
     Card(Modifier.padding(top = Space.m)) {
@@ -315,7 +363,7 @@ private fun Running(running: RunningAttack, onOpen: () -> Unit) {
                     Text(stringResource(R.string.health_migraine_long), style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            MainButton(stringResource(R.string.health_migraine_open), onOpen)
+            if (onOpen != null) MainButton(stringResource(R.string.health_migraine_open), onOpen)
         }
     }
 }
@@ -325,14 +373,18 @@ private fun Running(running: RunningAttack, onOpen: () -> Unit) {
 private fun AttackRow(attack: AttackInfo, shape: androidx.compose.ui.graphics.Shape, onClick: (() -> Unit)?) {
     ListRow(
         momentText(attack.start), shape = shape, leading = { Badge(Icons.Filled.Psychology) }, onClick = onClick,
-        supporting = listOfNotNull(
-            attack.minutes?.let { minutesText(it.toInt()) }
-                ?: stringResource(if (attack.endUnknown) R.string.health_migraine_end_unknown_row else R.string.health_migraine_end_missing_row),
-            painText(attack.pain),
-        ).joinToString(" · "),
+        supporting = attackLine(attack),
         trailing = if (attack.headacheOnly) ({ Pill(stringResource(R.string.health_migraine_legend_headache)) }) else null,
     )
 }
+
+/** How long, and how strong. */
+@Composable
+private fun attackLine(attack: AttackInfo): String = listOfNotNull(
+    attack.minutes?.let { minutesText(it.toInt()) }
+        ?: stringResource(if (attack.endUnknown) R.string.health_migraine_end_unknown_row else R.string.health_migraine_end_missing_row),
+    painText(attack.pain),
+).joinToString(" · ")
 
 @Composable
 internal fun painText(pain: Pain): String? = when (pain) {
@@ -424,20 +476,89 @@ private fun MonthBars(months: List<MigraineMonth>, pills: Boolean) {
     Bars(bars, start = last)
 }
 
-/** Ticks as plain counts: ticks on attacks alone allow no comparison, so none is claimed. */
+/**
+ * Ticks as plain counts: ticks on attacks alone allow no comparison, so none
+ * is claimed. A row is the name and "5 of 16"; a screen reader hears the
+ * whole sentence.
+ */
 @Composable
 private fun Triggers(overview: MigraineOverview) {
     val context = LocalContext.current
     Card {
         Column(Modifier.padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.s)) {
             Text(stringResource(R.string.health_migraine_triggers_text), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
-            for (each in overview.triggers.sortedByDescending { it.attacks }) {
-                Text(
-                    stringResource(R.string.health_migraine_trigger_count, healthText(context, "migraine_trigger", each.id), each.attacks.toString(), overview.triggerAttacks.toString()),
-                    style = MaterialTheme.typography.bodyLarge,
-                )
+            Column {
+                for (each in overview.triggers.sortedByDescending { it.attacks }) {
+                    val name = healthText(context, "migraine_trigger", each.id)
+                    val sentence = stringResource(R.string.health_migraine_trigger_count, name, each.attacks.toString(), overview.triggerAttacks.toString())
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 40.dp).semantics(mergeDescendants = true) { contentDescription = sentence },
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m),
+                    ) {
+                        Text(name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                        Text(stringResource(R.string.health_migraine_trigger_of, each.attacks.toString(), overview.triggerAttacks.toString()), style = MaterialTheme.typography.bodyLarge, color = Look.tones.inkSoft)
+                    }
+                }
             }
             Text(stringResource(R.string.health_migraine_trigger_none), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft)
         }
     }
+}
+
+/** Did the medicine help? Three numbers, and one quiet line about what is counted. Never a percentage. */
+@Composable
+private fun Effects(effects: EffectSummary) {
+    val answers = listOf(
+        R.string.health_migraine_effect_free to effects.free, R.string.health_migraine_effect_better to effects.better, R.string.health_migraine_effect_none to effects.none,
+    )
+    Card(Modifier.padding(top = Space.s)) {
+        Column(Modifier.padding(Space.l), verticalArrangement = Arrangement.spacedBy(Space.m)) {
+            Text(stringResource(R.string.health_migraine_effects_title), style = MaterialTheme.typography.titleSmall, color = Look.tones.inkSoft)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+                for ((text, count) in answers) {
+                    val label = stringResource(text)
+                    Column(
+                        Modifier.weight(1f).semantics(mergeDescendants = true) { contentDescription = "$label: $count" },
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(number(count.toDouble(), 0), style = MaterialTheme.typography.displayMedium)
+                        Text(label, style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft, textAlign = TextAlign.Center)
+                    }
+                }
+            }
+            val total = effects.answered.toInt()
+            Text(pluralStringResource(R.plurals.health_migraine_effects_note, total, number(total.toDouble(), 0)), style = MaterialTheme.typography.bodySmall, color = Look.tones.inkSoft)
+        }
+    }
+}
+
+/** For a child whose diary is not on yet: who will look after it. */
+@Composable
+private fun keepersText(keepers: List<String>): String =
+    if (keepers.isEmpty()) stringResource(R.string.health_migraine_child_alone)
+    else pluralStringResource(R.plurals.health_migraine_child_keepers, keepers.size, keepers.joinToString(", "))
+
+/** The people the page opens for, as the core says: oneself first, then those it can be opened or turned on for. */
+private class MigraineWhose(val whose: Whose, val person: MigrainePerson?)
+
+@Composable
+private fun rememberMigraineWhose(scope: Scope): MigraineWhose {
+    val me = scope.account.personId
+    val asked = scope.loaded { core, _ -> core.migrainePeople() }.orEmpty()
+    val people = asked.filter { it.personId == me || it.usable || it.canTurnOn }
+    val wanted = scope.nav.whose ?: me
+    val whose = if (people.any { it.personId == wanted } || people.isEmpty()) wanted else me
+    return MigraineWhose(
+        Whose(whose) {
+            if (people.size > 1) {
+                Choices(null, line = true) {
+                    for (each in people) {
+                        val label = if (each.personId == me) stringResource(R.string.health_mine) else scope.firstName(each.personId).ifEmpty { each.name }
+                        Choice(label, whose == each.personId, { scope.nav.whose = each.personId })
+                    }
+                }
+            }
+        },
+        people.firstOrNull { it.personId == whose },
+    )
 }

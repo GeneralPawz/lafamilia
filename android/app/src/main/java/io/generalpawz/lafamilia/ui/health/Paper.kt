@@ -184,6 +184,7 @@ internal fun migrainePages(context: Context, report: MigraineReport, name: Strin
         add(s(R.string.health_migraine_paper_pill_days) to count(report.painkillerDays))
         report.medianMinutes?.let { add(s(R.string.health_migraine_paper_usual) to minutesWords(context, it.toInt())) }
         if (report.withoutEnd > 0u) add(s(R.string.health_migraine_paper_without_end) to count(report.withoutEnd))
+        if (report.endUnknown > 0u) add(s(R.string.health_migraine_paper_end_unknown) to count(report.endUnknown))
     }
     out.table(listOf(300f, 215f), emptyList(), figures.map { listOf(it.first, it.second) }, body, bold, strong = setOf(1))
     out.gap(6f)
@@ -234,7 +235,7 @@ internal fun migrainePages(context: Context, report: MigraineReport, name: Strin
                     add(if (over != null) s(R.string.health_migraine_paper_until, from.format(clock), over) else from.format(clock))
                     line.cycleDay?.let { add(s(R.string.health_migraine_paper_cycle, it.toString())) }
                 }
-                val length = line.minutes?.let { minutesWords(context, it.toInt()) } ?: s(R.string.health_migraine_paper_open_end)
+                val length = line.minutes?.let { minutesWords(context, it.toInt()) } ?: s(if (line.endUnknown) R.string.health_migraine_end_unknown_row else R.string.health_migraine_paper_open_end)
                 val strength = listOfNotNull(
                     paperPain(context, line.pain), paperSide(context, line.side), s(R.string.health_migraine_paper_other).takeIf { line.headacheOnly },
                 )
