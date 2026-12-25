@@ -7,9 +7,11 @@ use std::time::{Duration, Instant};
 
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
 use openidconnect::{
-    AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, PkceCodeChallenge,
-    PkceCodeVerifier, RedirectUrl, Scope, TokenResponse, reqwest,
+    AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, LanguageTag, Nonce,
+    PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse, reqwest,
 };
+
+use lafamilia_i18n::Lang;
 
 use crate::config::ProviderConfig;
 
@@ -119,6 +121,7 @@ impl Oidc {
         &self,
         provider: &ProviderConfig,
         redirect_uri: &str,
+        lang: Option<Lang>,
     ) -> Result<Begun, OidcError> {
         let metadata = self.discover(&provider.issuer).await?;
         let client = client_for(provider, metadata, redirect_uri)?;
@@ -130,6 +133,10 @@ impl Oidc {
         );
         for scope in &provider.scopes {
             request = request.add_scope(Scope::new(scope.clone()));
+        }
+        if let Some(lang) = lang {
+            // A provider that knows the language uses it; others ignore it.
+            request = request.add_ui_locale(LanguageTag::new(lang.code().to_owned()));
         }
         let (url, state, nonce) = request.set_pkce_challenge(challenge).url();
         Ok(Begun {

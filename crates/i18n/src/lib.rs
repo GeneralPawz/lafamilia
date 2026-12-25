@@ -23,6 +23,18 @@ impl Lang {
         }
     }
 
+    /// The first language of a list like OpenID Connect's `ui_locales`, most
+    /// wanted first and apart by spaces, that La Familia speaks.
+    pub fn from_locales(locales: &str) -> Option<Self> {
+        locales.split(' ').find_map(|tag| {
+            match tag.split(['-', '_']).next()?.to_ascii_lowercase().as_str() {
+                "de" => Some(Lang::De),
+                "en" => Some(Lang::En),
+                _ => None,
+            }
+        })
+    }
+
     /// The first language of an `Accept-Language` header that La Familia
     /// speaks, or English.
     pub fn from_accept_language(header: &str) -> Self {

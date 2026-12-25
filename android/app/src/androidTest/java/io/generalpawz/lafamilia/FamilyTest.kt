@@ -174,14 +174,14 @@ class FamilyTest {
         SystemClock.sleep(700)
         shot("a5-dex-filled")
         inBrowser("Dex's button", By.pkg(CHROME).clazz("android.widget.Button").text(Pattern.compile("(?i)log ?in|sign in|anmelden"))).first().click()
-        inBrowser("the server's question", By.pkg(CHROME).clazz("android.widget.Button").text(Pattern.compile("Sign in|Anmelden")))
+        inBrowser("the server's question", By.pkg(CHROME).clazz("android.widget.Button").text(Pattern.compile("Anmelden")))
         dump("the server's consent page")
         // Chrome's own question about the password lies over the page, and the words are there before the picture is.
         SystemClock.sleep(1_500)
         browserQuestion()
         SystemClock.sleep(1_500)
         shot("a6-consent")
-        inBrowser("the server's question", By.pkg(CHROME).clazz("android.widget.Button").text(Pattern.compile("Sign in|Anmelden"))).first().click()
+        inBrowser("the server's question", By.pkg(CHROME).clazz("android.widget.Button").text(Pattern.compile("Anmelden"))).first().click()
     }
 
     // --- the first phone: a family begins ------------------------------------------
@@ -304,6 +304,7 @@ class FamilyTest {
         val rings = see(By.text(Pattern.compile("Aufgabe · .*")), wait)
         SystemClock.sleep(600)
         shot("b2-rings")
+        assertTrue("it is still told as new beside its ringing", !device.hasObject(text("Neue Aufgabe für dich")))
         rings.click()
         see(ofApp().textContains(name), 20_000)
         SystemClock.sleep(800)

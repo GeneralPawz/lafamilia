@@ -1033,6 +1033,20 @@ async fn cancelling_gives_access_denied_and_nothing_else() {
     assert_eq!(status, 400);
 }
 
+/// The browser of these tests asks for English; the app may ask for more.
+#[tokio::test]
+async fn a_sign_in_speaks_the_language_of_the_app() {
+    let (_provider, server) = one_provider().await;
+    let app = App::new(&server);
+    let ask = |locales: &str| app.authorize_url(&[("ui_locales", locales)]);
+    let (_, text) = Browser::reviewing().open(&ask("de")).await.page();
+    assert!(text.contains("lang=\"de\""), "{text}");
+    assert!(lafamilia_server::testing::consent_token(&text).is_some());
+    // What it does not speak leaves the choice to the browser.
+    let (_, text) = Browser::reviewing().open(&ask("fr <script>")).await.page();
+    assert!(text.contains("lang=\"en\""), "{text}");
+}
+
 #[tokio::test]
 async fn a_consent_token_works_once() {
     let (_provider, server) = one_provider().await;

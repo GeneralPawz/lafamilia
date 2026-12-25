@@ -89,6 +89,7 @@ pub use crate::home::{
 pub use crate::kitchen::{
     AmountView, IngredientDraft, IngredientView, MealDraft, MealInfo, MealSlot, MissingInfo, Need,
     RecipeCard, RecipeDraft, RecipeView, StepView, StockState, Take, TakeInfo, TimerView,
+    shared_address,
 };
 pub use crate::lists::{
     EntryDraft, EntryInfo, EntrySection, ListDraft, ListInfo, ListKind, ListView, ReservationInfo,
@@ -571,6 +572,16 @@ impl Core {
     /// browser. `provider_id` may be left out when the server offers one
     /// provider only.
     pub fn begin_sign_in(&self, provider_id: Option<String>) -> Result<String, CoreError> {
+        self.begin_sign_in_as(provider_id, String::new())
+    }
+
+    /// The same for an app that shows `language` (like `de`): the pages in
+    /// the browser then speak it too, whatever the browser itself prefers.
+    pub fn begin_sign_in_as(
+        &self,
+        provider_id: Option<String>,
+        language: String,
+    ) -> Result<String, CoreError> {
         let server = self.server()?;
         let verifier = random_token()?;
         let state = random_token()?;
@@ -589,6 +600,9 @@ impl Core {
                 .append_pair("code_challenge_method", "S256");
             if let Some(provider) = provider_id.as_deref().filter(|id| !id.is_empty()) {
                 query.append_pair("provider", provider);
+            }
+            if !language.is_empty() {
+                query.append_pair("ui_locales", &language);
             }
         }
         // The app may be stopped while the browser is in front, so the

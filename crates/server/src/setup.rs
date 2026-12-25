@@ -298,7 +298,15 @@ pub async fn claim(
         return problem(lang, Problem::Request);
     };
     let source = client_ip(peer.ip(), &headers, &state.config.trusted_proxies);
-    match start_login(&state, &provider, Purpose::Claim { setup_digest }, source).await {
+    match start_login(
+        &state,
+        &provider,
+        Purpose::Claim { setup_digest },
+        source,
+        None,
+    )
+    .await
+    {
         Ok(response) => response,
         Err(StartError::Provider) => problem(lang, Problem::Provider),
         Err(StartError::Busy) => problem(lang, Problem::Busy),

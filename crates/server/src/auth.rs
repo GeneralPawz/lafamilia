@@ -54,6 +54,27 @@ fn read_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
         .find_map(|pair| pair.trim().strip_prefix(name)?.strip_prefix('='))
 }
 
+/// Keeps the language the app asked for while the browser is away at the
+/// provider: the pages of one sign-in speak one language.
+const LANG_COOKIE: &str = "lf_lang";
+
+fn lang_cookie(https: bool, lang: Lang) -> HeaderValue {
+    let secure = if https { "; Secure" } else { "" };
+    let text = format!(
+        "{LANG_COOKIE}={}; Path=/v1/auth; HttpOnly; SameSite=Lax; Max-Age={}{secure}",
+        lang.code(),
+        store::PENDING_SECONDS
+    );
+    HeaderValue::from_str(&text).expect("a cookie of plain characters")
+}
+
+/// The language of a sign-in's pages: the app's, else the browser's.
+fn sign_in_lang(headers: &HeaderMap) -> Lang {
+    read_cookie(headers, LANG_COOKIE)
+        .and_then(Lang::from_locales)
+        .unwrap_or_else(|| lang_of(headers))
+}
+
 fn redirect(status: StatusCode, location: &str) -> Response {
     match HeaderValue::from_str(location) {
         Ok(value) => with_no_store((status, [(header::LOCATION, value)]).into_response()),
@@ -122,7 +143,8 @@ pub async fn authorize(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let lang = lang_of(&headers);
+    let asked = query.get("ui_locales").and_then(|l| Lang::from_locales(l));
+    let lang = asked.unwrap_or_else(|| lang_of(&headers));
     let get = |name: &str| {
         query
             .get(name)
@@ -192,8 +214,14 @@ pub async fn authorize(
         app_state: app_state.to_owned(),
     };
     let source = client_ip(peer.ip(), &headers, &state.config.trusted_proxies);
-    match start_login(&state, &provider, purpose, source).await {
-        Ok(response) => response,
+    match start_login(&state, &provider, purpose, source, asked).await {
+        Ok(mut response) => {
+            if let Some(lang) = asked {
+                let cookie = lang_cookie(state.config.is_https(), lang);
+                response.headers_mut().append(header::SET_COOKIE, cookie);
+            }
+            response
+        }
         Err(StartError::Provider) => refuse(
             "temporarily_unavailable",
             "the identity provider cannot be reached",
@@ -230,10 +258,11 @@ pub async fn start_login(
     provider: &ProviderConfig,
     purpose: Purpose,
     source: IpAddr,
+    lang: Option<Lang>,
 ) -> Result<Response, StartError> {
     let begun = state
         .oidc
-        .begin(provider, &state.callback_uri(&provider.id))
+        .begin(provider, &state.callback_uri(&provider.id), lang)
         .await
         .map_err(|error| {
             tracing::warn!(provider = %provider.id, ?error, "a sign-in could not start");
@@ -283,7 +312,7 @@ pub async fn callback(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Response {
-    let lang = lang_of(&headers);
+    let lang = sign_in_lang(&headers);
     let https = state.config.is_https();
     let finish = |mut response: Response| {
         // The cookie has done its work whatever the outcome.
@@ -442,7 +471,7 @@ pub async fn consent(
     headers: HeaderMap,
     Form(form): Form<ConsentForm>,
 ) -> Response {
-    let lang = lang_of(&headers);
+    let lang = sign_in_lang(&headers);
     let https = state.config.is_https();
     let finish = |mut response: Response| {
         response

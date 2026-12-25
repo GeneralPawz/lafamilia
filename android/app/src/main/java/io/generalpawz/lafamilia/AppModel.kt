@@ -128,7 +128,7 @@ class AppModel(app: Application) : AndroidViewModel(app) {
 
     fun signIn(providerId: String?) {
         again = { signIn(providerId) }
-        run(Busy.Working) { _browser.send(it.beginSignIn(providerId)) }
+        run(Busy.Working) { _browser.send(it.beginSignInAs(providerId, getApplication<LaFamiliaApp>().resources.configuration.locales[0].language)) }
     }
 
     /** What was tried when the core asked about health entries that would go with it. */
