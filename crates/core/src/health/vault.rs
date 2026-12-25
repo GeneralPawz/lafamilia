@@ -1208,6 +1208,88 @@ fn shuffle<T>(items: &mut [T]) -> Result<(), CoreError> {
 }
 
 impl Core {
+    /// Whatever of the child's areas has no vault yet: all of them at first,
+    /// and the one that was erased later. A vault the server lost counts, or
+    /// it would be made twice; one that does not open has an area this phone
+    /// does not know, so nothing is made beside it (`None`). One that nobody
+    /// reaches any more counts for nothing, as on the server: an admin
+    /// erases it (`health_erase_stranded`).
+    fn child_lacking(&self, child: &str) -> Result<Option<Vec<HealthArea>>, CoreError> {
+        self.unlocked(|session, stored| {
+            let mut lacking = HealthArea::ALL.to_vec();
+            for kept in stored
+                .kept
+                .iter()
+                .filter(|kept| kept.vault.person_id == child && !stranded(self, &kept.vault))
+            {
+                let area = session
+                    .opened_raw(&kept.vault.id)
+                    .map(|opened| opened.area)
+                    .ok()
+                    .or(kept.area);
+                match area {
+                    Some(area) => lacking.retain(|other| *other != area),
+                    None => return Ok(None),
+                }
+            }
+            Ok(Some(lacking))
+        })
+    }
+
+    /// Makes the vaults a child lacks, for a guardian who turns on a diary
+    /// of an area that was added after the child was set up: with the
+    /// keepers of the child's illness vault, but only those whose key this
+    /// phone believes. The others are left out and can be added later, as
+    /// any guardian can; one keeper's changed key must not stop the diary.
+    /// Does nothing if nothing lacks, or if a vault of the child does not
+    /// open here.
+    pub(crate) async fn make_child_vaults(
+        &self,
+        listing: &Listing<'_>,
+        child: &str,
+    ) -> Result<(), CoreError> {
+        let Some(areas) = self.child_lacking(child)? else {
+            return Ok(());
+        };
+        if areas.is_empty() {
+            return Ok(());
+        }
+        let keepers = self.unlocked(|session, stored| {
+            let me = stored.person.clone();
+            let mut keepers: Vec<String> = Vec::new();
+            for kept in stored.kept.iter().filter(|kept| {
+                kept.vault.person_id == child
+                    && session
+                        .opened(&kept.vault.id)
+                        .is_ok_and(|opened| opened.area == HealthArea::Illness)
+            }) {
+                if let Some(roster) = trust::read(&kept.vault)
+                    .ok()
+                    .and_then(|chain| chain.rosters.last().cloned())
+                {
+                    keepers.extend(
+                        roster
+                            .members
+                            .iter()
+                            .filter(|member| member.manages && member.given && member.person != me)
+                            .map(|member| member.person.clone()),
+                    );
+                }
+            }
+            keepers.sort();
+            keepers.dedup();
+            keepers.retain(|person| share_key(stored, person).is_ok());
+            Ok(keepers)
+        })?;
+        match self.vault_create(listing, child, &keepers, &areas).await {
+            // Another guardian was quicker.
+            Err(CoreError::Server {
+                status: 409, code, ..
+            }) if code == "vaults_exist" => self.fetch_health(listing).await,
+            other => other.map(drop),
+        }
+    }
+
     /// Finds the vault of a person and an area among those this phone has
     /// opened.
     #[doc(hidden)]
@@ -1418,34 +1500,10 @@ impl Core {
         }
         let listing = self.hold_listing().await;
         self.fetch_health(&listing).await?;
-        // Whatever of the child's areas has no vault yet: all of them at
-        // first, and the one that was erased later. A vault the server lost
-        // counts, or it would be made twice; one that does not open has an
-        // area this phone does not know, so nothing is made beside it. One
-        // that nobody reaches any more counts for nothing, as on the server:
-        // an admin erases it (`health_erase_stranded`).
-        let areas = self.unlocked(|session, stored| {
-            let mut lacking = HealthArea::ALL.to_vec();
-            for kept in stored
-                .kept
-                .iter()
-                .filter(|kept| kept.vault.person_id == child && !stranded(self, &kept.vault))
-            {
-                let area = session
-                    .opened_raw(&kept.vault.id)
-                    .map(|opened| opened.area)
-                    .ok()
-                    .or(kept.area);
-                match area {
-                    Some(area) => lacking.retain(|other| *other != area),
-                    None => return Err(problem(HealthProblem::AlreadySetUp)),
-                }
-            }
-            if lacking.is_empty() {
-                return Err(problem(HealthProblem::AlreadySetUp));
-            }
-            Ok(lacking)
-        })?;
+        let areas = match self.child_lacking(&child)? {
+            Some(areas) if !areas.is_empty() => areas,
+            _ => return Err(problem(HealthProblem::AlreadySetUp)),
+        };
         match self
             .vault_create(&listing, &child, &guardians, &areas)
             .await
@@ -2281,7 +2339,7 @@ impl Core {
 
     /// Whether `person` is an admin or adult of a household that the child
     /// is a child in: somebody who may look after the child's vaults.
-    fn is_guardian_of(&self, child: &str, person: &str) -> Result<bool, CoreError> {
+    pub(super) fn is_guardian_of(&self, child: &str, person: &str) -> Result<bool, CoreError> {
         Ok(self.households()?.iter().any(|household| {
             let role = |id: &str| {
                 household

@@ -8,9 +8,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use common::family::{Family, Member, rosa_and_ben};
 use lafamilia_core::{
-    AttackDraft, AttackState, CoreError, Effect, HealthArea, HealthPrefs, HealthProblem,
-    HealthState, MigraineNow, Pain, Said, VaultEntry,
+    AttackDraft, AttackState, CoreError, CycleDayDraft, CycleSettings, Effect, HealthArea,
+    HealthPrefs, HealthProblem, HealthState, MedicationDraft, MigraineDoseDraft,
+    MigraineMedicineDraft, MigraineNow, Pain, RepeatRule, Said, VaultEntry,
 };
+use lafamilia_crypto::Identity;
+use lafamilia_model::{Day, Time, local_day, local_ms};
 use serde_json::{Value, json};
 
 const ZONE: &str = "Europe/Berlin";
@@ -851,4 +854,1023 @@ async fn a_record_holds_only_what_was_said_and_a_write_changes_only_what_differs
     // Taken back, the end is the zero that says it is not said.
     rosa.core.migraine_resume(key).unwrap();
     assert_eq!(attacks(&rosa, &me)[0].fields.get("end"), Some(&json!(0)));
+}
+
+// --- turning on, the page, the paper -------------------------------------------------------
+
+const TODAY: &str = "2026-12-24";
+
+/// A moment on a day, as `YYYY-MM-DD` and `HH:MM` in Berlin.
+fn at(day: &str, time: &str) -> i64 {
+    local_ms(
+        day.parse::<Day>().unwrap(),
+        time.parse::<Time>().unwrap(),
+        ZONE,
+    )
+    .unwrap()
+}
+
+fn plus(day: &str, n: i64) -> String {
+    day.parse::<Day>()
+        .unwrap()
+        .plus_days(n)
+        .unwrap()
+        .to_string()
+}
+
+async fn on(member: &Member, person: &str) {
+    member
+        .core
+        .migraine_turn_on(person.to_owned(), TODAY.to_owned())
+        .await
+        .unwrap();
+}
+
+/// Rosa, with the diary turned on by the function that does it.
+async fn rosa_on() -> (Family, Member, String) {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    on(&rosa, &me).await;
+    (family, rosa, me)
+}
+
+fn overview(member: &Member, person: &str, now_ms: i64) -> lafamilia_core::MigraineOverview {
+    member
+        .core
+        .migraine_overview(person.to_owned(), now_ms, ZONE.to_owned())
+        .unwrap()
+}
+
+fn dose_draft(medicine: &str, when: i64) -> MigraineDoseDraft {
+    MigraineDoseDraft {
+        id: String::new(),
+        medicine: medicine.to_owned(),
+        name: "Ibuprofen".to_owned(),
+        dose: "400 mg".to_owned(),
+        counts: true,
+        at: when,
+        zone: ZONE.to_owned(),
+        effect: Effect::NotSaid,
+    }
+}
+
+fn save_dose(member: &Member, person: &str, when: i64) -> String {
+    member
+        .core
+        .save_migraine_dose(person.to_owned(), dose_draft("", when))
+        .unwrap()
+}
+
+/// What the migraine vault of `person` holds as one text, to look for what
+/// must not be in it.
+fn everything(member: &Member, person: &str) -> String {
+    let vault = member.core.vault_of(person, HealthArea::Migraine).unwrap();
+    let all = member.core.vault_records(&vault).unwrap().records;
+    all.iter()
+        .map(|entry| {
+            let keys: Vec<&String> = entry.fields.keys().collect();
+            format!("{keys:?} {}", serde_json::to_string(&entry.fields).unwrap())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Rosa and Ben, and Tom whom both look after, set up when there were four
+/// areas: his migraine vault is not there, and Ben's phone never knew it.
+async fn tom_with_four_vaults() -> (Family, Member, Member, String) {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let household = rosa.core.households().unwrap().remove(0);
+    rosa.core
+        .add_managed_member(household.id, "Tom".to_owned())
+        .await
+        .unwrap();
+    let tom = rosa
+        .core
+        .households()
+        .unwrap()
+        .remove(0)
+        .members
+        .into_iter()
+        .find(|member| member.name == "Tom")
+        .unwrap()
+        .person_id;
+    rosa.refresh().await;
+    ben.refresh().await;
+    rosa.core
+        .health_set_up_child(tom.clone(), vec![ben.id()])
+        .await
+        .unwrap();
+    rosa.core
+        .health_delete_vault(tom.clone(), HealthArea::Migraine)
+        .await
+        .unwrap();
+    rosa.sync().await;
+    ben.sync().await;
+    ben.refresh().await;
+    (family, rosa, ben, tom)
+}
+
+#[tokio::test]
+async fn turning_on_makes_the_vault_a_person_without_one_lacks_and_is_kept_by_the_earliest_day() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    // A person who used health before the area existed has four vaults.
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Migraine)
+        .await
+        .unwrap();
+    assert!(rosa.core.vault_of(&me, HealthArea::Migraine).is_err());
+    assert!(!rosa.core.migraine_now(now()).unwrap().enabled);
+    assert_eq!(
+        problem_of(
+            rosa.core
+                .migraine_start(me.clone(), now(), ZONE.to_owned(), false)
+        ),
+        HealthProblem::NotAllowed
+    );
+
+    on(&rosa, &me).await;
+    let shown = overview(&rosa, &me, at(TODAY, "12:00"));
+    assert!(shown.enabled && shown.can_write);
+    assert_eq!(shown.since, TODAY);
+    // Again is nothing, and an earlier day from another phone wins.
+    on(&rosa, &me).await;
+    assert_eq!(records(&rosa, &me, "migraine_settings").len(), 1);
+    let two = family.another_phone(&rosa).await;
+    rosa.sync().await;
+    two.sync().await;
+    two.core
+        .migraine_turn_on(me.clone(), "2026-12-20".to_owned())
+        .await
+        .unwrap();
+    rosa.core
+        .migraine_turn_on(me.clone(), "2026-12-22".to_owned())
+        .await
+        .unwrap();
+    settle(&[&rosa, &two]).await;
+    for phone in [&rosa, &two] {
+        assert_eq!(overview(phone, &me, at(TODAY, "12:00")).since, "2026-12-20");
+    }
+
+    // Turned off, the page is empty and nothing is written; what was kept
+    // comes back with the diary.
+    save_dose(&rosa, &me, at("2026-12-23", "08:00"));
+    rosa.core.migraine_turn_off(me.clone()).unwrap();
+    let off = overview(&rosa, &me, at(TODAY, "12:00"));
+    assert!(!off.enabled && off.months.is_empty() && off.attacks.is_empty());
+    assert!(is_invalid(rosa.core.migraine_start(
+        me.clone(),
+        now(),
+        ZONE.to_owned(),
+        false
+    )));
+    assert!(is_invalid(rosa.core.save_migraine_medicine(
+        me.clone(),
+        MigraineMedicineDraft {
+            id: String::new(),
+            name: "x".to_owned(),
+            dose: String::new(),
+            counts: true
+        }
+    )));
+    assert!(!rosa.core.migraine_now(now()).unwrap().enabled);
+    rosa.core.migraine_turn_off(me.clone()).unwrap();
+    on(&rosa, &me).await;
+    assert_eq!(
+        overview(&rosa, &me, at(TODAY, "12:00"))
+            .months
+            .last()
+            .unwrap()
+            .painkiller_days,
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_child_who_has_four_vaults_gets_the_fifth_with_the_same_keepers() {
+    let (_family, rosa, ben, tom) = tom_with_four_vaults().await;
+    let readers = |member: &Member, area| -> Vec<String> {
+        let mut names: Vec<String> = member
+            .core
+            .health_vaults()
+            .unwrap()
+            .into_iter()
+            .filter(|v| v.person_id == tom && v.area == Some(area))
+            .flat_map(|v| v.readers.into_iter().map(|r| r.name))
+            .collect();
+        names.sort();
+        names
+    };
+    let illness = readers(&rosa, HealthArea::Illness);
+    assert!(illness.contains(&"Ben".to_owned()));
+    assert!(rosa.core.vault_of(&tom, HealthArea::Migraine).is_err());
+
+    on(&rosa, &tom).await;
+    assert_eq!(readers(&rosa, HealthArea::Migraine), illness);
+    rosa.sync().await;
+    ben.refresh().await;
+    ben.sync().await;
+    ben.sync().await;
+    // The other guardian reads and writes it.
+    assert!(overview(&ben, &tom, now()).enabled);
+    let key = ben
+        .core
+        .migraine_start(tom.clone(), now() - HOUR, ZONE.to_owned(), false)
+        .unwrap();
+    ben.core.migraine_still(key, now()).unwrap();
+}
+
+#[tokio::test]
+async fn a_child_whose_other_keeper_has_a_changed_key_gets_the_vault_without_that_keeper() {
+    let (_family, rosa, ben, tom) = tom_with_four_vaults().await;
+    // The server says Ben has another key than the one Rosa pinned.
+    let (real, evil) = (ben.id(), Identity::generate().unwrap().public().to_text());
+    rosa.phone.http.tamper(move |request, mut response| {
+        if request.url.ends_with("/v1/keys") && request.method == "GET" {
+            let mut keys: lafamilia_api::Keys = serde_json::from_slice(&response.body).unwrap();
+            for member in &mut keys.members {
+                if member.person_id == real {
+                    member.public_key.clone_from(&evil);
+                }
+            }
+            response.body = serde_json::to_vec(&keys).unwrap();
+        }
+        response
+    });
+    rosa.core.refresh_households().await.unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    on(&rosa, &tom).await;
+    let readers: Vec<String> = rosa
+        .core
+        .health_vaults()
+        .unwrap()
+        .into_iter()
+        .filter(|v| v.person_id == tom && v.area == Some(HealthArea::Migraine))
+        .flat_map(|v| v.readers.into_iter().map(|r| r.name))
+        .collect();
+    assert!(!readers.contains(&"Ben".to_owned()), "{readers:?}");
+    assert!(overview(&rosa, &tom, now()).enabled);
+    // He is added later, as any guardian is, once the key is accepted.
+    rosa.phone.http.honest();
+}
+
+#[tokio::test]
+async fn both_guardians_turn_it_on_at_once_and_one_vault_is_made() {
+    let (_family, rosa, ben, tom) = tom_with_four_vaults().await;
+    let (a, b) = tokio::join!(
+        rosa.core.migraine_turn_on(tom.clone(), TODAY.to_owned()),
+        ben.core.migraine_turn_on(tom.clone(), TODAY.to_owned())
+    );
+    a.unwrap();
+    b.unwrap();
+    for phone in [&rosa, &ben] {
+        phone.sync().await;
+    }
+    for phone in [&rosa, &ben] {
+        phone.refresh().await;
+        let made = phone
+            .core
+            .health_vaults()
+            .unwrap()
+            .into_iter()
+            .filter(|v| v.person_id == tom && v.area == Some(HealthArea::Migraine))
+            .count();
+        assert_eq!(made, 1);
+        assert!(overview(phone, &tom, now()).enabled);
+    }
+}
+
+#[tokio::test]
+async fn a_guardian_who_keeps_nothing_is_told_why_and_a_stranger_is_refused() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let household = rosa.core.households().unwrap().remove(0);
+    rosa.core
+        .add_managed_member(household.id, "Tom".to_owned())
+        .await
+        .unwrap();
+    let tom = rosa
+        .core
+        .households()
+        .unwrap()
+        .remove(0)
+        .members
+        .into_iter()
+        .find(|member| member.name == "Tom")
+        .unwrap()
+        .person_id;
+    rosa.refresh().await;
+    ben.refresh().await;
+    // Only Rosa keeps Tom's vaults.
+    rosa.core
+        .health_set_up_child(tom.clone(), Vec::new())
+        .await
+        .unwrap();
+    rosa.core
+        .health_delete_vault(tom.clone(), HealthArea::Migraine)
+        .await
+        .unwrap();
+    ben.refresh().await;
+    // Ben may look after Tom, but holds none of his vaults: he is told so,
+    // and nothing is made beside the vaults that are there.
+    assert_eq!(
+        problem_of(
+            ben.core
+                .migraine_turn_on(tom.clone(), TODAY.to_owned())
+                .await
+        ),
+        HealthProblem::NotAllowed
+    );
+    // Somebody who is no guardian of Tom is refused up front.
+    let guest = family
+        .join(&rosa, "Gus", lafamilia_core::MemberRole::Child)
+        .await;
+    assert_eq!(
+        problem_of(
+            guest
+                .core
+                .migraine_turn_on(tom.clone(), TODAY.to_owned())
+                .await
+        ),
+        HealthProblem::NotAllowed
+    );
+    // And a phone that is locked says so.
+    rosa.core.health_lock();
+    assert_eq!(
+        problem_of(rosa.core.migraine_turn_on(tom, TODAY.to_owned()).await),
+        HealthProblem::Locked
+    );
+}
+
+#[tokio::test]
+async fn an_attack_is_entered_afterwards_changed_and_taken_back_and_may_not_run_into_another() {
+    let (_family, rosa, me) = rosa_on().await;
+    let began = now() - 30 * HOUR;
+    let mut first = draft();
+    first.start = Some(began);
+    first.zone = Some(ZONE.to_owned());
+    first.end = Some(began + 4 * HOUR);
+    first.pain = Some(Pain::Moderate);
+    first.triggers = Some(vec!["stress".to_owned(), "sleep".to_owned()]);
+    let id = rosa.core.save_migraine_attack(me.clone(), first).unwrap();
+
+    // One that began inside it, one that begins before it ended, and one
+    // that follows an open one closely, run into another.
+    let mut inside = draft();
+    inside.start = Some(began + HOUR);
+    inside.zone = Some(ZONE.to_owned());
+    assert!(is_invalid(
+        rosa.core.save_migraine_attack(me.clone(), inside)
+    ));
+    let mut second = draft();
+    second.start = Some(began + 6 * HOUR);
+    second.zone = Some(ZONE.to_owned());
+    second.end_unknown = Some(true);
+    let second_id = rosa.core.save_migraine_attack(me.clone(), second).unwrap();
+    // Its end cannot be put before its start, nor ahead of the clock.
+    for end in [began + 5 * HOUR, now() + HOUR] {
+        let mut bad = draft();
+        bad.id = second_id.clone();
+        bad.end = Some(end);
+        assert!(is_invalid(rosa.core.save_migraine_attack(me.clone(), bad)));
+    }
+    // No start, no zone, an answer taken back, a trigger that is none.
+    for bad in [
+        AttackDraft {
+            start: Some(began),
+            ..draft()
+        },
+        AttackDraft {
+            id: id.clone(),
+            pain: Some(Pain::NotSaid),
+            ..draft()
+        },
+        AttackDraft {
+            id: id.clone(),
+            triggers: Some(vec!["period".to_owned()]),
+            ..draft()
+        },
+        AttackDraft {
+            id: id.clone(),
+            zone: Some("Mars/Olympus".to_owned()),
+            ..draft()
+        },
+        AttackDraft {
+            id: "nope".to_owned(),
+            note: Some("x".to_owned()),
+            ..draft()
+        },
+    ] {
+        assert!(
+            is_invalid(rosa.core.save_migraine_attack(me.clone(), bad.clone())),
+            "{bad:?}"
+        );
+    }
+
+    let shown = overview(&rosa, &me, now());
+    assert_eq!(shown.attacks.len(), 2);
+    let newest = &shown.attacks[0];
+    assert_eq!(
+        (newest.state, newest.end_unknown),
+        (AttackState::Unended, true)
+    );
+    let oldest = &shown.attacks[1];
+    assert_eq!(oldest.state, AttackState::Over);
+    assert_eq!(oldest.minutes, Some(240));
+    assert_eq!(oldest.triggers, ["sleep", "stress"]);
+    // "When was it over?" is asked only of attacks that said nothing.
+    assert!(shown.unended.is_empty());
+
+    // The page edits an old one without moving its last sign.
+    let mut edit = draft();
+    edit.id = id.clone();
+    edit.note = Some("the flight".to_owned());
+    edit.headache_only = Some(true);
+    rosa.core.save_migraine_attack(me.clone(), edit).unwrap();
+    let again = &overview(&rosa, &me, now()).attacks[1];
+    assert_eq!(
+        (again.note.as_str(), again.headache_only),
+        ("the flight", true)
+    );
+    assert_eq!(attacks(&rosa, &me).len(), 2);
+    assert!(
+        attacks(&rosa, &me)
+            .iter()
+            .all(|entry| !entry.fields.contains_key("sign"))
+    );
+
+    rosa.core
+        .delete_migraine_attack(me.clone(), id.clone())
+        .unwrap();
+    assert!(is_invalid(rosa.core.delete_migraine_attack(me.clone(), id)));
+    assert_eq!(overview(&rosa, &me, now()).attacks.len(), 1);
+}
+
+#[tokio::test]
+async fn an_attack_nobody_ended_is_asked_about_and_an_end_closes_it() {
+    let (_family, rosa, me) = rosa_on().await;
+    let began = now() - 100 * HOUR;
+    let key = start(&rosa, &me, began);
+    let shown = overview(&rosa, &me, now());
+    assert!(shown.running.is_empty());
+    assert_eq!(shown.unended.len(), 1);
+    assert_eq!(shown.unended[0].state, AttackState::Unended);
+    rosa.core.migraine_end(key, began + 5 * HOUR).unwrap();
+    assert!(overview(&rosa, &me, now()).unended.is_empty());
+}
+
+#[tokio::test]
+async fn medicines_and_doses_are_kept_changed_and_counted_by_what_the_medicine_says() {
+    let (_family, rosa, me) = rosa_on().await;
+    let id = rosa
+        .core
+        .save_migraine_medicine(
+            me.clone(),
+            MigraineMedicineDraft {
+                id: String::new(),
+                name: " Ibuprofen ".to_owned(),
+                dose: "400 mg".to_owned(),
+                counts: true,
+            },
+        )
+        .unwrap();
+    for bad in ["", "   ", &"x".repeat(81)] {
+        assert!(is_invalid(rosa.core.save_migraine_medicine(
+            me.clone(),
+            MigraineMedicineDraft {
+                id: String::new(),
+                name: bad.to_owned(),
+                dose: String::new(),
+                counts: true
+            }
+        )));
+    }
+    let listed = rosa.core.migraine_medicines(me.clone()).unwrap();
+    assert_eq!(listed[0].name, "Ibuprofen");
+
+    let june = at("2026-06-10", "09:00");
+    let dose = rosa
+        .core
+        .save_migraine_dose(me.clone(), dose_draft(&id, june))
+        .unwrap();
+    // A dose without an attack, with a medicine of the diary or without one.
+    save_dose(&rosa, &me, at("2026-06-11", "09:00"));
+    let report = |rosa: &Member| {
+        rosa.core
+            .migraine_report(
+                me.clone(),
+                "2026-06-01".to_owned(),
+                "2026-06-30".to_owned(),
+                at("2026-07-01", "12:00"),
+                ZONE.to_owned(),
+                false,
+                false,
+            )
+            .unwrap()
+    };
+    assert_eq!(report(&rosa).painkiller_days, 2);
+    // A later change of the medicine applies to the old doses too.
+    rosa.core
+        .save_migraine_medicine(
+            me.clone(),
+            MigraineMedicineDraft {
+                id: id.clone(),
+                name: "Ibuprofen".to_owned(),
+                dose: "400 mg".to_owned(),
+                counts: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(report(&rosa).painkiller_days, 1);
+    let figures = report(&rosa).medicines;
+    assert_eq!(figures.iter().map(|m| m.days).sum::<u32>(), 2);
+
+    // The page changes a dose (and its effect), and takes one back; the one
+    // who noted it stays.
+    let mut edit = dose_draft(&id, june);
+    edit.id = dose.clone();
+    edit.effect = Effect::Free;
+    rosa.core.save_migraine_dose(me.clone(), edit).unwrap();
+    assert_eq!(
+        records(&rosa, &me, "migraine_dose")
+            .iter()
+            .find(|d| d.id == dose)
+            .unwrap()
+            .fields
+            .get("by"),
+        Some(&json!(me))
+    );
+    for bad in [
+        MigraineDoseDraft {
+            medicine: "nope".to_owned(),
+            ..dose_draft("", june)
+        },
+        MigraineDoseDraft {
+            zone: "Mars/Olympus".to_owned(),
+            ..dose_draft("", june)
+        },
+        dose_draft("", now() + HOUR),
+        MigraineDoseDraft {
+            id: "nope".to_owned(),
+            ..dose_draft("", june)
+        },
+    ] {
+        assert!(is_invalid(rosa.core.save_migraine_dose(me.clone(), bad)));
+    }
+    rosa.core
+        .delete_migraine_dose(me.clone(), dose.clone())
+        .unwrap();
+    assert!(is_invalid(rosa.core.delete_migraine_dose(me.clone(), dose)));
+    rosa.core
+        .delete_migraine_medicine(me.clone(), id.clone())
+        .unwrap();
+    assert!(is_invalid(
+        rosa.core.delete_migraine_medicine(me.clone(), id)
+    ));
+    assert!(rosa.core.migraine_medicines(me.clone()).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn nine_ten_and_eleven_painkiller_days_in_a_month_and_the_last_thirty_days() {
+    for (days, note) in [(9, false), (10, true), (11, true)] {
+        let (_family, rosa, me) = rosa_on().await;
+        // Two doses on some of the days: days are counted, not tablets.
+        for n in 0..days {
+            let day = plus("2026-03-03", n);
+            save_dose(&rosa, &me, at(&day, "08:00"));
+            if n % 3 == 0 {
+                save_dose(&rosa, &me, at(&day, "20:00"));
+            }
+        }
+        let now = at("2026-03-31", "18:00");
+        let shown = overview(&rosa, &me, now);
+        assert_eq!(shown.painkiller_days_lately, days as u32);
+        assert_eq!(shown.painkiller_note, note, "{days}");
+        let march = shown.months.last().unwrap();
+        assert_eq!((march.year, march.month), (2026, 3));
+        assert_eq!(march.painkiller_days, days as u32);
+        assert_eq!(march.painkiller_note, note);
+    }
+}
+
+#[tokio::test]
+async fn the_first_partial_month_is_marked_and_older_months_show_only_what_they_hold() {
+    let (_family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    rosa.core
+        .migraine_turn_on(me.clone(), "2026-03-12".to_owned())
+        .await
+        .unwrap();
+    let mut says = draft();
+    says.start = Some(at("2026-03-15", "08:00"));
+    says.end = Some(at("2026-03-15", "12:00"));
+    says.zone = Some(ZONE.to_owned());
+    rosa.core.save_migraine_attack(me.clone(), says).unwrap();
+    // A dose from before the diary was turned on has its month shown.
+    save_dose(&rosa, &me, at("2026-01-20", "08:00"));
+    let shown = overview(&rosa, &me, at("2026-04-02", "12:00"));
+    let rows: Vec<(i32, u8, Option<u8>, u32)> = shown
+        .months
+        .iter()
+        .map(|m| (m.year, m.month, m.since_day, m.attacks))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (2026, 1, None, 0),
+            (2026, 3, Some(12), 1),
+            (2026, 4, None, 0)
+        ]
+    );
+    assert_eq!(shown.months[0].painkiller_days, 1);
+}
+
+#[tokio::test]
+async fn somebody_shared_only_the_migraine_diary_sees_what_the_person_sees_and_nothing_else() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    on(&rosa, &me).await;
+    // Rosa's other diaries hold things that must not turn up here.
+    rosa.core
+        .save_medication(
+            me.clone(),
+            MedicationDraft {
+                id: String::new(),
+                name: "Paracetamol".to_owned(),
+                dose: "500 mg".to_owned(),
+                times: Vec::new(),
+                repeat: RepeatRule::Days { every: 1 },
+                from: TODAY.to_owned(),
+                to: String::new(),
+                paused: false,
+                remind: Vec::new(),
+                note: String::new(),
+            },
+        )
+        .unwrap();
+    rosa.core
+        .save_cycle_settings(me.clone(), CycleSettings { enabled: true })
+        .unwrap();
+    let began = now() - 40 * HOUR;
+    for n in 0..5 {
+        rosa.core
+            .save_cycle_day(
+                me.clone(),
+                CycleDayDraft {
+                    day: local_day(began - 20 * 24 * HOUR, ZONE)
+                        .unwrap()
+                        .plus_days(n)
+                        .unwrap()
+                        .to_string(),
+                    flow: Some(3),
+                    symptoms: None,
+                    mood: None,
+                    centi: None,
+                    lh: None,
+                    pregnancy: None,
+                    note: None,
+                },
+            )
+            .unwrap();
+    }
+    let mut says = draft();
+    says.start = Some(began);
+    says.end = Some(began + 3 * HOUR);
+    says.zone = Some(ZONE.to_owned());
+    says.note = Some("visible to readers".to_owned());
+    rosa.core.save_migraine_attack(me.clone(), says).unwrap();
+    save_dose(&rosa, &me, began + HOUR);
+
+    // The person herself: ideas from the illness diary, and cycle days.
+    let ideas = rosa.core.migraine_medicine_ideas(me.clone()).unwrap();
+    assert_eq!(ideas.len(), 1);
+    assert_eq!(ideas[0].name, "Paracetamol");
+    let (from, to) = (
+        local_day(began, ZONE).unwrap().to_string(),
+        local_day(began, ZONE).unwrap().to_string(),
+    );
+    let numbers = rosa
+        .core
+        .migraine_cycle_days(me.clone(), from.clone(), to.clone())
+        .unwrap()
+        .unwrap();
+    assert_eq!(numbers[0].number, 21);
+
+    rosa.share(&me, HealthArea::Migraine, &ben).await;
+    rosa.sync().await;
+    ben.sync().await;
+    ben.refresh().await;
+    let (a, b) = (overview(&rosa, &me, now()), overview(&ben, &me, now()));
+    assert!(!b.can_write);
+    assert_eq!(
+        MigraineOverviewForCompare::from(&a),
+        MigraineOverviewForCompare::from(&b)
+    );
+    let range = |member: &Member, cycle| {
+        member.core.migraine_report(
+            me.clone(),
+            plus(&from, -30),
+            plus(&to, 30),
+            now(),
+            ZONE.to_owned(),
+            true,
+            cycle,
+        )
+    };
+    // The same paper, but the cycle day is Rosa's alone.
+    let (paper, shared) = (range(&rosa, false).unwrap(), range(&ben, true).unwrap());
+    assert_eq!(paper, shared);
+    assert_eq!(paper.lines.len(), 1);
+    assert_eq!(paper.lines[0].note, "visible to readers");
+    assert_eq!(paper.lines[0].cycle_day, None);
+    assert_eq!(range(&rosa, true).unwrap().lines[0].cycle_day, Some(21));
+    assert_eq!(
+        ben.core
+            .migraine_cycle_days(me.clone(), from.clone(), to.clone())
+            .unwrap(),
+        None
+    );
+    // No ideas for him, and no figure of his includes her illness diary.
+    assert_eq!(
+        problem_of(ben.core.migraine_medicine_ideas(me.clone())),
+        HealthProblem::NotAllowed
+    );
+    assert_eq!(a.medicines.len(), 0);
+    // Notes are left out unless asked for.
+    let plain = rosa
+        .core
+        .migraine_report(me.clone(), from, to, now(), ZONE.to_owned(), false, false)
+        .unwrap();
+    assert_eq!(plain.lines[0].note, "");
+}
+
+/// What two overviews must say the same of, whoever reads.
+#[derive(Debug, PartialEq)]
+struct MigraineOverviewForCompare(String);
+
+impl From<&lafamilia_core::MigraineOverview> for MigraineOverviewForCompare {
+    fn from(shown: &lafamilia_core::MigraineOverview) -> Self {
+        let mut same = shown.clone();
+        same.can_write = true;
+        Self(format!("{same:?}"))
+    }
+}
+
+#[tokio::test]
+async fn somebody_shared_only_the_forecast_gets_no_cycle_day() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let me = rosa.id();
+    on(&rosa, &me).await;
+    rosa.core
+        .save_cycle_settings(me.clone(), CycleSettings { enabled: true })
+        .unwrap();
+    rosa.share(&me, HealthArea::CycleForecast, &ben).await;
+    rosa.sync().await;
+    ben.sync().await;
+    ben.refresh().await;
+    assert_eq!(
+        ben.core
+            .migraine_cycle_days(me, TODAY.to_owned(), TODAY.to_owned())
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_cycle_day_is_computed_when_read_and_no_function_writes_one_into_the_diary() {
+    let (_family, rosa, me) = rosa_on().await;
+    rosa.core
+        .save_cycle_settings(me.clone(), CycleSettings { enabled: true })
+        .unwrap();
+    for n in 0..5 {
+        rosa.core
+            .save_cycle_day(
+                me.clone(),
+                CycleDayDraft {
+                    day: plus("2026-11-26", n),
+                    flow: Some(3),
+                    symptoms: None,
+                    mood: None,
+                    centi: None,
+                    lh: None,
+                    pregnancy: None,
+                    note: None,
+                },
+            )
+            .unwrap();
+    }
+    // Every function, with the cycle diary there and asked for.
+    let began = at("2026-12-22", "08:00");
+    let key = rosa
+        .core
+        .migraine_start(me.clone(), began, ZONE.to_owned(), false)
+        .unwrap();
+    rosa.core.migraine_still(key.clone(), now()).unwrap();
+    let medicine = rosa
+        .core
+        .save_migraine_medicine(
+            me.clone(),
+            MigraineMedicineDraft {
+                id: String::new(),
+                name: "Ibuprofen".to_owned(),
+                dose: "400 mg".to_owned(),
+                counts: true,
+            },
+        )
+        .unwrap();
+    rosa.core
+        .migraine_take(key.clone(), medicine, began + HOUR, ZONE.to_owned())
+        .unwrap();
+    rosa.core.migraine_end(key, began + 6 * HOUR).unwrap();
+    let days = rosa
+        .core
+        .migraine_cycle_days(me.clone(), "2026-12-20".to_owned(), "2026-12-24".to_owned())
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        days.iter()
+            .map(|d| (d.day.as_str(), d.number))
+            .collect::<Vec<_>>(),
+        [
+            ("2026-12-20", 25),
+            ("2026-12-21", 26),
+            ("2026-12-22", 27),
+            ("2026-12-23", 28),
+            ("2026-12-24", 29)
+        ]
+    );
+    let paper = rosa
+        .core
+        .migraine_report(
+            me.clone(),
+            "2026-12-01".to_owned(),
+            "2026-12-31".to_owned(),
+            now(),
+            ZONE.to_owned(),
+            true,
+            true,
+        )
+        .unwrap();
+    assert_eq!(paper.lines[0].cycle_day, Some(27));
+    overview(&rosa, &me, now());
+    rosa.core
+        .migraine_days(me.clone(), "2026-12-01".to_owned(), "2026-12-31".to_owned())
+        .unwrap();
+    rosa.core.migraine_medicine_ideas(me.clone()).unwrap();
+    // The vault holds no cycle day, no period date and no word of either.
+    let held = everything(&rosa, &me);
+    for forbidden in ["2026-11-26", "2026-11-30", "cycle", "period", "flow"] {
+        assert!(!held.contains(forbidden), "{forbidden}: {held}");
+    }
+
+    // A cycle diary that is turned off gives none.
+    rosa.core
+        .save_cycle_settings(me.clone(), CycleSettings { enabled: false })
+        .unwrap();
+    assert_eq!(
+        rosa.core
+            .migraine_cycle_days(me, "2026-12-20".to_owned(), "2026-12-24".to_owned())
+            .unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
+async fn the_calendar_marks_headache_migraine_and_painkiller_days() {
+    let (_family, rosa, me) = rosa_on().await;
+    let mut night = draft();
+    night.start = Some(at("2026-05-04", "22:00"));
+    night.end = Some(at("2026-05-05", "03:00"));
+    night.zone = Some(ZONE.to_owned());
+    rosa.core.save_migraine_attack(me.clone(), night).unwrap();
+    let mut other = draft();
+    other.start = Some(at("2026-05-07", "10:00"));
+    other.end = Some(at("2026-05-07", "12:00"));
+    other.zone = Some(ZONE.to_owned());
+    other.headache_only = Some(true);
+    rosa.core.save_migraine_attack(me.clone(), other).unwrap();
+    save_dose(&rosa, &me, at("2026-05-05", "01:00"));
+    save_dose(&rosa, &me, at("2026-05-06", "09:00"));
+    let days = rosa
+        .core
+        .migraine_days(me.clone(), "2026-05-01".to_owned(), "2026-05-31".to_owned())
+        .unwrap();
+    let rows: Vec<(&str, bool, bool, bool)> = days
+        .iter()
+        .map(|d| (d.day.as_str(), d.headache, d.migraine, d.painkiller))
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("2026-05-04", true, true, false),
+            ("2026-05-05", true, true, true),
+            ("2026-05-06", false, false, true),
+            ("2026-05-07", true, false, false),
+        ]
+    );
+    assert!(is_invalid(rosa.core.migraine_days(
+        me,
+        "2026-01-01".to_owned(),
+        "2027-12-31".to_owned()
+    )));
+}
+
+#[tokio::test]
+async fn the_overview_counts_triggers_effects_and_the_usual_length_and_only_from_this_diary() {
+    let (_family, rosa, me) = rosa_on().await;
+    let medicine = rosa
+        .core
+        .save_migraine_medicine(
+            me.clone(),
+            MigraineMedicineDraft {
+                id: String::new(),
+                name: "Ibuprofen".to_owned(),
+                dose: "400 mg".to_owned(),
+                counts: true,
+            },
+        )
+        .unwrap();
+    for (n, hours) in [2, 4, 6, 10].into_iter().enumerate() {
+        let day = plus("2026-05-04", i64::try_from(n).unwrap() * 3);
+        let mut attack = draft();
+        attack.start = Some(at(&day, "09:00"));
+        attack.end = Some(at(&day, "09:00") + hours * HOUR);
+        attack.zone = Some(ZONE.to_owned());
+        if n < 3 {
+            attack.triggers = Some(vec!["sleep".to_owned()]);
+        }
+        rosa.core.save_migraine_attack(me.clone(), attack).unwrap();
+        let mut dose = dose_draft(&medicine, at(&day, "09:30"));
+        dose.effect = if n == 0 {
+            Effect::Free
+        } else {
+            Effect::NotSaid
+        };
+        rosa.core.save_migraine_dose(me.clone(), dose).unwrap();
+    }
+    let shown = overview(&rosa, &me, at("2026-05-20", "12:00"));
+    // The mean of the two in the middle, in minutes.
+    assert_eq!(shown.median_minutes, Some(300));
+    assert_eq!(shown.trigger_attacks, 4);
+    assert_eq!(shown.triggers.len(), 1);
+    assert_eq!(
+        (shown.triggers[0].id.as_str(), shown.triggers[0].attacks),
+        ("sleep", 3)
+    );
+    assert_eq!(
+        (
+            shown.effects.alone,
+            shown.effects.answered,
+            shown.effects.free
+        ),
+        (4, 1, 1)
+    );
+    assert_eq!(shown.medicines.len(), 1);
+    let may = shown.months.last().unwrap();
+    assert_eq!(
+        (may.attacks, may.headache_days, may.migraine_days),
+        (4, 4, 4)
+    );
+}
+
+#[tokio::test]
+async fn an_attack_that_was_entered_with_a_tidied_away_id_is_still_found() {
+    let (_family, one, two, me) = two_phones().await;
+    one.core
+        .migraine_turn_on(me.clone(), TODAY.to_owned())
+        .await
+        .unwrap();
+    one.offline(true);
+    two.offline(true);
+    let key_one = start(&one, &me, now() - 100 * MINUTE);
+    let key_two = start(&two, &me, now() - 95 * MINUTE);
+    one.offline(false);
+    two.offline(false);
+    settle(&[&one, &two]).await;
+    let gone = id_of(&key_one).max(id_of(&key_two));
+    let (small, _big) = if id_of(&key_one) < id_of(&key_two) {
+        (&one, &two)
+    } else {
+        (&two, &one)
+    };
+    let mut says = draft();
+    says.note = Some("kept".to_owned());
+    small
+        .core
+        .save_migraine_attack(
+            me.clone(),
+            AttackDraft {
+                id: gone.clone(),
+                ..says
+            },
+        )
+        .unwrap();
+    assert_eq!(attacks(small, &me).len(), 1);
+    assert_eq!(overview(small, &me, now()).attacks[0].note, "kept");
+    let kept = overview(small, &me, now()).attacks[0].id.clone();
+    assert!(kept < gone);
+    small.core.delete_migraine_attack(me.clone(), gone).unwrap();
+    assert!(attacks(small, &me).is_empty());
 }

@@ -480,6 +480,29 @@ pub fn migraine_cancel(&self, key: String) -> Result<(), CoreError>;   // within
 
   All are refused while the diary is off or for somebody who may only read it (`Invalid`, `NotAllowed`), and with the problems of a missing key as everywhere else. `migraine_start` returns the attack that is running or unsure instead of a second one; with `new_one` the old one is marked as one whose end is not known, and the new one must begin after its last sign. A time more than five minutes ahead of the clock is refused. Only these functions move an attack's last sign; editing an old attack on the page does not.
 - **Privacy on the phone.** With `ask_to_unlock` on and no open session, `migraine_now` returns no medicine and no dose with a name (`names_hidden`); the app offers "a medicine was taken" (`migraine_take` with no medicine) and the dose is named later. The core decides this, so no screen has to.
+- **Turning on, the page, the paper.** These need the health screens open:
+
+```rust
+pub async fn migraine_turn_on(&self, person: String, today: String) -> Result<(), CoreError>;   // does all the button needs
+pub fn migraine_turn_off(&self, person: String) -> Result<(), CoreError>;                       // keeps what is in it
+pub fn migraine_overview(&self, person: String, now_ms: i64, zone: String) -> Result<MigraineOverview, CoreError>;
+pub fn migraine_days(&self, person: String, from: String, to: String) -> Result<Vec<MigraineDay>, CoreError>;
+pub fn save_migraine_attack(&self, person: String, draft: AttackDraft) -> Result<String, CoreError>;  // also entered afterwards
+pub fn delete_migraine_attack(&self, person: String, id: String) -> Result<(), CoreError>;
+pub fn migraine_medicines(&self, person: String) -> Result<Vec<MigraineMedicineInfo>, CoreError>;
+pub fn save_migraine_medicine(&self, person: String, draft: MigraineMedicineDraft) -> Result<String, CoreError>;
+pub fn delete_migraine_medicine(&self, person: String, id: String) -> Result<(), CoreError>;
+pub fn save_migraine_dose(&self, person: String, draft: MigraineDoseDraft) -> Result<String, CoreError>;
+pub fn delete_migraine_dose(&self, person: String, id: String) -> Result<(), CoreError>;
+pub fn migraine_medicine_ideas(&self, person: String) -> Result<Vec<MedicineIdea>, CoreError>;
+pub fn migraine_cycle_days(&self, person: String, from: String, to: String) -> Result<Option<Vec<CycleDayNumber>>, CoreError>;
+pub fn migraine_report(&self, person: String, from: String, to: String, now_ms: i64, zone: String, notes: bool, cycle: bool) -> Result<MigraineReport, CoreError>;
+```
+
+  - `migraine_turn_on` reads the server again, makes the vault if it is missing, then writes the settings. For the person that is what the next refresh would do, with the difference that a vault which still is not there returns the problem of the vault that stops it (`HealthProblem`), never success. For a child it makes the areas the child lacks with the keepers of the child's illness vault whose key this phone believes, and without the others (a changed or missing key of one keeper must not stop the diary; a guardian left out is added later as today). If the other guardian was quicker (409 `vaults_exist`) it reads again and goes on. The day it was turned on goes into a record of its own, so that two phones that turn it on apart each keep theirs and the earliest is read.
+  - Everything is refused with `Invalid` while the diary is off, for a start or an end more than five minutes ahead, for an attack that would run into another (the join would swallow it), and for an end before the start. `NotAllowed` is a reader or no vault. No function adds an error variant.
+  - Figures are the migraine vault's alone, the same for whoever reads it (ADR 11). `migraine_report` takes `cycle` and gives a cycle day to the attacks only if the caller holds the cycle vault itself; it never makes one up from the forecast. Months before the day the diary was turned on appear only if they hold entries; the month that holds it says `since_day`.
+  - `migraine_medicine_ideas` lists the medicines noted as needed in the illness diary of whoever holds both, and is `NotAllowed` for a reader.
 - **Notifications** are for one's own attacks and those of children one looks after, and only for vaults the person accepted themself (`trust::accepted_by_self`); somebody who is shared the diary gets none.
 
 ## 6. Emergency card: not encrypted

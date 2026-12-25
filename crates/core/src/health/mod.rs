@@ -65,8 +65,11 @@ pub use illness::{
     VisitInfo, illness_symptoms,
 };
 pub use migraine::{
-    AttackDraft, AttackInfo, AttackState, Effect, MigraineDoseInfo, MigraineMedicineInfo,
-    MigraineNow, Pain, RunningAttack, Said, Side, migraine_triggers,
+    AttackDraft, AttackInfo, AttackState, CycleDayNumber, Effect, EffectSummary, MedicineIdea,
+    MigraineDay, MigraineDoseDraft, MigraineDoseInfo, MigraineMedicineDraft,
+    MigraineMedicineFigures, MigraineMedicineInfo, MigraineMonth, MigraineNow, MigraineOverview,
+    MigraineReport, Pain, ReportAttack, ReportDose, RunningAttack, Said, Side, TriggerCount,
+    migraine_triggers,
 };
 pub use prefs::HealthPrefs;
 pub use vault::{VaultEntry, VaultHandle, VaultRead};

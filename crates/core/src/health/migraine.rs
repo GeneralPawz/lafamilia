@@ -24,11 +24,15 @@
 //!   medicine taken in the illness diary: the figures are of this diary
 //!   alone, so that whoever reads it sees what the person sees.
 
+use std::collections::BTreeMap;
+
+use lafamilia_model::Day;
 use lafamilia_model::migraine as mm;
 use serde_json::{Value, json};
 
 use super::fields::{
-    Fields, Held, MAX_NOTE, invalid, moment, no_such, of_kind, one_of, pairs, short,
+    Fields, Held, MAX_NAME, MAX_NOTE, day_at, day_of, invalid, moment, name_of, no_such, of_kind,
+    one_of, pairs, range, short,
 };
 use super::vault::find_vault;
 use super::{HealthArea, HealthProblem, Session, Stored, VaultEntry, problem, trust};
@@ -469,6 +473,26 @@ fn attack_info(info: &mm::AttackInfo, hide: bool) -> AttackInfo {
     }
 }
 
+/// A running attack with what a screen needs to draw it.
+fn running_of(
+    diary: &Diary,
+    info: &mm::AttackInfo,
+    offered: &[MigraineMedicineInfo],
+    now: i64,
+    hide: bool,
+) -> RunningAttack {
+    RunningAttack {
+        key: key_of(&diary.vault, &info.id),
+        person: diary.person.clone(),
+        attack: attack_info(info, hide),
+        medicines: offered.to_vec(),
+        asks_effect: info.doses.iter().any(|d| mm::effect_due(d, now)),
+        end_needs_time: mm::end_needs_time(info, now),
+        long: mm::is_long(info, now),
+        can_cancel: mm::can_cancel(info, now),
+    }
+}
+
 fn medicine_info(medicine: &Medicine) -> MigraineMedicineInfo {
     MigraineMedicineInfo {
         id: medicine.id.clone(),
@@ -484,6 +508,7 @@ fn medicine_info(medicine: &Medicine) -> MigraineMedicineInfo {
 struct Diary {
     vault: String,
     person: String,
+    can_write: bool,
     entries: Vec<VaultEntry>,
 }
 
@@ -765,6 +790,7 @@ impl Core {
         if opened.area != HealthArea::Migraine || (writable && !opened.can_write) {
             return Err(problem(HealthProblem::NotAllowed));
         }
+        let can_write = opened.can_write;
         let person = stored
             .entry(vault)
             .ok_or_else(|| problem(HealthProblem::NotAllowed))?
@@ -775,8 +801,21 @@ impl Core {
         Ok(Diary {
             vault: vault.to_owned(),
             person,
+            can_write,
             entries,
         })
+    }
+
+    /// The diary of a person, on or off.
+    fn diary_for(
+        &self,
+        session: &mut Session,
+        stored: &Stored,
+        person: &str,
+        writable: bool,
+    ) -> Result<Diary, CoreError> {
+        let handle = find_vault(session, stored, person, HealthArea::Migraine)?;
+        self.diary(session, stored, &handle.id, writable)
     }
 
     /// The diary of a person, which must be on when it is written.
@@ -787,8 +826,7 @@ impl Core {
         person: &str,
         writable: bool,
     ) -> Result<Diary, CoreError> {
-        let handle = find_vault(session, stored, person, HealthArea::Migraine)?;
-        let diary = self.diary(session, stored, &handle.id, writable)?;
+        let diary = self.diary_for(session, stored, person, writable)?;
         if writable && !diary.enabled() {
             return Err(off());
         }
@@ -944,16 +982,7 @@ impl Core {
                     if !matches!(info.state, mm::State::Running | mm::State::Unsure) {
                         continue;
                     }
-                    running.push(RunningAttack {
-                        key: key_of(&vault, &info.id),
-                        person: diary.person.clone(),
-                        attack: attack_info(&info, hide),
-                        medicines: offered.clone(),
-                        asks_effect: info.doses.iter().any(|d| mm::effect_due(d, now)),
-                        end_needs_time: mm::end_needs_time(&info, now),
-                        long: mm::is_long(&info, now),
-                        can_cancel: mm::can_cancel(&info, now),
-                    });
+                    running.push(running_of(&diary, &info, &offered, now, hide));
                     infos.push(info);
                 }
             }
@@ -1239,4 +1268,917 @@ fn dose_fields(dose: &mm::Dose) -> Vec<(String, Value)> {
         ("by", json!(dose.by)),
         ("effect", json!(effect_word(dose.effect))),
     ])
+}
+
+// --- what needs the health screens open ---------------------------------------------
+
+/// A medicine to add or change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MigraineMedicineDraft {
+    /// Empty for a new one.
+    pub id: String,
+    pub name: String,
+    pub dose: String,
+    pub counts: bool,
+}
+
+/// A dose to add or change, taken in an attack or without one. Which attack
+/// it belongs to is decided by its time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MigraineDoseDraft {
+    /// Empty for a new one.
+    pub id: String,
+    /// A medicine of the diary, or empty. With one, its name, dose and
+    /// counting are used and the fields below are not.
+    pub medicine: String,
+    pub name: String,
+    pub dose: String,
+    pub counts: bool,
+    pub at: i64,
+    pub zone: String,
+    pub effect: Effect,
+}
+
+/// A medicine the person noted as needed in the illness diary. Taking it
+/// over copies its name into this diary, which everybody who reads this
+/// diary then sees.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MedicineIdea {
+    pub name: String,
+    pub dose: String,
+}
+
+/// One calendar month of the overview.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MigraineMonth {
+    pub year: i32,
+    pub month: u8,
+    /// The day of the month the diary was turned on, when that is this
+    /// month and not its first: the days before it were not kept.
+    pub since_day: Option<u8>,
+    /// Attacks that began in this month, however far they went on.
+    pub attacks: u32,
+    pub headache_days: u32,
+    pub migraine_days: u32,
+    /// Days with a dose that counts. Days are counted, not tablets.
+    pub painkiller_days: u32,
+    /// From ten painkiller days: the text about frequent use is shown.
+    pub painkiller_note: bool,
+    /// From fifteen headache days: the text to take the summary to the
+    /// practice is shown.
+    pub headache_note: bool,
+}
+
+/// How often a trigger was ticked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct TriggerCount {
+    pub id: String,
+    pub attacks: u32,
+}
+
+/// How the doses that stand alone worked. Shown with the number answered,
+/// never as a percentage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct EffectSummary {
+    /// Doses with no other dose within two hours.
+    pub alone: u32,
+    pub answered: u32,
+    pub free: u32,
+    pub better: u32,
+    pub none: u32,
+}
+
+impl From<mm::EffectCounts> for EffectSummary {
+    fn from(counts: mm::EffectCounts) -> Self {
+        Self {
+            alone: counts.alone,
+            answered: counts.answered,
+            free: counts.free,
+            better: counts.better,
+            none: counts.none,
+        }
+    }
+}
+
+/// What one medicine adds up to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MigraineMedicineFigures {
+    pub name: String,
+    /// Days it was taken, whether they count or not.
+    pub days: u32,
+    pub doses: u32,
+    pub effects: EffectSummary,
+}
+
+/// What the Migraine page draws, as of `now` and the viewer's zone. The same
+/// for whoever reads the diary: nothing of the illness diary or the cycle
+/// goes into it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MigraineOverview {
+    /// Off: everything below is empty.
+    pub enabled: bool,
+    /// `YYYY-MM-DD`: the day the diary was turned on, the earliest of
+    /// several phones.
+    pub since: String,
+    /// The person, or a guardian: may change it.
+    pub can_write: bool,
+    /// Attacks that run or may still run, for the page's first line.
+    pub running: Vec<RunningAttack>,
+    /// Attacks nobody said the end of, and that are no longer asked about:
+    /// "when was it over?".
+    pub unended: Vec<AttackInfo>,
+    /// The latest attacks, the newest first, at most thirty.
+    pub attacks: Vec<AttackInfo>,
+    /// The last twelve months, the oldest first. Months before `since` are in
+    /// only when they hold entries.
+    pub months: Vec<MigraineMonth>,
+    /// Days with painkillers or migraine medicine in the last 30 days,
+    /// today included.
+    pub painkiller_days_lately: u32,
+    /// From ten of them: the text about frequent use is shown.
+    pub painkiller_note: bool,
+    /// The usual length of the attacks of these months with an end, from
+    /// three of them.
+    pub median_minutes: Option<u32>,
+    /// All attacks of these months, ticked or not.
+    pub trigger_attacks: u32,
+    /// Counts only: ticks on attacks alone allow no comparison.
+    pub triggers: Vec<TriggerCount>,
+    pub effects: EffectSummary,
+    pub medicines: Vec<MigraineMedicineInfo>,
+}
+
+/// What a day of the calendar shows. Days with nothing are left out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MigraineDay {
+    pub day: String,
+    /// An attack of either kind was on.
+    pub headache: bool,
+    /// An attack not marked as another headache was on.
+    pub migraine: bool,
+    /// A dose that counts was taken.
+    pub painkiller: bool,
+    pub attacks: u32,
+    pub doses: u32,
+}
+
+/// The number of a day in the cycle, from the cycle diary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct CycleDayNumber {
+    pub day: String,
+    /// 1 on the first day of a period.
+    pub number: u32,
+}
+
+/// A dose on the printed summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ReportDose {
+    pub at: i64,
+    pub zone: String,
+    pub name: String,
+    pub dose: String,
+    pub effect: Effect,
+}
+
+/// One attack on the printed summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct ReportAttack {
+    pub start: i64,
+    pub end: Option<i64>,
+    pub zone: String,
+    pub first_day: String,
+    pub last_day: String,
+    pub minutes: Option<u32>,
+    pub headache_only: bool,
+    pub pain: Pain,
+    pub side: Side,
+    pub aura: Said,
+    pub nausea: Said,
+    pub light: Said,
+    pub sound: Said,
+    pub triggers: Vec<String>,
+    /// Empty unless the notes were asked for.
+    pub note: String,
+    /// Only when asked for and only for somebody who holds the cycle diary.
+    pub cycle_day: Option<u32>,
+    pub doses: Vec<ReportDose>,
+}
+
+/// What the printed summary is made of, from the diary alone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct MigraineReport {
+    pub from: String,
+    pub to: String,
+    /// The day of `now_ms` in the viewer's zone.
+    pub made_on: String,
+    /// Attacks that began in the range.
+    pub attacks: u32,
+    pub headache_days: u32,
+    pub migraine_days: u32,
+    pub painkiller_days: u32,
+    pub median_minutes: Option<u32>,
+    /// Only months the range touches.
+    pub months: Vec<MigraineMonth>,
+    /// Per medicine, the most days first.
+    pub medicines: Vec<MigraineMedicineFigures>,
+    /// Attacks of the range that have no said end.
+    pub without_end: u32,
+    /// The oldest first.
+    pub lines: Vec<ReportAttack>,
+}
+
+/// The most attacks the overview lists.
+const LATEST: usize = 30;
+/// How many months the overview covers.
+const MONTHS: i64 = 12;
+
+fn month_of(row: &mm::MonthRow) -> MigraineMonth {
+    MigraineMonth {
+        year: row.month.year,
+        month: row.month.month,
+        since_day: row.since_day,
+        attacks: row.attacks,
+        headache_days: row.days.headache,
+        migraine_days: row.days.migraine,
+        painkiller_days: row.painkiller_days,
+        painkiller_note: row.painkiller_days >= mm::PAINKILLER_NOTE_DAYS,
+        headache_note: row.days.headache >= mm::HEADACHE_NOTE_DAYS,
+    }
+}
+
+/// The first day of the month `count - 1` months before `day`'s.
+fn months_back(day: Day, count: i64) -> Result<Day, CoreError> {
+    let total = i64::from(day.year()) * 12 + i64::from(day.month()) - count;
+    i32::try_from(total.div_euclid(12))
+        .ok()
+        .and_then(|year| {
+            let month = u8::try_from(total.rem_euclid(12) + 1).ok()?;
+            Day::new(year, month, 1).ok()
+        })
+        .ok_or_else(|| invalid("the clock is wrong"))
+}
+
+fn local(ms: i64, zone: &str) -> Result<Day, CoreError> {
+    day_at(ms, zone).ok_or_else(|| invalid("the clock is wrong"))
+}
+
+/// The ids of the settings record to write to (the smallest, so that phones
+/// that have synced share it) and the `saved` that beats every one of them.
+fn settings_slot(entries: &[VaultEntry]) -> (String, i64) {
+    let id = of_kind(entries, SETTINGS)
+        .map(|entry| entry.id.clone())
+        .min()
+        .unwrap_or_default();
+    let newest = of_kind(entries, SETTINGS)
+        .filter_map(|entry| Fields(entry).int("saved"))
+        .max()
+        .unwrap_or(0);
+    (id, clock().max(newest.saturating_add(1)))
+}
+
+fn overview_of(diary: &Diary, now: i64, zone: &str) -> Result<MigraineOverview, CoreError> {
+    let (enabled, since) = settings_of(&diary.entries);
+    let off = MigraineOverview {
+        enabled: false,
+        since: String::new(),
+        can_write: diary.can_write,
+        running: Vec::new(),
+        unended: Vec::new(),
+        attacks: Vec::new(),
+        months: Vec::new(),
+        painkiller_days_lately: 0,
+        painkiller_note: false,
+        median_minutes: None,
+        trigger_attacks: 0,
+        triggers: Vec::new(),
+        effects: EffectSummary::from(mm::EffectCounts::default()),
+        medicines: Vec::new(),
+    };
+    if !enabled {
+        return Ok(off);
+    }
+    let today = local(now, zone)?;
+    let since = since.unwrap_or(today);
+    let attacks = diary.attacks(now);
+    let doses = diary.doses();
+    let window_start = months_back(today, MONTHS)?;
+    let window_month = mm::Month::of(window_start);
+    let months: Vec<MigraineMonth> = mm::months(since, today, &attacks, &doses)
+        .iter()
+        .filter(|row| row.month >= window_month)
+        .map(month_of)
+        .collect();
+    let in_window: Vec<mm::AttackInfo> = attacks
+        .iter()
+        .filter(|a| a.first_day >= window_start)
+        .cloned()
+        .collect();
+    let doses_in_window: Vec<mm::Dose> = doses
+        .iter()
+        .filter(|d| local_day_of(d).is_some_and(|day| day >= window_start))
+        .cloned()
+        .collect();
+    let offered: Vec<MigraineMedicineInfo> = diary.offered().iter().map(medicine_info).collect();
+    let lately = mm::painkiller_days_lately(&doses, now, zone)
+        .ok_or_else(|| invalid("the time zone is not known"))?;
+    let counts = mm::trigger_counts(&in_window);
+    let mut medicines: Vec<MigraineMedicineInfo> =
+        diary.medicines().iter().map(medicine_info).collect();
+    medicines.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+    let mut latest: Vec<AttackInfo> = attacks
+        .iter()
+        .rev()
+        .map(|a| attack_info(a, false))
+        .collect();
+    latest.truncate(LATEST);
+    Ok(MigraineOverview {
+        enabled: true,
+        since: since.to_string(),
+        can_write: diary.can_write,
+        running: attacks
+            .iter()
+            .filter(|a| matches!(a.state, mm::State::Running | mm::State::Unsure))
+            .map(|a| running_of(diary, a, &offered, now, false))
+            .collect(),
+        unended: attacks
+            .iter()
+            .rev()
+            .filter(|a| a.state == mm::State::Unended && !a.end_unknown)
+            .map(|a| attack_info(a, false))
+            .collect(),
+        attacks: latest,
+        months,
+        painkiller_days_lately: lately,
+        painkiller_note: lately >= mm::PAINKILLER_NOTE_DAYS,
+        median_minutes: mm::median_minutes(&in_window),
+        trigger_attacks: counts.attacks,
+        triggers: counts
+            .ticked
+            .iter()
+            .map(|(id, attacks)| TriggerCount {
+                id: (*id).to_owned(),
+                attacks: *attacks,
+            })
+            .collect(),
+        effects: mm::effect_counts(&doses_in_window).into(),
+        medicines,
+    })
+}
+
+fn local_day_of(dose: &mm::Dose) -> Option<Day> {
+    lafamilia_model::local_day(dose.at, &dose.zone)
+}
+
+fn report_of(
+    diary: &Diary,
+    cycle: Option<&BTreeMap<Day, u32>>,
+    range: (Day, Day),
+    now: i64,
+    zone: &str,
+    notes: bool,
+) -> Result<MigraineReport, CoreError> {
+    let (from, to) = range;
+    let (_, since) = settings_of(&diary.entries);
+    let today = local(now, zone)?;
+    let attacks = diary.attacks(now);
+    let doses = diary.doses();
+    let began: Vec<&mm::AttackInfo> = attacks
+        .iter()
+        .filter(|a| (from..=to).contains(&a.first_day))
+        .collect();
+    let counts = mm::day_counts(&attacks, from, to);
+    let months = mm::months(since.unwrap_or(today), today, &attacks, &doses)
+        .iter()
+        .filter(|row| row.month >= mm::Month::of(from) && row.month <= mm::Month::of(to))
+        .map(month_of)
+        .collect();
+    let infos: Vec<mm::AttackInfo> = began.iter().map(|a| (*a).clone()).collect();
+    Ok(MigraineReport {
+        from: from.to_string(),
+        to: to.to_string(),
+        made_on: today.to_string(),
+        attacks: u32::try_from(began.len()).unwrap_or(u32::MAX),
+        headache_days: counts.headache,
+        migraine_days: counts.migraine,
+        painkiller_days: mm::painkiller_days(&doses, from, to),
+        median_minutes: mm::median_minutes(&infos),
+        months,
+        medicines: mm::per_medicine(&doses, from, to)
+            .into_iter()
+            .map(|m| MigraineMedicineFigures {
+                name: m.name,
+                days: m.days,
+                doses: m.doses,
+                effects: m.effects.into(),
+            })
+            .collect(),
+        without_end: u32::try_from(began.iter().filter(|a| a.end.is_none()).count())
+            .unwrap_or(u32::MAX),
+        lines: began
+            .iter()
+            .map(|a| ReportAttack {
+                start: a.start,
+                end: a.end,
+                zone: a.zone.clone(),
+                first_day: a.first_day.to_string(),
+                last_day: a.last_day.to_string(),
+                minutes: a.minutes,
+                headache_only: a.headache_only,
+                pain: a.pain.into(),
+                side: a.side.into(),
+                aura: a.aura.into(),
+                nausea: a.nausea.into(),
+                light: a.light.into(),
+                sound: a.sound.into(),
+                triggers: a.triggers.clone(),
+                note: if notes { a.note.clone() } else { String::new() },
+                cycle_day: cycle.and_then(|numbers| numbers.get(&a.first_day).copied()),
+                doses: a
+                    .doses
+                    .iter()
+                    .map(|d| ReportDose {
+                        at: d.at,
+                        zone: d.zone.clone(),
+                        name: d.name.clone(),
+                        dose: d.dose.clone(),
+                        effect: d.effect.into(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    })
+}
+
+/// Whether an attack, with the change that is meant, would run into another
+/// one: the model joins what overlaps or follows an open attack closely, and
+/// an attack entered afterwards must not vanish into one.
+fn runs_into_another(all: &[mm::Attack], replacing: Option<&str>, next: &mm::Attack) -> bool {
+    let others: Vec<mm::Attack> = all
+        .iter()
+        .filter(|a| Some(a.id.as_str()) != replacing)
+        .cloned()
+        .collect();
+    let mut with = others.clone();
+    let mut next = next.clone();
+    if next.id.is_empty() {
+        // After any id a record can have.
+        next.id = "~".to_owned();
+    }
+    with.push(next);
+    mm::join(&with).len() != others.len() + 1
+}
+
+impl Core {
+    /// Why a person has no migraine vault that opens: what is wrong with one
+    /// of theirs, else that it is not there.
+    fn why_missing(&self, person: &str) -> CoreError {
+        self.unlocked(|session, stored| {
+            for kept in stored.kept.iter().filter(|k| k.vault.person_id == person) {
+                if let Some(wrong) = kept.problem {
+                    return Ok(wrong);
+                }
+                if let Err(wrong) = session.opened(&kept.vault.id) {
+                    return Ok(wrong);
+                }
+            }
+            Ok(HealthProblem::NotAllowed)
+        })
+        .map_or_else(|error| error, problem)
+    }
+
+    /// Writes whether the diary is on into the settings record that phones
+    /// share. A day it was turned on from goes into a record of its own, so
+    /// that two phones that turn it on apart each keep theirs and the
+    /// earliest is the one read.
+    fn write_settings(
+        &self,
+        session: &mut Session,
+        stored: &Stored,
+        diary: &Diary,
+        enabled: bool,
+        since: Option<Day>,
+    ) -> Result<(), CoreError> {
+        let (id, saved) = settings_slot(&diary.entries);
+        let mut fields = pairs([("enabled", json!(enabled)), ("saved", json!(saved))]);
+        let id = match since {
+            Some(since) => {
+                fields.push(("since".to_owned(), json!(since.to_string())));
+                String::new()
+            }
+            None => id,
+        };
+        self.put_in(session, stored, &diary.held(), SETTINGS, &id, fields)?;
+        Ok(())
+    }
+}
+
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+impl Core {
+    /// Turns the diary on for the person, or for a child they look after,
+    /// from `today` (the earliest of several is kept). Does all the button
+    /// needs: reads the server again, makes the vault if it is missing, then
+    /// writes the settings.
+    ///
+    /// For the person it is the vault they lack of their own. For a child it
+    /// is made with the keepers of the child's illness vault whose key this
+    /// phone believes, and without the others; a guardian left out can be
+    /// added later. If the other guardian was quicker, what they made is
+    /// used. If the vault is still not there, the problem of the vault that
+    /// stops it is returned, never success.
+    pub async fn migraine_turn_on(&self, person: String, today: String) -> Result<(), CoreError> {
+        let today = day_of(&today, "today")?;
+        let me = self.me()?;
+        if person != me && !self.is_guardian_of(&person, &me)? {
+            return Err(problem(HealthProblem::NotAllowed));
+        }
+        match self.area(&person, HealthArea::Migraine) {
+            Ok(_) => {}
+            Err(CoreError::Health {
+                problem: HealthProblem::NotAllowed,
+            }) => {
+                let listing = self.hold_listing().await;
+                self.fetch_health(&listing).await?;
+                if person == me {
+                    self.repair_and_make(&listing).await?;
+                } else {
+                    self.make_child_vaults(&listing, &person).await?;
+                }
+                drop(listing);
+                if self.area(&person, HealthArea::Migraine).is_err() {
+                    return Err(self.why_missing(&person));
+                }
+            }
+            Err(other) => return Err(other),
+        }
+        self.unlocked(|session, stored| {
+            let diary = self.diary_for(session, stored, &person, true)?;
+            let (enabled, since) = settings_of(&diary.entries);
+            // Only an earlier day than the diary knows is written down.
+            let earlier = since.is_none_or(|since| today < since);
+            if enabled && !earlier {
+                return Ok(());
+            }
+            self.write_settings(session, stored, &diary, true, earlier.then_some(today))
+        })
+    }
+
+    /// Turns the diary off. What is in it stays, and is shown again when it
+    /// is turned on.
+    pub fn migraine_turn_off(&self, person: String) -> Result<(), CoreError> {
+        self.unlocked(|session, stored| {
+            let diary = self.diary_for(session, stored, &person, true)?;
+            if !diary.enabled() {
+                return Ok(());
+            }
+            self.write_settings(session, stored, &diary, false, None)
+        })
+    }
+
+    /// What the Migraine page draws. Works for whoever holds the migraine
+    /// vault, the same figures for all of them. An error of `NotAllowed` says
+    /// that there is no vault yet: `migraine_turn_on` makes it.
+    pub fn migraine_overview(
+        &self,
+        person: String,
+        now_ms: i64,
+        zone: String,
+    ) -> Result<MigraineOverview, CoreError> {
+        let now = moment(now_ms, "now")?;
+        let zone = zone_of(&zone)?.to_owned();
+        self.unlocked(|session, stored| {
+            let diary = self.diary_for(session, stored, &person, false)?;
+            overview_of(&diary, now, &zone)
+        })
+    }
+
+    /// The days `from..=to` (at most 400) that have an attack or a dose, the
+    /// oldest first, for the month calendar.
+    pub fn migraine_days(
+        &self,
+        person: String,
+        from: String,
+        to: String,
+    ) -> Result<Vec<MigraineDay>, CoreError> {
+        let (from, to) = range(&from, &to)?;
+        let now = clock();
+        self.unlocked(|session, stored| {
+            let diary = self.diary_for(session, stored, &person, false)?;
+            if !diary.enabled() {
+                return Ok(Vec::new());
+            }
+            let attacks = diary.attacks(now);
+            let doses = diary.doses();
+            let mut found = Vec::new();
+            let mut day = from;
+            while day <= to {
+                let on: Vec<&mm::AttackInfo> = attacks
+                    .iter()
+                    .filter(|a| (a.first_day..=a.last_day).contains(&day))
+                    .collect();
+                let taken: Vec<&mm::Dose> = doses
+                    .iter()
+                    .filter(|d| local_day_of(d) == Some(day))
+                    .collect();
+                if !on.is_empty() || !taken.is_empty() {
+                    found.push(MigraineDay {
+                        day: day.to_string(),
+                        headache: !on.is_empty(),
+                        migraine: on.iter().any(|a| !a.headache_only),
+                        painkiller: taken.iter().any(|d| d.counts),
+                        attacks: u32::try_from(on.len()).unwrap_or(u32::MAX),
+                        doses: u32::try_from(taken.len()).unwrap_or(u32::MAX),
+                    });
+                }
+                let Some(next) = day.plus_days(1) else { break };
+                day = next;
+            }
+            Ok(found)
+        })
+    }
+
+    /// Says something of an attack on the page, or enters one afterwards
+    /// (`draft.id` empty: it needs a start and a zone). Returns its id. The
+    /// end of an attack entered afterwards may be left out, or said not to
+    /// be known. It is refused when it would run into another attack, and a
+    /// start or an end more than five minutes ahead of the clock. Editing an
+    /// old attack does not move its last sign.
+    pub fn save_migraine_attack(
+        &self,
+        person: String,
+        draft: AttackDraft,
+    ) -> Result<String, CoreError> {
+        let now = clock();
+        self.unlocked(|session, stored| {
+            let diary = self.diary_of(session, stored, &person, true)?;
+            let all = mm::join(&diary.records());
+            if draft.id.is_empty() {
+                if draft.start.is_none() || draft.zone.is_none() {
+                    return Err(invalid("an attack has a start and a time zone"));
+                }
+                let mut next = mm::Attack::new("", 0, "");
+                apply_draft(&mut next, &draft, true, now)?;
+                check(&next, now)?;
+                if runs_into_another(&all, None, &next) {
+                    return Err(invalid(
+                        "the attack runs into another one; say when that one ended first",
+                    ));
+                }
+                return self.create_attack(session, stored, &diary, &next);
+            }
+            let found = found_in(&diary, &draft.id, now)?;
+            let mut next = found.attack.clone();
+            apply_draft(&mut next, &draft, true, now)?;
+            check(&next, now)?;
+            if runs_into_another(&all, Some(&found.attack.id), &next) {
+                return Err(invalid("the attack would run into another one"));
+            }
+            self.write_attack(session, stored, &diary, &found, &next)?;
+            Ok(found.attack.id)
+        })
+    }
+
+    /// Takes an attack back, with all the records it was made of. Its doses
+    /// stay, as doses of their own.
+    pub fn delete_migraine_attack(&self, person: String, id: String) -> Result<(), CoreError> {
+        let now = clock();
+        self.unlocked(|session, stored| {
+            let diary = self.diary_of(session, stored, &person, true)?;
+            let found = found_in(&diary, &id, now)?;
+            for member in &found.members {
+                self.delete_in(session, stored, &diary.held(), ATTACK, member)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The medicines of the diary, by name.
+    pub fn migraine_medicines(
+        &self,
+        person: String,
+    ) -> Result<Vec<MigraineMedicineInfo>, CoreError> {
+        self.unlocked(|session, stored| {
+            let diary = self.diary_for(session, stored, &person, false)?;
+            let mut all: Vec<MigraineMedicineInfo> =
+                diary.medicines().iter().map(medicine_info).collect();
+            all.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
+            Ok(all)
+        })
+    }
+
+    /// Adds or changes a medicine; returns its id. Whether it counts changes
+    /// the days of old doses too.
+    pub fn save_migraine_medicine(
+        &self,
+        person: String,
+        draft: MigraineMedicineDraft,
+    ) -> Result<String, CoreError> {
+        let fields = pairs([
+            ("name", json!(name_of(&draft.name, "a name")?)),
+            ("dose", json!(short(&draft.dose, MAX_NAME, "a dose")?)),
+            ("counts", json!(draft.counts)),
+        ]);
+        self.unlocked(|session, stored| {
+            let diary = self.diary_of(session, stored, &person, true)?;
+            self.put_in(session, stored, &diary.held(), MEDICINE, &draft.id, fields)
+        })
+    }
+
+    /// Takes a medicine away. Its old doses keep their name.
+    pub fn delete_migraine_medicine(&self, person: String, id: String) -> Result<(), CoreError> {
+        self.unlocked(|session, stored| {
+            let diary = self.diary_of(session, stored, &person, true)?;
+            self.delete_in(session, stored, &diary.held(), MEDICINE, &id)
+        })
+    }
+
+    /// Adds or changes a dose, also one without an attack; returns its id.
+    pub fn save_migraine_dose(
+        &self,
+        person: String,
+        draft: MigraineDoseDraft,
+    ) -> Result<String, CoreError> {
+        let now = clock();
+        let at = not_ahead(draft.at, now, "the time of the dose")?;
+        let zone = zone_of(&draft.zone)?.to_owned();
+        self.unlocked(|session, stored| {
+            let diary = self.diary_of(session, stored, &person, true)?;
+            let (name, dose, counts) = if draft.medicine.is_empty() {
+                (
+                    short(&draft.name, MAX_NAME, "a name")?,
+                    short(&draft.dose, MAX_NAME, "a dose")?,
+                    draft.counts,
+                )
+            } else {
+                let medicine = diary
+                    .medicines()
+                    .into_iter()
+                    .find(|m| m.id == draft.medicine)
+                    .ok_or_else(|| no_such("medicine"))?;
+                (medicine.name, medicine.dose, medicine.counts)
+            };
+            let mut fields = dose_fields(&mm::Dose {
+                id: String::new(),
+                medicine: draft.medicine.clone(),
+                name,
+                dose,
+                counts,
+                at,
+                zone,
+                by: stored.person.clone(),
+                effect: mm::Effect::from(draft.effect),
+            });
+            if !draft.id.is_empty() {
+                // Whoever noted it stays the one who did.
+                fields.retain(|(name, _)| name != "by");
+            }
+            self.put_in(session, stored, &diary.held(), DOSE, &draft.id, fields)
+        })
+    }
+
+    /// Takes a dose back.
+    pub fn delete_migraine_dose(&self, person: String, id: String) -> Result<(), CoreError> {
+        self.unlocked(|session, stored| {
+            let diary = self.diary_of(session, stored, &person, true)?;
+            self.delete_in(session, stored, &diary.held(), DOSE, &id)
+        })
+    }
+
+    /// Medicines noted as needed in the illness diary and not in this one yet,
+    /// by name. For somebody who may write this diary and holds the illness
+    /// diary: nobody else has any. The page says that taking one over lets
+    /// everybody who reads the migraine diary see it.
+    pub fn migraine_medicine_ideas(&self, person: String) -> Result<Vec<MedicineIdea>, CoreError> {
+        self.unlocked(|session, stored| {
+            let diary = self.diary_for(session, stored, &person, true)?;
+            let Ok(illness) = find_vault(session, stored, &person, HealthArea::Illness) else {
+                return Ok(Vec::new());
+            };
+            let known: Vec<String> = diary
+                .medicines()
+                .iter()
+                .map(|m| m.name.to_lowercase())
+                .collect();
+            let held = self.records_in(session, &illness.id)?;
+            let mut ideas: Vec<MedicineIdea> = Vec::new();
+            for entry in of_kind(&held, "medication") {
+                let f = Fields(entry);
+                let name = f.str("name");
+                let scheduled = f
+                    .list("times")
+                    .iter()
+                    .any(|time| time.parse::<lafamilia_model::Time>().is_ok());
+                if name.is_empty()
+                    || scheduled
+                    || known.contains(&name.to_lowercase())
+                    || ideas
+                        .iter()
+                        .any(|i| i.name.to_lowercase() == name.to_lowercase())
+                {
+                    continue;
+                }
+                ideas.push(MedicineIdea {
+                    name: name.to_owned(),
+                    dose: f.str("dose").to_owned(),
+                });
+            }
+            ideas.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(ideas)
+        })
+    }
+
+    /// The number of each day in the cycle, from the cycle diary, for the
+    /// days `from..=to` (at most 400): "cycle day 27". Only for somebody who
+    /// holds the cycle diary itself, not the forecast; for everybody else it
+    /// is `None`, also while that diary is turned off. Nothing is written
+    /// and no forecast, window or label is made.
+    pub fn migraine_cycle_days(
+        &self,
+        person: String,
+        from: String,
+        to: String,
+    ) -> Result<Option<Vec<CycleDayNumber>>, CoreError> {
+        let (from, to) = range(&from, &to)?;
+        self.unlocked(|session, stored| {
+            Ok(self
+                .cycle_numbers_in(session, stored, &person, from, to)?
+                .map(|numbers| {
+                    numbers
+                        .into_iter()
+                        .map(|(day, number)| CycleDayNumber {
+                            day: day.to_string(),
+                            number,
+                        })
+                        .collect()
+                }))
+        })
+    }
+
+    /// What the printed summary is made of, for `from..=to` (at most 400
+    /// days), as of `now_ms` in the viewer's `zone`. The same for whoever
+    /// reads the diary. `notes` adds what was written in the notes. `cycle`
+    /// adds the cycle day of each attack, and only does so for somebody who
+    /// holds the cycle diary. Refused while the diary is off.
+    #[allow(clippy::too_many_arguments)]
+    pub fn migraine_report(
+        &self,
+        person: String,
+        from: String,
+        to: String,
+        now_ms: i64,
+        zone: String,
+        notes: bool,
+        cycle: bool,
+    ) -> Result<MigraineReport, CoreError> {
+        let range = range(&from, &to)?;
+        let now = moment(now_ms, "now")?;
+        let zone = zone_of(&zone)?.to_owned();
+        self.unlocked(|session, stored| {
+            let diary = self.diary_for(session, stored, &person, false)?;
+            if !diary.enabled() {
+                return Err(off());
+            }
+            let numbers = if cycle {
+                self.cycle_numbers_in(session, stored, &person, range.0, range.1)?
+            } else {
+                None
+            };
+            report_of(&diary, numbers.as_ref(), range, now, &zone, notes)
+        })
+    }
+}
+
+impl Core {
+    /// The cycle numbers of days for a person whose cycle vault this session
+    /// holds, else `None`.
+    fn cycle_numbers_in(
+        &self,
+        session: &mut Session,
+        stored: &Stored,
+        person: &str,
+        from: Day,
+        to: Day,
+    ) -> Result<Option<BTreeMap<Day, u32>>, CoreError> {
+        let handle = match find_vault(session, stored, person, HealthArea::Cycle) {
+            Ok(handle) => handle,
+            Err(CoreError::Health {
+                problem: HealthProblem::NotAllowed,
+            }) => return Ok(None),
+            Err(other) => return Err(other),
+        };
+        let entries = self.records_in(session, &handle.id)?;
+        Ok(super::cycle::cycle_numbers(&entries, from, to))
+    }
 }

@@ -348,6 +348,36 @@ fn forecast_record(entries: &[VaultEntry]) -> Option<(Day, Rhythm)> {
         .max_by_key(|(last_start, _)| *last_start)
 }
 
+/// What the migraine diary may show beside an attack: the number of each day
+/// of `from..=to` in its cycle, counted from the start of the period before
+/// it ("day 27"). A day with no period start before it, or more than the
+/// longest cycle there can be after it, has none. `None` while the diary is
+/// turned off. Nothing is written, and no window, forecast or label is made.
+pub(super) fn cycle_numbers(
+    entries: &[VaultEntry],
+    from: Day,
+    to: Day,
+) -> Option<BTreeMap<Day, u32>> {
+    if !enabled_in(entries) {
+        return None;
+    }
+    let (periods, _) = periods_up_to(&merged_days(entries), to);
+    let longest = *cycle::LENGTHS.end();
+    let mut numbers = BTreeMap::new();
+    let mut day = from;
+    while day <= to {
+        if let Some(period) = periods.iter().rev().find(|period| period.start <= day) {
+            let number = day.days_since(period.start) + 1;
+            if number <= longest {
+                numbers.insert(day, u32::try_from(number).unwrap_or(0));
+            }
+        }
+        let Some(next) = day.plus_days(1) else { break };
+        day = next;
+    }
+    Some(numbers)
+}
+
 impl Core {
     /// The cycle vault, or why it cannot be had.
     fn cycle_records(&self, person: &str) -> Result<(VaultHandle, Vec<VaultEntry>), CoreError> {
