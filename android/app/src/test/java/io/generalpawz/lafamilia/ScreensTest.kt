@@ -234,11 +234,28 @@ class ScreensTest {
     @Test fun migraineAttackNew() = shot("health-migraine-attack-new", route = "health_migraine") { migraineLived(); described("Neu").performClick(); see("Wie stark?") }
     @Test fun migraineDose() = shot("health-migraine-dose", route = "health_migraine") { migraineLived(); scrollTo("Medikament genommen"); tap("Medikament genommen"); see("Wie hat es gewirkt?") }
     @Test fun migraineMedicine() = shot("health-migraine-medicine", route = "health_migraine") { migraineLived(); scrollTo("Medikament hinzufügen"); tap("Medikament hinzufügen"); see("Name des Medikaments") }
+    @Test fun migrainePrint() = shot("health-migraine-print", route = "health_migraine") { migraineLived(); scrollTo("Für die Praxis drucken"); tap("Für die Praxis drucken"); see("nicht mehr verschlüsselt") }
     @Test fun migraineHelp() = shot("health-migraine-help", route = "health_migraine/help") { openHealth(); see("112") }
     @Test fun largeMigraine() = shot("large-migraine", route = "health_migraine", large = true) { livedInLarge("Attack starts") }
     @Test fun largeMigraineRunning() = shot("large-migraine-running", route = "health_migraine", large = true) { migraineScene = "running"; livedInLarge("Since") }
     @Test fun largeMigraineAttack() = shot("large-migraine-attack", route = "health_migraine", large = true) { livedInLarge("Attack starts"); tap("End not noted"); see("How strong?") }
 
+    /** The summary's pages, drawn on this machine as the printer would get them. */
+    @Test fun migraineSummary() = shot("health-migraine-paper", route = "health_migraine") {
+        migraineLived()
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val today = java.time.LocalDate.now()
+        val report = DemoApp.demo.migraineReport("ada", today.minusMonths(6).plusDays(1).toString(), today.toString(), System.currentTimeMillis(), java.time.ZoneId.systemDefault().id, true, true)
+        val pages = io.generalpawz.lafamilia.ui.health.migrainePages(context, report, "Ada", 595f, 842f)
+        pages.forEachIndexed { index, draw ->
+            val picture = android.graphics.Bitmap.createBitmap(1190, 1684, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(picture)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            canvas.scale(2f, 2f)
+            draw(canvas)
+            File(System.getProperty("lafamilia.shots")!!, "health-migraine-paper-${index + 1}.png").also { it.parentFile!!.mkdirs() }.outputStream().use { picture.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
     @Test fun medication() = shot("health-medication", route = "health_illness") { openHealth(); tap("Medikament hinzu"); see("Wen erinnern") }
     @Test fun healthChild() = shot("health-child", route = "health_overview/privacy") { openHealth(); tap("Gesundheit einrichten"); see("Wer kümmert") }
     @Test fun signOut() = shot("sign-out", route = "health_overview/privacy") {

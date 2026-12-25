@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Medication
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.outlined.Psychology
@@ -107,6 +108,7 @@ private sealed interface Open {
     data class Attack(val attack: AttackInfo?, val start: Long?) : Open
     data class Dose(val dose: MigraineDoseInfo?) : Open
     data class Medicine(val medicine: MigraineMedicineInfo?) : Open
+    data object Print : Open
     data object TurnOff : Open
 }
 
@@ -259,6 +261,9 @@ fun Migraine(scope: Scope, at: String?) {
                 }
             }
         }
+        if (!empty) {
+            item(key = "print") { SideButton(stringResource(R.string.health_migraine_print), { open = Open.Print }, wide = true, icon = Icons.Filled.Print, modifier = Touch.padding(top = Space.l)) }
+        }
         item(key = "help") {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 QuietButton(stringResource(R.string.health_migraine_help_line), { scope.nav.open("health_migraine", "help") }, mood = Mood.Quiet, modifier = Touch)
@@ -275,6 +280,7 @@ fun Migraine(scope: Scope, at: String?) {
         is Open.Attack -> AttackSheet(scope, whose.id, sheet.attack, sheet.start, null, { open = null }, onDose = { open = Open.Dose(it) })
         is Open.Dose -> DoseSheet(scope, whose.id, sheet.dose, null) { open = null }
         is Open.Medicine -> MedicineSheet(scope, whose.id, sheet.medicine, null) { open = null }
+        Open.Print -> PrintSheet(scope, whose.id) { open = null }
         Open.TurnOff -> Sheet(stringResource(R.string.health_migraine_off_do), onDismiss = { open = null }, save = stringResource(R.string.health_migraine_off_do), onSave = {
             open = null
             scope.model.change { core, _ -> core.migraineTurnOff(whose.id) }
