@@ -458,6 +458,30 @@ Two choices: **"Dates and forecast only"** shares the forecast vault, **"Everyth
 - The notification's "Taken" and "Skipped" call `answer_dose`.
 - After a restart, reminders come once the phone has been unlocked, as today. If keys are missing, there are none and nothing fails.
 
+### Migraine (`crates/core/src/health/migraine.rs`; the counting is `crates/model/src/migraine.rs`, pure)
+The records are in the table above; the words they hold are the enums' (`pain`: `none mild moderate severe`, `side`: `left right both`, `aura` and the other answers: `yes no`, `effect`: `free better none`, `type`: `migraine` or `headache`). A field that is not said is not in the record, except `end`, where `0` is what takes an end back.
+
+- **Records and days.** A record is an attack, so two phones that start one apart make two. A read joins them by time alone (`migraine::join`): a record joins if it starts before the attack's end or, while no end is said, within 12 hours after its last sign. The kind plays no part. Doses are never joined and belong to an attack by time (`migraine::owner`), not by a stored id.
+- **Tidying up.** The next write puts the merged fields with its change into the record with the smallest id, only the fields that differ, with a `saved` above every record it replaces. Then it deletes the others; the kept record lists their ids in `joined`. Every function that takes an attack accepts those ids too, so an open quiet screen keeps working when another phone tidies up. A deleted record that comes back (a third phone edited it after the deletion, which seals the whole record again) is joined again by the same rule. The field-by-field merge picks the latest write that *says* the field, so the newer answer of one phone is never lost to an edit of another field on the other.
+- **While locked.** A running attack is a key `mig|vault|attack`. These work with the identity from SecureStore, as a medication reminder does, and offline:
+
+```rust
+pub fn migraine_now(&self, now_ms: i64) -> Result<MigraineNow, CoreError>;   // running attacks, one read for the widget and the notification
+pub fn migraine_start(&self, person: String, at_ms: i64, zone: String, new_one: bool) -> Result<String, CoreError>; // a key
+pub fn migraine_note(&self, key: String, draft: AttackDraft) -> Result<(), CoreError>;
+pub fn migraine_take(&self, key: String, medicine: String, at_ms: i64, zone: String) -> Result<String, CoreError>;  // a dose id
+pub fn migraine_untake(&self, key: String, dose: String) -> Result<(), CoreError>;
+pub fn migraine_effect(&self, key: String, effect: Effect, now_ms: i64) -> Result<(), CoreError>; // one answer for all due doses
+pub fn migraine_still(&self, key: String, now_ms: i64) -> Result<(), CoreError>;
+pub fn migraine_end(&self, key: String, end_ms: i64) -> Result<(), CoreError>;
+pub fn migraine_resume(&self, key: String) -> Result<(), CoreError>;   // within 24 h of the end, and no later attack
+pub fn migraine_cancel(&self, key: String) -> Result<(), CoreError>;   // within 10 minutes of the start
+```
+
+  All are refused while the diary is off or for somebody who may only read it (`Invalid`, `NotAllowed`), and with the problems of a missing key as everywhere else. `migraine_start` returns the attack that is running or unsure instead of a second one; with `new_one` the old one is marked as one whose end is not known, and the new one must begin after its last sign. A time more than five minutes ahead of the clock is refused. Only these functions move an attack's last sign; editing an old attack on the page does not.
+- **Privacy on the phone.** With `ask_to_unlock` on and no open session, `migraine_now` returns no medicine and no dose with a name (`names_hidden`); the app offers "a medicine was taken" (`migraine_take` with no medicine) and the dose is named later. The core decides this, so no screen has to.
+- **Notifications** are for one's own attacks and those of children one looks after, and only for vaults the person accepted themself (`trust::accepted_by_self`); somebody who is shared the diary gets none.
+
 ## 6. Emergency card: not encrypted
 - Record `emergency` in the household space: `person`, `blood`, `allergies`, `conditions`, `medication`, `contacts` [`name`,`phone`], `doctor`, `note`. One per person.
 - **Why:** in an emergency it must open for any family member, including one who never set up health or whose key just changed. A card that fails to open is worse than one the admin can read.

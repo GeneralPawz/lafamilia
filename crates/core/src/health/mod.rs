@@ -31,6 +31,7 @@ mod fields;
 mod fitness;
 mod illness;
 mod keys;
+mod migraine;
 mod prefs;
 mod trust;
 mod vault;
@@ -62,6 +63,10 @@ pub use illness::{
     MedicationDraft, MedicationInfo, SymptomDraft, SymptomInfo, TemperatureDraft, TemperatureInfo,
     TimelineEntry, TimelineItem, VaccinationDraft, VaccinationInfo, VaccinationState, VisitDraft,
     VisitInfo, illness_symptoms,
+};
+pub use migraine::{
+    AttackDraft, AttackInfo, AttackState, Effect, MigraineDoseInfo, MigraineMedicineInfo,
+    MigraineNow, Pain, RunningAttack, Said, Side, migraine_triggers,
 };
 pub use prefs::HealthPrefs;
 pub use vault::{VaultEntry, VaultHandle, VaultRead};

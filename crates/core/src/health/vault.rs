@@ -188,7 +188,7 @@ impl Session {
 
 /// The vault of a person and an area among those the session opened. One
 /// this person may write comes first, then one with nothing wrong.
-fn find_vault(
+pub(super) fn find_vault(
     session: &Session,
     stored: &Stored,
     person: &str,
@@ -1121,7 +1121,7 @@ fn reseal_slot(session: &Session, slot: Resealing<'_>) -> Result<Option<String>,
 
 /// The key to give somebody: refused when the server's key is not the one
 /// remembered or there is none; remembered now if it is the first seen.
-fn share_key(stored: &mut Stored, person: &str) -> Result<PublicKey, CoreError> {
+pub(super) fn share_key(stored: &mut Stored, person: &str) -> Result<PublicKey, CoreError> {
     let server = match stored.trust(person) {
         KeyTrust::NoKeys => return Err(problem(HealthProblem::NoKeys)),
         KeyTrust::Changed | KeyTrust::Newcomer => {
@@ -1162,7 +1162,7 @@ fn keeps(vault: &Vault, person: &str) -> bool {
 /// Whether no keeper of the vault who holds its key is the subject or shares
 /// a household with them: nobody reaches it any more. The server's own test;
 /// what this phone cannot tell counts as reached.
-fn stranded(core: &Core, vault: &Vault) -> bool {
+pub(super) fn stranded(core: &Core, vault: &Vault) -> bool {
     let Ok(chain) = trust::read(vault) else {
         return false;
     };

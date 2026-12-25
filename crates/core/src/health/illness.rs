@@ -16,7 +16,7 @@ use super::fields::{
     Fields, MAX_LIST, MAX_NOTE, day_at, day_of, day_or_none, ids, invalid, moment, name_of,
     no_such, of_kind, one_of, pairs, range, short, time_of, within,
 };
-use super::{HealthArea, HealthProblem, Session, Stored, VaultEntry, keys, problem, trust};
+use super::{HealthArea, HealthProblem, VaultEntry, problem, trust};
 use crate::calendar::zone_of;
 use crate::calendar::{AgendaKind, Reminder};
 use crate::family::now_millis;
@@ -674,28 +674,6 @@ fn split_key(key: &str) -> Result<(&str, &str, Day, String), CoreError> {
 }
 
 impl Core {
-    /// Runs `f` with the unlocked session if the phone is unlocked, and
-    /// else with a temporary one made from the identity in the secure
-    /// store, which is dropped when `f` is done: what it read is kept
-    /// nowhere. `f` must not call anything that takes the session itself.
-    fn with_keys<T>(
-        &self,
-        f: impl FnOnce(&mut Session, &mut Stored) -> Result<T, CoreError>,
-    ) -> Result<T, CoreError> {
-        if self.live().session.is_some() {
-            return self.unlocked(f);
-        }
-        let mut stored = self.peek()?;
-        let identity = keys::read_identity(self, &stored.person)?
-            .ok_or_else(|| problem(HealthProblem::NoKeys))?;
-        if stored.mine() != Some(identity.public().to_text().as_str()) {
-            return Err(problem(HealthProblem::KeyChanged));
-        }
-        let mut session = Session::new(identity);
-        session.load(&mut stored);
-        f(&mut session, &mut stored)
-    }
-
     /// The doses that come due in `from_ms..to_ms` for `person`, if they
     /// are the signed-in person: from the illness vaults, with a temporary
     /// session if the phone is locked. No keys, or none that open: none.

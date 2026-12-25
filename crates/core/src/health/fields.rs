@@ -9,7 +9,9 @@
 use lafamilia_model::{Day, Time, local_day};
 use serde_json::Value;
 
-use super::{HealthArea, HealthProblem, HealthState, VaultEntry, VaultHandle, problem};
+use super::{
+    HealthArea, HealthProblem, HealthState, Session, Stored, VaultEntry, VaultHandle, keys, problem,
+};
 use crate::{Core, CoreError};
 
 pub(super) const MS_PER_DAY: i64 = 86_400_000;
@@ -267,6 +269,85 @@ impl Core {
         }
         self.vault_delete(vault, id)
     }
+
+    /// Runs `f` with the unlocked session if the phone is unlocked, and
+    /// else with a temporary one made from the identity in the secure
+    /// store, which is dropped when `f` is done: what it read is kept
+    /// nowhere. `f` must not call anything that takes the session itself:
+    /// not `area`, `area_records`, `put_kind` or `delete_kind`, but
+    /// `records_in`, `put_in` and `delete_in`, which are given it.
+    pub(super) fn with_keys<T>(
+        &self,
+        f: impl FnOnce(&mut Session, &mut Stored) -> Result<T, CoreError>,
+    ) -> Result<T, CoreError> {
+        if self.live().session.is_some() {
+            return self.unlocked(f);
+        }
+        let mut stored = self.peek()?;
+        let identity = keys::read_identity(self, &stored.person)?
+            .ok_or_else(|| problem(HealthProblem::NoKeys))?;
+        if stored.mine() != Some(identity.public().to_text().as_str()) {
+            return Err(problem(HealthProblem::KeyChanged));
+        }
+        let mut session = Session::new(identity);
+        session.load(&mut stored);
+        f(&mut session, &mut stored)
+    }
+
+    /// Everything a vault holds, read with the session the caller has.
+    pub(super) fn records_in(
+        &self,
+        session: &mut Session,
+        vault: &str,
+    ) -> Result<Vec<VaultEntry>, CoreError> {
+        Ok(self.read_all(session, vault)?.records)
+    }
+
+    /// Writes a record of `kind` with the session the caller has: a new one
+    /// when `id` is empty, else the existing record of that kind. Returns
+    /// its id.
+    pub(super) fn put_in(
+        &self,
+        session: &mut Session,
+        stored: &Stored,
+        held: &Held<'_>,
+        kind: &str,
+        id: &str,
+        mut fields: Vec<(String, Value)>,
+    ) -> Result<String, CoreError> {
+        let id = if id.is_empty() {
+            self.new_record_id()?
+        } else {
+            if !of_kind(held.entries, kind).any(|entry| entry.id == id) {
+                return Err(no_such(kind));
+            }
+            id.to_owned()
+        };
+        fields.push(("kind".to_owned(), Value::from(kind)));
+        self.seal_put(session, stored, held.vault, &id, fields)?;
+        Ok(id)
+    }
+
+    /// Deletes a record of `kind` with the session the caller has.
+    pub(super) fn delete_in(
+        &self,
+        session: &Session,
+        stored: &Stored,
+        held: &Held<'_>,
+        kind: &str,
+        id: &str,
+    ) -> Result<(), CoreError> {
+        if !of_kind(held.entries, kind).any(|entry| entry.id == id) {
+            return Err(no_such(kind));
+        }
+        self.seal_remove(session, stored, held.vault, id)
+    }
+}
+
+/// A vault the caller has open and what it holds.
+pub(super) struct Held<'a> {
+    pub vault: &'a str,
+    pub entries: &'a [VaultEntry],
 }
 
 /// Fields and what they are set to.
