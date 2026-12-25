@@ -30,12 +30,15 @@ enum Way {
     TakeOut,
     SetUpChild,
     EraseStranded,
+    /// "Delete the entries of this area", on the sheet of who sees it, and
+    /// the area made anew after it.
+    EraseArea,
     Forget,
     ForgetWithPerson,
 }
 
 // The harmless question comes before every way that deletes.
-const WAYS: [Way; 8] = [
+const WAYS: [Way; 9] = [
     Way::BringBack,
     Way::Accept,
     Way::AcceptKeeper,
@@ -45,6 +48,7 @@ const WAYS: [Way; 8] = [
     Way::Forget,
     // For everybody, so last of all.
     Way::EraseStranded,
+    Way::EraseArea,
 ];
 
 /// A vault the person may bring back: lost, or gone back with a roster they
@@ -220,6 +224,26 @@ async fn apply(world: &World, m: &mut Model, p: usize, subject: &str, way: Way) 
             }
             erased
         }
+        Way::EraseArea => {
+            let areas: Vec<HealthArea> = mine
+                .iter()
+                .filter(|v| v.can_write && v.problem == Some(HealthProblem::WentBack))
+                .filter_map(|v| v.area)
+                .collect();
+            if areas.is_empty() {
+                return None;
+            }
+            let mut done = Ok(());
+            for area in areas {
+                done = done.and(core.health_delete_vault(subject.to_owned(), area).await);
+            }
+            if done.is_ok() && subject != world.id(ph.person) {
+                let _ = core
+                    .health_set_up_child(subject.to_owned(), Vec::new())
+                    .await;
+            }
+            done
+        }
         Way::Forget | Way::ForgetWithPerson => {
             if !mine.iter().any(|v| {
                 matches!(
@@ -386,7 +410,7 @@ pub async fn check(world: &World, m: &mut Model) -> Result<(), Violation> {
                 let lost = entries.difference(&kept(m, world, p, &subject)).count();
                 let deleting = matches!(
                     way,
-                    Way::Forget | Way::ForgetWithPerson | Way::EraseStranded
+                    Way::Forget | Way::ForgetWithPerson | Way::EraseStranded | Way::EraseArea
                 );
                 let note = if !now.is_empty() {
                     format!(
