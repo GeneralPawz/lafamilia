@@ -1713,7 +1713,15 @@ impl Core {
             }
         }
         for id in ids {
-            if let Err(error) = self.restore_one(&listing, &person, own, &id).await {
+            let mut done = self.restore_one(&listing, &person, own, &id).await;
+            // The server has a vault of the person that this phone let go of,
+            // and no longer knows: another phone of theirs made it anew.
+            if matches!(&done, Err(CoreError::Server { status: 409, code, .. }) if code == "vaults_exist")
+                && self.take_back_own(&listing, &person, own).await?
+            {
+                done = self.restore_one(&listing, &person, own, &id).await;
+            }
+            if let Err(error) = done {
                 let stop = matches!(error, CoreError::Offline { .. } | CoreError::SignInRequired);
                 first.get_or_insert(error);
                 if stop {
@@ -1787,6 +1795,49 @@ impl Core {
                 .await?;
         }
         Ok(())
+    }
+
+    /// Takes back the person's own vaults that the server lists, that this
+    /// phone let go of (but did not erase: `erased`), and that they signed
+    /// themself with this key: another phone of theirs brought the area back
+    /// under an id this phone had let go of after copying it into another
+    /// vault, which that phone erased since. Only for a person's own vaults,
+    /// and only after the server refused to make a vault beside them
+    /// (`vaults_exist`). Whether anything was taken back.
+    async fn take_back_own(
+        &self,
+        listing: &Listing<'_>,
+        person: &str,
+        own: bool,
+    ) -> Result<bool, CoreError> {
+        if !own {
+            return Ok(false);
+        }
+        let shown: Vaults = self.call("GET", health_paths::VAULTS, None::<&()>).await?;
+        let back = self.health_step(|_, stored| {
+            let ids: Vec<String> = shown
+                .vaults
+                .iter()
+                .filter(|vault| {
+                    vault.person_id == person
+                        && vault.grant.is_some()
+                        && stored.pins.gone.contains(&vault.id)
+                        && !stored.pins.erased.contains(&vault.id)
+                        && trust::read(vault).is_ok_and(|chain| {
+                            trust::signed_by(&chain, &stored.pins.person, &stored.pins.key)
+                        })
+                })
+                .map(|vault| vault.id.clone())
+                .collect();
+            for id in &ids {
+                stored.pins.gone.remove(id);
+            }
+            Ok(!ids.is_empty())
+        })?;
+        if back {
+            self.fetch_health(listing).await?;
+        }
+        Ok(back)
     }
 
     /// One lost vault: copied into the vault that took its place, or made

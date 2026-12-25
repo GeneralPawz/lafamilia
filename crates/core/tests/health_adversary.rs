@@ -245,6 +245,7 @@ async fn execute(steps: &[Step]) -> Result<usize, Failure> {
     for (i, step) in steps.iter().enumerate() {
         let at = Instant::now();
         m.tick += 1;
+        m.sharing.clear();
         if let Err(v) = step.run(&mut world, &mut m).await {
             return Err((i, armed(&world, v)));
         }

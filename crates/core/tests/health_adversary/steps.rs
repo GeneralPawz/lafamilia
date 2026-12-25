@@ -319,6 +319,14 @@ impl Step {
                     subject(world, with % world.people.len() as u8),
                 );
                 let core = &world.phones[p].core;
+                if matches!(self, Self::Share { .. }) {
+                    m.sharing.push((
+                        p,
+                        world.people.iter().position(|x| x.id == s).unwrap_or(0),
+                        area_no(area(a)),
+                        with.clone(),
+                    ));
+                }
                 let done = if matches!(self, Self::Share { .. }) {
                     core.health_share(s.clone(), area(a), with.clone()).await
                 } else {

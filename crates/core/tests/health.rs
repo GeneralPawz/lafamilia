@@ -7061,3 +7061,50 @@ async fn what_a_phone_refuses_of_an_adults_vaults_is_never_offered_for_erasing()
     assert_eq!(Member::problem(error), HealthProblem::NotAllowed);
     let _ = family;
 }
+
+/// Another phone of the person, linked before the erase, saw the vault go and
+/// the server bring it back: it copies the newer vault into it. The phone that
+/// erased it deletes it again and makes the newer one anew under its old id,
+/// which the other phone had let go of after copying. It takes it back.
+#[tokio::test]
+async fn another_phone_of_the_person_takes_back_the_vault_the_erasing_phone_made_anew() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let two = linked(&family, &rosa).await;
+    back_up_all(&family.server).await;
+    let erased = rosa.vault(&me, HealthArea::Fitness).id;
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Fitness)
+        .await
+        .unwrap();
+    rosa.core.health_refresh().await.unwrap();
+    let new = rosa.vault(&me, HealthArea::Fitness);
+    rosa.write(&new, "weight", "after the erase");
+    rosa.sync().await;
+    two.sync().await;
+    two.core.health_refresh().await.unwrap();
+    restore_all(&family.server).await;
+    two.core.health_restore_vaults(me.clone()).await.unwrap();
+    assert_eq!(two.vault(&me, HealthArea::Fitness).id, erased);
+    assert!(
+        two.notes(&two.vault(&me, HealthArea::Fitness))
+            .contains("after the erase")
+    );
+    rosa.core.health_restore_vaults(me.clone()).await.unwrap();
+    two.core.health_refresh().await.unwrap();
+    two.core.health_restore_vaults(me.clone()).await.unwrap();
+    two.sync().await;
+    rosa.sync().await;
+    for phone in [&rosa, &two] {
+        phone.core.health_refresh().await.unwrap();
+        assert!(problems_of(phone, &me).iter().all(|(_, p)| p.is_none()));
+        assert_eq!(phone.vault(&me, HealthArea::Fitness).id, new.id);
+        assert!(
+            phone
+                .notes(&phone.vault(&me, HealthArea::Fitness))
+                .contains("after the erase")
+        );
+    }
+    assert!(listed(&family, &rosa).await.iter().all(|v| v.id != erased));
+}

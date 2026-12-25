@@ -87,6 +87,11 @@ pub struct Model {
     /// The number of the step that is being run.
     pub tick: u32,
     pub added: Vec<Added>,
+    /// What the person asked to share in this step, done or not: phone,
+    /// subject, area and the person who is to be given the key. A share that
+    /// the server refuses (`epoch`, after a restore that left the phone ahead)
+    /// has still sealed the key for them, as the person asked.
+    pub sharing: Vec<(usize, usize, u8, String)>,
     /// Vaults a linked phone was told of by the phone that linked it:
     /// (phone, subject, area, vault).
     told: Vec<(usize, String, HealthArea, String)>,
@@ -697,6 +702,9 @@ impl Model {
                     .out
                     .get(&(phone, subject, area))
                     .is_some_and(|out| out.contains(&grant.person_id))
+                && !self
+                    .sharing
+                    .contains(&(phone, subject, area, grant.person_id.clone()))
             {
                 return violation(
                     "1 SECRECY",
