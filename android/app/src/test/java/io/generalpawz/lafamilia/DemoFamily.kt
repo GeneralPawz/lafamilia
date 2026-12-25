@@ -63,6 +63,7 @@ private class DemoServer(private val household: Boolean) : Transport {
                         .put("epochs", vault.getJSONArray("epochs")).put("grant", mine(vault))
                 }
             }
+            path.startsWith("/v1/vaults/") && method == "DELETE" -> vaults.removeAll { it.getString("id") in path }
             path.endsWith("/epochs") -> vaults.first { it.getString("id") in path }.let { vault ->
                 val new = body!!.getJSONArray("epochs")
                 for (i in 0 until new.length()) vault.getJSONArray("epochs").put(new.getJSONObject(i))

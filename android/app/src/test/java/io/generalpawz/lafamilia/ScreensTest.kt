@@ -2,6 +2,8 @@ package io.generalpawz.lafamilia
 
 import android.content.Intent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasContentDescription
@@ -317,6 +319,28 @@ class ScreensTest {
         }
     }
     @Test fun medication() = shot("health-medication", route = "health_illness") { openHealth(); tap("Medikament hinzu"); see("Wen erinnern") }
+    /** An area of a child that was erased says so, and a tap makes it anew. */
+    @Test fun healthChildErased() = shot("health-child-erased", route = "health_overview/privacy") {
+        eraseOneOfTheChild()
+        see("Gelöscht. Tippe")
+        compose.onNodeWithText("Gelöscht. Tippe", substring = true).performScrollTo()
+    }
+    @Test fun healthChildErasedAnew() = shot("health-child-anew", route = "health_overview/privacy") {
+        eraseOneOfTheChild()
+        see("Gelöscht. Tippe")
+        compose.onNodeWithText("Gelöscht. Tippe", substring = true).performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Gelöscht. Tippe", substring = true).fetchSemanticsNodes().isEmpty() }
+    }
+    private fun eraseOneOfTheChild() {
+        openHealth()
+        compose.waitForIdle()
+        kotlinx.coroutines.runBlocking {
+            DemoApp.demo.healthSetUpChild("katherine", emptyList())
+            DemoApp.demo.healthDeleteVault("katherine", io.generalpawz.lafamilia.core.HealthArea.ILLNESS)
+        }
+        refresh()
+        see("Katherine Johnson")
+    }
     @Test fun healthChild() = shot("health-child", route = "health_overview/privacy") { openHealth(); tap("Gesundheit einrichten"); see("Wer kümmert") }
     @Test fun signOut() = shot("sign-out", route = "health_overview/privacy") {
         openHealth()

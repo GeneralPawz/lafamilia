@@ -206,9 +206,13 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
             // A person set up before the diary came may not have its vault yet; turning it on on its page makes it.
             group(Areas.filter { area -> area != HealthArea.MIGRAINE || vaults.any { it.personId == owner && it.area == area } }, key = { "$owner$it" }) { area, shape ->
                 val readers = seers(vaults, members, owner, area, me).filter { it.sees != Sees.Nothing && it.personId != owner }
+                // One's own areas make themselves; a child's that was erased waits for a word.
+                // A row without an area may be the one that seems to be missing.
+                val lacks = owner != me && vaults.none { it.personId == owner && !it.stranded && (it.area == area || it.area == null) }
                 ListRow(
                     areaName(area),
                     supporting = when {
+                        lacks -> stringResource(R.string.health_area_lacks)
                         readers.isNotEmpty() -> stringResource(R.string.health_also, readers.joinToString(", ") { it.name.substringBefore(' ') })
                         owner == me -> stringResource(R.string.health_only_you)
                         else -> stringResource(R.string.health_nobody_else)
@@ -216,7 +220,16 @@ fun Privacy(scope: Scope, readersChecked: Boolean) {
                     shape = shape,
                     leading = { Badge(areaIcon(area)) },
                     trailing = { Row(horizontalArrangement = Arrangement.spacedBy((-8).dp)) { for (each in readers.take(3)) Avatar(each.name, each.personId, size = 34.dp) } },
-                    onClick = { sharing = owner to area },
+                    onClick = {
+                        if (lacks) {
+                            // With whoever looks after the child's other areas, as far as their key is believed.
+                            val with = vaults.filter { it.personId == owner && it.problem == null }.flatMap { it.readers }
+                                .filter { it.manages && it.trust.believed }.map { it.personId }.distinct()
+                            scope.model.follow { core, _ -> core.healthSetUpChild(owner, with) }
+                        } else {
+                            sharing = owner to area
+                        }
+                    },
                 )
             }
             if (owner != me) {
