@@ -129,7 +129,9 @@ pub enum State {
 /// records of one attack; [`join`] merges them.
 ///
 /// A field that is [`Pain::NotSaid`] and the like, or `None`, is absent: it
-/// takes no part when records are merged.
+/// takes no part when records are merged. Each field that is said has the
+/// moment it was said in `said`; the latest answer wins, whichever record
+/// holds it or was written last.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attack {
     /// The record's id. The smallest id of the records joined is kept.
@@ -147,7 +149,13 @@ pub struct Attack {
     pub sign: i64,
     /// The IANA zone the attack was noted in.
     pub zone: String,
-    pub kind: Kind,
+    /// When each of the fields in [`SAID`] was said; one that has no entry
+    /// was said when the record was `saved`. Tidying up copies the stamps
+    /// unchanged, so an old answer does not become a new one by being
+    /// written again.
+    pub said: BTreeMap<String, i64>,
+    /// `None`: nobody said, which is not the same as a migraine.
+    pub kind: Option<Kind>,
     pub pain: Pain,
     pub side: Side,
     pub aura: Said,
@@ -171,7 +179,8 @@ impl Attack {
             end_unknown: false,
             sign: 0,
             zone: zone.to_owned(),
-            kind: Kind::Migraine,
+            said: BTreeMap::new(),
+            kind: None,
             pain: Pain::NotSaid,
             side: Side::NotSaid,
             aura: Said::NotSaid,
@@ -194,7 +203,53 @@ impl Attack {
     pub fn last_sign(&self) -> i64 {
         self.start.max(self.sign)
     }
+
+    /// When the field was said: its stamp, else when the record was saved.
+    pub fn said_at(&self, field: &str) -> i64 {
+        self.said.get(field).copied().unwrap_or(self.saved)
+    }
+
+    /// Stamps `at` on every field that differs from `before` and keeps the
+    /// stamps of the others (this attack is `before` with a change), so that
+    /// only an answer that was changed counts as given now.
+    pub fn stamp_changes(&mut self, before: &Attack, at: i64) {
+        let changed = [
+            ("zone", self.zone != before.zone),
+            ("end", self.end != before.end),
+            ("end_unknown", self.end_unknown != before.end_unknown),
+            ("type", self.kind != before.kind),
+            ("pain", self.pain != before.pain),
+            ("side", self.side != before.side),
+            ("aura", self.aura != before.aura),
+            ("nausea", self.nausea != before.nausea),
+            ("light", self.light != before.light),
+            ("sound", self.sound != before.sound),
+            ("triggers", self.triggers != before.triggers),
+            ("note", self.note != before.note),
+        ];
+        for (field, changed) in changed {
+            if changed {
+                self.said.insert(field.to_owned(), at);
+            }
+        }
+    }
 }
+
+/// The fields whose answers are decided one by one by when they were said.
+pub const SAID: [&str; 12] = [
+    "zone",
+    "end",
+    "end_unknown",
+    "type",
+    "pain",
+    "side",
+    "aura",
+    "nausea",
+    "light",
+    "sound",
+    "triggers",
+    "note",
+];
 
 /// One dose of a medicine, as the core reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,11 +368,18 @@ impl Month {
 
 /// What the records of one cluster say together, see [`join`].
 fn merge(cluster: &[&Attack]) -> Attack {
-    // The write that came last wins a field; at the same time, the smaller
-    // id does, so that the order the records arrive in never matters.
-    let mut newest: Vec<&Attack> = cluster.to_vec();
-    newest.sort_by(|a, b| b.saved.cmp(&a.saved).then_with(|| a.id.cmp(&b.id)));
-    let first = |pick: &dyn Fn(&Attack) -> bool| newest.iter().copied().find(|a| pick(a));
+    // The answer that was said last wins a field; at the same moment, the
+    // smaller id does, so that the order the records arrive in never matters.
+    // Not the record that was written last: a phone that only said "nausea"
+    // writes the whole record again, and must not make its older answers
+    // newer than what another phone said in between.
+    let latest = |field: &str, says: &dyn Fn(&Attack) -> bool| {
+        cluster.iter().copied().filter(|a| says(a)).min_by(|a, b| {
+            b.said_at(field)
+                .cmp(&a.said_at(field))
+                .then_with(|| a.id.cmp(&b.id))
+        })
+    };
 
     let kept = cluster
         .iter()
@@ -333,34 +395,74 @@ fn merge(cluster: &[&Attack]) -> Attack {
     joined.remove(&kept);
 
     let sign = cluster.iter().map(|a| a.last_sign()).max().unwrap_or(0);
-    let said_end = first(&|a| a.end.is_some()).and_then(|a| a.end);
+    let said_end = latest("end", &|a| a.end.is_some());
     // A record without an end that was used after the end somebody said
     // means the attack came back or was never over.
-    let end = said_end.filter(|end| {
+    let end = said_end.and_then(|a| a.end).filter(|end| {
         !cluster
             .iter()
             .any(|a| a.end.is_none() && a.last_sign() > *end)
     });
-    let pick = |f: fn(&Attack) -> bool| first(&f);
     let mut merged = Attack::new(
         &kept,
         cluster.iter().map(|a| a.start).min().unwrap_or(0),
-        &newest.first().map(|a| a.zone.clone()).unwrap_or_default(),
+        latest("zone", &|_| true).map_or("", |a| a.zone.as_str()),
     );
     merged.joined = joined.into_iter().collect();
-    merged.saved = newest.first().map_or(0, |a| a.saved);
+    merged.saved = cluster.iter().map(|a| a.saved).max().unwrap_or(0);
     merged.end = end;
-    merged.end_unknown = end.is_none() && cluster.iter().any(|a| a.end_unknown);
+    // Not knowing the end holds only while nothing was used after somebody
+    // said so: a later sign, from any record, is a sign that the attack went
+    // on, or that a later one began.
+    let marked = cluster
+        .iter()
+        .filter(|a| a.end_unknown)
+        .map(|a| a.said_at("end_unknown"))
+        .max();
+    merged.end_unknown = end.is_none() && marked.is_some_and(|at| sign <= at);
+    if merged.end_unknown {
+        merged
+            .said
+            .insert("end_unknown".to_owned(), marked.unwrap_or(0));
+    }
     merged.sign = sign;
-    merged.kind = newest.first().map_or(Kind::Migraine, |a| a.kind);
-    merged.pain = pick(|a| a.pain != Pain::NotSaid).map_or(Pain::NotSaid, |a| a.pain);
-    merged.side = pick(|a| a.side != Side::NotSaid).map_or(Side::NotSaid, |a| a.side);
-    merged.aura = pick(|a| a.aura != Said::NotSaid).map_or(Said::NotSaid, |a| a.aura);
-    merged.nausea = pick(|a| a.nausea != Said::NotSaid).map_or(Said::NotSaid, |a| a.nausea);
-    merged.light = pick(|a| a.light != Said::NotSaid).map_or(Said::NotSaid, |a| a.light);
-    merged.sound = pick(|a| a.sound != Said::NotSaid).map_or(Said::NotSaid, |a| a.sound);
-    merged.triggers = pick(|a| a.triggers.is_some()).and_then(|a| a.triggers.clone());
-    merged.note = pick(|a| a.note.is_some()).and_then(|a| a.note.clone());
+    let mut stamp = |field: &str, from: Option<&Attack>| {
+        if let Some(a) = from {
+            merged.said.insert(field.to_owned(), a.said_at(field));
+        }
+    };
+    let says_kind = latest("type", &|a| a.kind.is_some());
+    let says_pain = latest("pain", &|a| a.pain != Pain::NotSaid);
+    let says_side = latest("side", &|a| a.side != Side::NotSaid);
+    let says_aura = latest("aura", &|a| a.aura != Said::NotSaid);
+    let says_nausea = latest("nausea", &|a| a.nausea != Said::NotSaid);
+    let says_light = latest("light", &|a| a.light != Said::NotSaid);
+    let says_sound = latest("sound", &|a| a.sound != Said::NotSaid);
+    let says_triggers = latest("triggers", &|a| a.triggers.is_some());
+    let says_note = latest("note", &|a| a.note.is_some());
+    // Every record has a zone; it needs a stamp only where they differ.
+    if cluster.iter().any(|a| a.zone != merged.zone) {
+        stamp("zone", latest("zone", &|_| true));
+    }
+    stamp("end", said_end.filter(|_| end.is_some()));
+    stamp("type", says_kind);
+    stamp("pain", says_pain);
+    stamp("side", says_side);
+    stamp("aura", says_aura);
+    stamp("nausea", says_nausea);
+    stamp("light", says_light);
+    stamp("sound", says_sound);
+    stamp("triggers", says_triggers);
+    stamp("note", says_note);
+    merged.kind = says_kind.and_then(|a| a.kind);
+    merged.pain = says_pain.map_or(Pain::NotSaid, |a| a.pain);
+    merged.side = says_side.map_or(Side::NotSaid, |a| a.side);
+    merged.aura = says_aura.map_or(Said::NotSaid, |a| a.aura);
+    merged.nausea = says_nausea.map_or(Said::NotSaid, |a| a.nausea);
+    merged.light = says_light.map_or(Said::NotSaid, |a| a.light);
+    merged.sound = says_sound.map_or(Said::NotSaid, |a| a.sound);
+    merged.triggers = says_triggers.and_then(|a| a.triggers.clone());
+    merged.note = says_note.and_then(|a| a.note.clone());
     merged
 }
 
@@ -387,10 +489,19 @@ fn takes(merged: &Attack, start: i64) -> bool {
 /// Fields: the start is the earliest; the end is the one of the latest write
 /// that says one, unless a record without an end was used after it, then
 /// there is none; the last sign is the latest; every other field is the
-/// value of the latest write that says it, and the kind and zone are those
-/// of the latest write. The id is the smallest id, and `joined` lists every
-/// other id, including those the records had joined before.
+/// value that was said last, field by field (see [`Attack::said`]), and the
+/// kind is left out unless somebody said it. The id is the smallest id, and
+/// `joined` lists every other id, including those the records had joined
+/// before.
 pub fn join(records: &[Attack]) -> Vec<Attack> {
+    clusters(records).into_iter().map(|(a, _)| a).collect()
+}
+
+/// The same as [`join`], and for each attack the ids of the records it was
+/// made of now: what a change or a deletion must touch. What an attack lists
+/// as `joined` may hold the id of a record that came back and lies in
+/// another attack now.
+pub fn clusters(records: &[Attack]) -> Vec<(Attack, Vec<String>)> {
     let mut valid: Vec<&Attack> = records.iter().filter(|a| a.valid()).collect();
     valid.sort_by(|a, b| a.start.cmp(&b.start).then_with(|| a.id.cmp(&b.id)));
     let mut clusters: Vec<Vec<&Attack>> = Vec::new();
@@ -404,7 +515,14 @@ pub fn join(records: &[Attack]) -> Vec<Attack> {
         }
         state = clusters.last().map(|c| merge(c));
     }
-    clusters.iter().map(|c| merge(c)).collect()
+    clusters
+        .iter()
+        .map(|c| {
+            let mut ids: Vec<String> = c.iter().map(|a| a.id.clone()).collect();
+            ids.sort();
+            (merge(c), ids)
+        })
+        .collect()
 }
 
 /// Where an attack stands now. `later` says that a later attack exists:
@@ -500,7 +618,7 @@ pub fn attacks(records: &[Attack], doses: &[Dose], now: i64) -> Vec<AttackInfo> 
                 first_day,
                 last_day,
                 minutes: a.end.and_then(|end| minutes(a.start, end)),
-                headache_only: a.kind == Kind::Headache,
+                headache_only: a.kind == Some(Kind::Headache),
                 pain: a.pain,
                 side: a.side,
                 aura: a.aura,
@@ -943,11 +1061,81 @@ mod tests {
     #[test]
     fn the_kind_plays_no_part_in_joining() {
         let mut other = record("b", "2026-05-04 14:02", None);
-        other.kind = Kind::Headache;
+        other.kind = Some(Kind::Headache);
         other.saved = 5;
         let joined = join(&[record("a", "2026-05-04 14:00", None), other]);
         assert_eq!(joined.len(), 1);
-        assert_eq!(joined[0].kind, Kind::Headache);
+        assert_eq!(joined[0].kind, Some(Kind::Headache));
+    }
+
+    #[test]
+    fn a_record_that_does_not_say_the_kind_does_not_overrule_one_that_does() {
+        let mut marked = record("b", "2026-05-04 14:00", None);
+        marked.kind = Some(Kind::Headache);
+        marked.saved = 5;
+        let mut plain = record("a", "2026-05-04 14:02", None);
+        plain.saved = 9;
+        let merged = &join(&[marked, plain])[0];
+        assert_eq!(merged.kind, Some(Kind::Headache));
+        assert!(infos(std::slice::from_ref(merged), &[], "2026-05-04 15:00")[0].headache_only);
+        let nobody = &join(&[record("a", "2026-05-04 14:00", None)])[0];
+        assert_eq!(nobody.kind, None);
+    }
+
+    #[test]
+    fn an_older_answer_does_not_become_newer_by_an_edit_of_another_field() {
+        // Phone 1 said mild at 10 in record "a"; phone 2 said severe at 20 in
+        // record "b". Later phone 1 said nausea in "a": the record was
+        // written at 30, its pain is still from 10.
+        let mut a = record("a", "2026-05-04 14:00", None);
+        a.pain = Pain::Mild;
+        a.nausea = Said::Yes;
+        a.saved = 30;
+        a.said = BTreeMap::from([("pain".to_owned(), 10), ("nausea".to_owned(), 30)]);
+        let mut b = record("b", "2026-05-04 14:03", None);
+        b.pain = Pain::Severe;
+        b.saved = 20;
+        let merged = join(&[a, b]);
+        assert_eq!(merged[0].pain, Pain::Severe);
+        assert_eq!(merged[0].nausea, Said::Yes);
+        // Tidying up copies the stamps, so a phone that knew both records and
+        // writes the result again does not change who wins.
+        let mut again = merged[0].clone();
+        again.saved = 40;
+        let mut old = record("c", "2026-05-04 14:05", None);
+        old.pain = Pain::Moderate;
+        old.saved = 15;
+        assert_eq!(join(&[again, old])[0].pain, Pain::Severe);
+    }
+
+    #[test]
+    fn changing_a_field_stamps_it_and_nothing_else() {
+        let mut before = record("a", "2026-05-04 14:00", None);
+        before.pain = Pain::Mild;
+        before.saved = 7;
+        let mut next = before.clone();
+        next.nausea = Said::Yes;
+        next.stamp_changes(&before, 50);
+        assert_eq!(next.said_at("nausea"), 50);
+        assert_eq!(next.said_at("pain"), 7);
+    }
+
+    #[test]
+    fn not_knowing_the_end_does_not_hold_against_a_later_use() {
+        let mut old = record("a", "2026-05-04 09:00", None);
+        old.sign = berlin("2026-05-04 10:00");
+        old.end_unknown = true;
+        old.saved = berlin("2026-05-04 11:00");
+        // Another phone said "still on" after a new attack began.
+        let mut still = record("b", "2026-05-04 09:30", None);
+        still.sign = berlin("2026-05-04 11:30");
+        let new = record("c", "2026-05-04 11:00", None);
+        let joined = join(&[old.clone(), still, new]);
+        assert_eq!(joined.len(), 1);
+        assert!(!joined[0].end_unknown);
+        // Nobody used it later: it stays marked.
+        let inside = record("d", "2026-05-04 09:30", None);
+        assert!(join(&[old, inside])[0].end_unknown);
     }
 
     #[test]
@@ -955,6 +1143,7 @@ mod tests {
         let mut old = record("a", "2026-05-04 09:00", None);
         old.sign = berlin("2026-05-04 10:00");
         old.end_unknown = true;
+        old.saved = berlin("2026-05-04 10:30");
         let new = record("b", "2026-05-04 11:00", None);
         let joined = join(&[old.clone(), new]);
         assert_eq!(joined.len(), 2);

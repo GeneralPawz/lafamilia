@@ -199,7 +199,12 @@ words!(said_word, said_of, mm::Said { NotSaid => "", Yes => "yes", No => "no" })
 words!(effect_word, effect_of, mm::Effect {
     NotSaid => "", Free => "free", Better => "better", None => "none",
 });
-words!(kind_word, kind_of, mm::Kind { Migraine => "migraine", Headache => "headache" });
+fn kind_word(kind: mm::Kind) -> &'static str {
+    match kind {
+        mm::Kind::Migraine => "migraine",
+        mm::Kind::Headache => "headache",
+    }
+}
 
 /// A medicine of the diary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -372,7 +377,12 @@ fn attack_of(entry: &VaultEntry) -> Option<mm::Attack> {
     attack.end = f.moment("end").filter(|end| *end > 0);
     attack.end_unknown = f.flag("end_unknown").unwrap_or(false);
     attack.sign = f.moment("sign").unwrap_or(0);
-    attack.kind = kind_of(f.str("type"));
+    attack.kind = match f.str("type") {
+        "migraine" => Some(mm::Kind::Migraine),
+        "headache" => Some(mm::Kind::Headache),
+        _ => None,
+    };
+    attack.said = said_stamps(entry);
     attack.pain = pain_of(f.str("pain"));
     attack.side = side_of(f.str("side"));
     attack.aura = said_of(f.str("aura"));
@@ -389,6 +399,17 @@ fn attack_of(entry: &VaultEntry) -> Option<mm::Attack> {
     });
     attack.note = f.has("note").then(|| f.str("note").to_owned());
     Some(attack)
+}
+
+/// When each answer of an attack record was said, as the record keeps it:
+/// one field of its own for each (`said_pain`), so that two phones that edit
+/// one record keep each other's stamps.
+fn said_stamps(entry: &VaultEntry) -> BTreeMap<String, i64> {
+    let f = Fields(entry);
+    mm::SAID
+        .iter()
+        .filter_map(|field| Some(((*field).to_owned(), f.moment(&format!("said_{field}"))?)))
+        .collect()
 }
 
 fn dose_of(entry: &VaultEntry, medicines: &[Medicine]) -> Option<mm::Dose> {
@@ -633,8 +654,13 @@ fn attack_pairs(attack: &mm::Attack) -> Vec<(String, Value)> {
         ("sign", json!(attack.sign)),
         ("zone", json!(attack.zone)),
         ("joined", json!(attack.joined)),
-        ("type", json!(kind_word(attack.kind))),
     ]);
+    for (field, at) in &attack.said {
+        fields.push((format!("said_{field}"), json!(at)));
+    }
+    if let Some(kind) = attack.kind {
+        fields.push(("type".to_owned(), json!(kind_word(kind))));
+    }
     let said = [
         ("pain", pain_word(attack.pain)),
         ("side", side_word(attack.side)),
@@ -663,7 +689,6 @@ fn is_default(name: &str, value: &Value) -> bool {
         "end" | "sign" => value.as_i64() == Some(0),
         "end_unknown" => value.as_bool() == Some(false),
         "joined" => value.as_array().is_some_and(Vec::is_empty),
-        "type" => value.as_str() == Some("migraine"),
         _ => false,
     }
 }
@@ -707,11 +732,11 @@ fn apply_draft(
         attack.end_unknown = unknown;
     }
     if let Some(headache) = draft.headache_only {
-        attack.kind = if headache {
+        attack.kind = Some(if headache {
             mm::Kind::Headache
         } else {
             mm::Kind::Migraine
-        };
+        });
     }
     let said = |taken_back: bool| {
         if taken_back {
@@ -779,6 +804,8 @@ fn check(attack: &mm::Attack, now: i64) -> Result<(), CoreError> {
 fn sign(attack: &mut mm::Attack, found: &Found, at: i64) {
     if attack.end.is_none() && found.next_start.is_none() {
         attack.sign = attack.sign.max(at);
+        // Used, so it is not one whose end nobody knows: it is on.
+        attack.end_unknown = false;
     }
 }
 
@@ -879,6 +906,14 @@ impl Core {
             .find(|entry| entry.id == *kept)
             .ok_or_else(|| no_such("attack"))?;
         let before = attack_of(held).map_or(0, |a| a.last_sign());
+        // Above every record it replaces, so that this one's fields win if a
+        // replaced record comes back from a phone that was offline.
+        let saved = clock().max(found.attack.saved.saturating_add(1));
+        // What was changed is said now; every other answer keeps the moment
+        // it was said, also when it is written into the kept record.
+        let mut next = next.clone();
+        next.stamp_changes(&found.attack, saved);
+        let next = &next;
         let mut fields: Vec<(String, Value)> = attack_pairs(next)
             .into_iter()
             .filter(|(name, value)| match held.fields.get(name) {
@@ -888,9 +923,6 @@ impl Core {
                 None => !is_default(name, value),
             })
             .collect();
-        // Above every record it replaces, so that this one's fields win if a
-        // replaced record comes back from a phone that was offline.
-        let saved = clock().max(found.attack.saved.saturating_add(1));
         fields.push(("saved".to_owned(), json!(saved)));
         self.put_in(session, stored, &diary.held(), ATTACK, kept, fields)?;
         for id in found.members.iter().filter(|id| *id != kept) {
@@ -918,27 +950,22 @@ impl Core {
 
 /// The attack with `id`, or one that replaced it, among the joined records.
 fn found_in(diary: &Diary, id: &str, now: i64) -> Result<Found, CoreError> {
-    let all = mm::join(&diary.records());
+    let clusters = mm::clusters(&diary.records());
+    let all: Vec<mm::Attack> = clusters.iter().map(|(a, _)| a.clone()).collect();
     let infos = diary.attacks(now);
-    let index = all
+    // A record that is in the vault names its attack. Only if it is not,
+    // what an attack lists as joined does: that may hold an id that is an
+    // attack of its own now, which is not touched.
+    let index = clusters
         .iter()
-        .position(|a| a.id == id)
+        .position(|(_, ids)| ids.iter().any(|record| record == id))
         .or_else(|| all.iter().position(|a| a.joined.iter().any(|j| j == id)))
         .ok_or_else(|| no_such("attack"))?;
-    let attack = all[index].clone();
+    let (attack, members) = clusters[index].clone();
     let info = infos
         .into_iter()
         .find(|info| info.id == attack.id)
         .ok_or_else(|| no_such("attack"))?;
-    // The records of the vault that make it. What it lists as joined may
-    // hold an id that is an attack of its own now, which is not touched.
-    let members = of_kind(&diary.entries, ATTACK)
-        .map(|entry| entry.id.clone())
-        .filter(|record| {
-            *record == attack.id
-                || (attack.joined.contains(record) && !all.iter().any(|a| a.id == *record))
-        })
-        .collect();
     Ok(Found {
         next_start: all.get(index + 1).map(|a| a.start),
         attack,
@@ -1299,12 +1326,13 @@ impl Core {
             }
             if let Some(after) = after {
                 let diary = self.diary(session, stored, &diary.vault, true)?;
-                if let Ok(back) = found_in(&diary, &after, now) {
-                    if back.attack.end.is_none() && back.attack.end_unknown {
-                        let mut next = back.attack.clone();
-                        next.end_unknown = false;
-                        self.write_attack(session, stored, &diary, &back, &next)?;
-                    }
+                if let Ok(back) = found_in(&diary, &after, now)
+                    && back.attack.end.is_none()
+                    && back.attack.end_unknown
+                {
+                    let mut next = back.attack.clone();
+                    next.end_unknown = false;
+                    self.write_attack(session, stored, &diary, &back, &next)?;
                 }
             }
             Ok(())
@@ -1996,6 +2024,11 @@ impl Core {
             let found = found_in(&diary, &draft.id, now)?;
             let mut next = found.attack.clone();
             apply_draft(&mut next, &draft, true, now)?;
+            // Nothing was used after the start: the last sign goes with it,
+            // else a corrected date would still span the old one.
+            if draft.start.is_some() && found.attack.sign <= found.attack.start {
+                next.sign = next.start;
+            }
             check(&next, now)?;
             if runs_into_another(&all, Some(&found.attack.id), &next) {
                 return Err(invalid("the attack would run into another one"));

@@ -2030,3 +2030,220 @@ async fn an_attack_that_begins_ahead_of_the_clock_can_be_taken_back() {
     rosa.core.migraine_cancel(key).unwrap();
     assert!(attacks(&rosa, &me).is_empty());
 }
+
+// --- review: what two phones say, field by field -------------------------------
+
+/// Two phones that began one attack apart, with the phone that holds the
+/// record with the bigger id first.
+async fn apart() -> (Family, Member, Member, String, String, String) {
+    let (family, one, two, me) = two_phones().await;
+    one.offline(true);
+    two.offline(true);
+    let key_one = start(&one, &me, now() - 100 * MINUTE);
+    let key_two = start(&two, &me, now() - 95 * MINUTE);
+    if id_of(&key_one) > id_of(&key_two) {
+        (family, one, two, me, key_one, key_two)
+    } else {
+        (family, two, one, me, key_two, key_one)
+    }
+}
+
+#[tokio::test]
+async fn the_newer_strength_survives_an_edit_that_comes_back_from_a_phone_offline_since() {
+    let (_family, big, small, _me, big_key, small_key) = apart().await;
+    let mut says = draft();
+    says.pain = Some(Pain::Mild);
+    big.core.migraine_note(big_key.clone(), says).unwrap();
+    // Only the big phone's record has reached the server when the small phone
+    // reads, says severe and tidies up: the record of the big phone is gone.
+    big.offline(false);
+    big.sync().await;
+    big.offline(true);
+    std::thread::sleep(Duration::from_millis(5));
+    small.offline(false);
+    small.sync().await;
+    let mut says = draft();
+    says.pain = Some(Pain::Severe);
+    small.core.migraine_note(small_key, says).unwrap();
+    small.sync().await;
+    // The big phone has heard of none of it and says nausea: its record comes
+    // back with a newer write, and an older answer.
+    std::thread::sleep(Duration::from_millis(5));
+    let mut says = draft();
+    says.nausea = Some(Said::Yes);
+    big.core.migraine_note(big_key, says).unwrap();
+    big.offline(false);
+    settle(&[&big, &small]).await;
+    for phone in [&big, &small] {
+        let attack = &now_of(phone).running[0].attack;
+        assert_eq!((attack.pain, attack.nausea), (Pain::Severe, Said::Yes));
+    }
+}
+
+#[tokio::test]
+async fn a_phone_that_knew_both_records_does_not_make_an_old_answer_new() {
+    let (_family, big, small, me, big_key, small_key) = apart().await;
+    // The small phone says mild; the big one says severe, later.
+    let mut says = draft();
+    says.pain = Some(Pain::Mild);
+    small.core.migraine_note(small_key.clone(), says).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    let mut says = draft();
+    says.pain = Some(Pain::Severe);
+    big.core.migraine_note(big_key, says).unwrap();
+    big.offline(false);
+    small.offline(false);
+    settle(&[&big, &small]).await;
+    // Whoever tidies up writes the merged answers; saying nausea after that
+    // changes nothing else.
+    std::thread::sleep(Duration::from_millis(5));
+    let mut says = draft();
+    says.nausea = Some(Said::Yes);
+    small.core.migraine_note(small_key, says).unwrap();
+    settle(&[&big, &small]).await;
+    assert_eq!(attacks(&big, &me).len(), 1);
+    for phone in [&big, &small] {
+        assert_eq!(now_of(phone).running[0].attack.pain, Pain::Severe);
+    }
+}
+
+#[tokio::test]
+async fn a_mark_that_says_nothing_of_the_type_does_not_overrule_one_that_does() {
+    let (_family, one, two, me) = two_phones().await;
+    one.offline(true);
+    two.offline(true);
+    let key_one = start(&one, &me, now() - 100 * MINUTE);
+    let mut says = draft();
+    says.headache_only = Some(true);
+    one.core.migraine_note(key_one, says).unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    // The other phone only taps start, a moment later.
+    start(&two, &me, now() - 99 * MINUTE);
+    one.offline(false);
+    two.offline(false);
+    settle(&[&one, &two]).await;
+    for phone in [&one, &two] {
+        assert!(now_of(phone).running[0].attack.headache_only);
+    }
+    // And a write that does not touch the type leaves it a headache.
+    let key = now_of(&one).running[0].key.clone();
+    let mut says = draft();
+    says.nausea = Some(Said::Yes);
+    one.core.migraine_note(key, says).unwrap();
+    settle(&[&one, &two]).await;
+    for phone in [&one, &two] {
+        assert!(now_of(phone).running[0].attack.headache_only);
+    }
+}
+
+#[tokio::test]
+async fn a_still_on_another_phone_after_a_new_attack_leaves_one_attack_that_runs() {
+    let (_family, one, two, me) = two_phones().await;
+    let old = start(&one, &me, now() - 20 * HOUR);
+    settle(&[&one, &two]).await;
+    one.offline(true);
+    two.offline(true);
+    std::thread::sleep(Duration::from_millis(5));
+    one.core
+        .migraine_start(me.clone(), now() - 10 * MINUTE, ZONE.to_owned(), true)
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    two.core.migraine_still(old, now()).unwrap();
+    one.offline(false);
+    two.offline(false);
+    settle(&[&one, &two]).await;
+    for phone in [&one, &two] {
+        let shown = now_of(phone);
+        assert_eq!(shown.running.len(), 1);
+        let mut says = draft();
+        says.pain = Some(Pain::Mild);
+        phone
+            .core
+            .migraine_note(shown.running[0].key.clone(), says)
+            .unwrap();
+        assert_eq!(now_of(phone).running.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn using_an_attack_after_saying_its_end_is_not_known_takes_that_back() {
+    let (_family, rosa, me) = rosa_on().await;
+    let began = now() - 14 * HOUR;
+    let mut said = draft();
+    said.start = Some(began);
+    said.zone = Some(ZONE.to_owned());
+    said.end_unknown = Some(true);
+    let id = rosa.core.save_migraine_attack(me.clone(), said).unwrap();
+    assert!(now_of(&rosa).running.is_empty());
+    let vault = rosa.core.vault_of(&me, HealthArea::Migraine).unwrap().id;
+    let key = format!("mig|{vault}|{id}");
+    let mut says = draft();
+    says.pain = Some(Pain::Mild);
+    std::thread::sleep(Duration::from_millis(5));
+    rosa.core.migraine_note(key, says).unwrap();
+    assert_eq!(now_of(&rosa).running.len(), 1);
+}
+
+#[tokio::test]
+async fn correcting_a_wrong_date_is_not_refused_for_the_old_one() {
+    let (_family, rosa, me) = rosa_on().await;
+    let day = |ago: i64| now() - ago * 24 * HOUR;
+    for ago in [20, 21] {
+        let mut real = draft();
+        real.start = Some(day(ago));
+        real.zone = Some(ZONE.to_owned());
+        real.end = Some(day(ago) + 2 * HOUR);
+        rosa.core.save_migraine_attack(me.clone(), real).unwrap();
+    }
+    let mut wrong = draft();
+    wrong.start = Some(day(10));
+    wrong.zone = Some(ZONE.to_owned());
+    wrong.end_unknown = Some(true);
+    let id = rosa.core.save_migraine_attack(me.clone(), wrong).unwrap();
+    // The right day lies before the real attack of 21 days ago and is refused
+    // only for what it runs into: here it does not.
+    let mut right = draft();
+    right.id = id;
+    right.start = Some(day(30));
+    rosa.core.save_migraine_attack(me.clone(), right).unwrap();
+    assert_eq!(overview(&rosa, &me, now()).attacks.len(), 3);
+}
+
+#[tokio::test]
+async fn editing_one_attack_does_not_delete_a_record_that_lies_in_another() {
+    let (_family, rosa, me) = rosa().await;
+    let s = now() - 30 * HOUR;
+    let record = |start: i64, end: Option<i64>, joined: Vec<String>, pain: &str| {
+        let mut fields = vec![
+            ("kind", json!("migraine_attack")),
+            ("start", json!(start)),
+            ("zone", json!(ZONE)),
+            ("saved", json!(now())),
+            ("pain", json!(pain)),
+            ("joined", json!(joined)),
+        ];
+        if let Some(end) = end {
+            fields.push(("end", json!(end)));
+        }
+        fields
+    };
+    let a = put(&rosa, &me, record(s, Some(s + 3 * HOUR), vec![], "severe"));
+    // A record that was tidied into the later attack once, and came back with
+    // another date: it lies inside the first attack now.
+    let b = put(&rosa, &me, record(s + HOUR, None, vec![], ""));
+    let c = put(&rosa, &me, record(s + 20 * HOUR, None, vec![b.clone()], ""));
+    let vault = rosa.core.vault_of(&me, HealthArea::Migraine).unwrap().id;
+    let mut says = draft();
+    says.nausea = Some(Said::Yes);
+    rosa.core
+        .migraine_note(format!("mig|{vault}|{c}"), says)
+        .unwrap();
+    let ids: Vec<String> = attacks(&rosa, &me).iter().map(|e| e.id.clone()).collect();
+    assert!(ids.contains(&a) && ids.contains(&b) && ids.contains(&c));
+    let latest = overview(&rosa, &me, now()).attacks;
+    let first = latest
+        .iter()
+        .find(|x| x.id == a.clone().min(b.clone()))
+        .unwrap();
+    assert_eq!(first.pain, Pain::Severe);
+}
