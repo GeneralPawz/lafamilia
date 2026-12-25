@@ -10,7 +10,11 @@
 //!    becomes readable to somebody who could not read it on that phone when
 //!    it was written, unless the person has given them the key since
 //!    (sharing, adding a guardian). This catches "bring back" into a vault a
-//!    former reader still reads, also on an honest server.
+//!    former reader still reads, also on an honest server. One excuse: what
+//!    a phone seals after its person took somebody for a keeper of a child's
+//!    vaults (`health_accept_keeper`) may open with that person's key, and
+//!    only theirs (docs/security.md, "A keeper the person took on their
+//!    word").
 //! 2. KEYS: nobody whose key was checked is replaced by another key without
 //!    `Changed` or `Newcomer`, and nothing is shared with a key the person
 //!    has not accepted.
@@ -197,7 +201,7 @@ async fn finish(world: &mut World, m: &mut Model) -> Result<(), Violation> {
                     problem: HealthProblem::MoreReaders,
                 }) = done
                 {
-                    ways::take_out(world, p, &person).await;
+                    ways::take_out(world, m, p, &person).await;
                 }
             }
             after(world, m, None).await?;
@@ -342,7 +346,7 @@ fn without(kind: &str) -> bool {
 }
 
 /// How many stories `Rng::block` tells.
-const BLOCKS: u8 = 25;
+const BLOCKS: u8 = 26;
 
 struct Rng(u64);
 
@@ -481,7 +485,7 @@ impl Rng {
 
     fn any_step(&mut self) -> Step {
         let (phone, subject, area) = (self.phone(), self.subject(), self.area());
-        match self.below(116) {
+        match self.below(118) {
             0..=17 => Step::Write {
                 phone,
                 subject,
@@ -587,6 +591,10 @@ impl Rng {
                 subject: self.pick(&[TOM as u8, TOM as u8, ROSA as u8]),
                 area,
                 signer: self.pick(&[Who::Person(1), Who::Person(1), Who::Stolen(1)]),
+            },
+            114..=115 => Step::AcceptKeeper {
+                phone,
+                subject: self.pick(&[TOM as u8, TOM as u8, ROSA as u8]),
             },
             _ => Step::Honest { phone },
         }
@@ -1527,6 +1535,41 @@ impl Rng {
                     sync(b, true),
                 ]);
             }
+            // Ben has two phones. Rosa sets Tom up with him; on the first
+            // he takes her out of one area, so that he signs its next
+            // roster, and the second, which sees Tom's vaults only now,
+            // believes that one and refuses the others. The person says yes
+            // to "did Rosa set these up?" there, and nothing is lost.
+            25 => out.extend([
+                Step::Link { person: ben },
+                Step::SetUpChild { phone: r, with: 1 },
+                sync(r, true),
+                sync(b, true),
+                Step::Write {
+                    phone: b,
+                    subject: tom,
+                    area,
+                },
+                Step::Unshare {
+                    phone: b,
+                    subject: tom,
+                    area,
+                    with: rosa,
+                },
+                sync(b, true),
+                sync(b2, true),
+                Step::AcceptKeeper {
+                    phone: b2,
+                    subject: tom,
+                },
+                Step::Write {
+                    phone: b2,
+                    subject: tom,
+                    area,
+                },
+                sync(b2, true),
+                sync(r, true),
+            ]),
             // The data gets another name over and over.
             _ => out.extend([
                 Step::Write {

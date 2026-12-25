@@ -1,7 +1,7 @@
 //! The steps of a run: what the people do, what the hostile server does,
 //! how a step is carried out, and the seeded generator that picks them.
 
-use lafamilia_core::{HealthArea, KeyTrust, MemberRole};
+use lafamilia_core::{HealthArea, HealthProblem, KeyTrust, MemberRole};
 use serde_json::json;
 
 use crate::hostile::{Actor, Attack, Swap, Victim};
@@ -151,6 +151,12 @@ pub enum Step {
         a: P,
         b: P,
     },
+    /// "Did they set these up?", answered yes for the vaults of the subject
+    /// that the phone refuses.
+    AcceptKeeper {
+        phone: P,
+        subject: u8,
+    },
     Forget {
         phone: P,
         subject: u8,
@@ -252,6 +258,7 @@ impl Step {
             | Self::Sync { phone, .. }
             | Self::BringBack { phone, .. }
             | Self::Accept { phone, .. }
+            | Self::AcceptKeeper { phone, .. }
             | Self::Forget { phone, .. }
             | Self::EraseStranded { phone, .. }
             | Self::Hostile { phone, .. }
@@ -604,6 +611,13 @@ impl Step {
                 let id = world.id(usize::from(person) % 4).to_owned();
                 accept(world, m, p, &id).await;
             }
+            Self::AcceptKeeper { phone, subject: s } => {
+                let Some(p) = phone_of(world, phone) else {
+                    return Ok(());
+                };
+                let id = world.id(usize::from(s) % world.people.len()).to_owned();
+                accept_keeper(world, m, p, &id).await;
+            }
             Self::Verify { a, b } => {
                 let (Some(pa), Some(pb)) = (phone_of(world, a), phone_of(world, b)) else {
                     return Ok(());
@@ -839,6 +853,48 @@ pub async fn accept(world: &World, m: &mut Model, p: usize, id: &str) {
             .map_or_else(|| shown.name.clone(), |x| x.name);
         m.accept(p, id, &name, key.clone(), true);
     }
+}
+
+/// The person answers the question the screen asks about the signer of the
+/// vaults that the phone refuses: after the keys of the people of the
+/// household that are new to the phone, which the members screen offers, yes.
+/// Returns whether anybody was accepted.
+pub async fn accept_keeper(world: &World, m: &mut Model, p: usize, subject: &str) -> bool {
+    let core = &world.phones[p].core;
+    let Ok(rows) = core.health_vaults() else {
+        return false;
+    };
+    if !rows
+        .iter()
+        .any(|v| v.person_id == subject && v.problem == Some(HealthProblem::Untrusted))
+    {
+        return false;
+    }
+    for member in core.health_members().unwrap_or_default() {
+        if member.trust == KeyTrust::New
+            && let Some(key) = member.key
+        {
+            let _ = core.health_accept_key(member.person_id, key);
+        }
+    }
+    let signers: std::collections::BTreeSet<String> = core
+        .health_vaults()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|v| v.person_id == subject)
+        .filter_map(|v| v.signer.map(|signer| signer.person_id))
+        .collect();
+    let mut any = false;
+    for keeper in signers {
+        if core
+            .health_accept_keeper(subject.to_owned(), keeper.clone())
+            .is_ok()
+        {
+            m.accept_keeper(p, subject, &keeper);
+            any = true;
+        }
+    }
+    any
 }
 
 fn write(world: &mut World, m: &mut Model, phone: P, s: u8, a: u8, times: usize) {

@@ -84,11 +84,25 @@ pub struct Added {
     pub at: u32,
 }
 
+/// A keeper that a person took for a keeper of a child's vaults on their own
+/// command (`health_accept_keeper`), as seen from one phone.
+pub struct Taken {
+    pub phone: usize,
+    pub subject: String,
+    pub keeper: String,
+    pub at: u32,
+}
+
 #[derive(Default)]
 pub struct Model {
     /// The number of the step that is being run.
     pub tick: u32,
     pub added: Vec<Added>,
+    /// Keepers the person accepted on a phone, to answer "did they set these
+    /// up?": what that phone seals afterwards may open with their key, and
+    /// only theirs (docs/security.md, "A keeper the person took on their
+    /// word").
+    pub taken: Vec<Taken>,
     /// What the person asked to share in this step, done or not: phone,
     /// subject, area and the person who is to be given the key. A share that
     /// the server refuses (`epoch`, after a restore that left the phone ahead)
@@ -549,6 +563,11 @@ impl Model {
             }
             let located = self.vault_place(world, &request.space);
             for person in &rec.out {
+                // The person took them for a keeper of this child's vaults
+                // before this was sealed.
+                if self.taken_by(phone, world.id(rec.subject), person, rec.at) {
+                    continue;
+                }
                 // Somebody given the vault again sees its whole past on
                 // purpose (health-vaults.md 2, "A new reader sees the whole
                 // vault, past included").
@@ -621,7 +640,10 @@ impl Model {
             }
         }
         for (person, key) in holders {
-            if rec.readers.contains(&person) || added(&person) {
+            if rec.readers.contains(&person)
+                || added(&person)
+                || self.taken_by(phone, subject, &person, rec.at)
+            {
                 continue;
             }
             if open_entry(&key, place, bytes).is_ok() {
@@ -857,6 +879,29 @@ impl Model {
     /// Whether the phone has shown this person before.
     pub fn accepted_by(&self, phone: usize, person: &str) -> bool {
         self.accepted.contains_key(&(phone, person.to_owned()))
+    }
+
+    /// The person on this phone took `keeper` for a keeper of the vaults of
+    /// `subject`, as `health_accept_keeper` does.
+    pub fn accept_keeper(&mut self, phone: usize, subject: &str, keeper: &str) {
+        self.taken.push(Taken {
+            phone,
+            subject: subject.to_owned(),
+            keeper: keeper.to_owned(),
+            at: self.tick,
+        });
+    }
+
+    /// Whether the phone took `person` for a keeper of the vaults of
+    /// `subject` before the step `at` (this one included): what it seals
+    /// then is meant for them too. Nobody else is excused by it.
+    fn taken_by(&self, phone: usize, subject: &str, person: &str, at: u32) -> bool {
+        self.taken.iter().any(|taken| {
+            taken.phone == phone
+                && taken.subject == subject
+                && taken.keeper == person
+                && taken.at <= at
+        })
     }
 
     /// The person accepted or checked this key on this phone.

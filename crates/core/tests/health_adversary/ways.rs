@@ -1,8 +1,9 @@
 //! NO DEAD END (5): with an honest server, a vault that shows a problem on a
 //! phone has a way out among the ones the app offers
 //! (`ui/health/Privacy.kt`): bring back, compare codes or accept the key,
-//! take somebody out, set the child up, erase what is stranded, delete from
-//! this phone. After a few rounds the area has no problem on that phone,
+//! say yes to "did they set these up?" (`health_accept_keeper`), take
+//! somebody out, set the child up, erase what is stranded, delete from this
+//! phone. After a few rounds the area has no problem on that phone,
 //! and the entries are still there. Deleting from this phone may lose what
 //! only that phone had, but the area must be usable afterwards.
 
@@ -25,6 +26,7 @@ const SHOWN: [HealthProblem; 5] = [
 enum Way {
     BringBack,
     Accept,
+    AcceptKeeper,
     TakeOut,
     SetUpChild,
     EraseStranded,
@@ -32,9 +34,11 @@ enum Way {
     ForgetWithPerson,
 }
 
-const WAYS: [Way; 7] = [
+// The harmless question comes before every way that deletes.
+const WAYS: [Way; 8] = [
     Way::BringBack,
     Way::Accept,
+    Way::AcceptKeeper,
     Way::TakeOut,
     Way::SetUpChild,
     Way::EraseStranded,
@@ -89,7 +93,7 @@ async fn settle(world: &World) {
 }
 
 /// Does the way apply, as the app offers it? Then does it.
-async fn apply(world: &World, p: usize, subject: &str, way: Way) -> Option<String> {
+async fn apply(world: &World, m: &mut Model, p: usize, subject: &str, way: Way) -> Option<String> {
     let ph = &world.phones[p];
     let core = &ph.core;
     let rows = core.health_vaults().ok()?;
@@ -116,6 +120,12 @@ async fn apply(world: &World, p: usize, subject: &str, way: Way) -> Option<Strin
                     .iter()
                     .any(|v| v.problem == Some(HealthProblem::KeyChanged))
             {
+                return None;
+            }
+            Ok(())
+        }
+        Way::AcceptKeeper => {
+            if !crate::steps::accept_keeper(world, m, p, subject).await {
                 return None;
             }
             Ok(())
@@ -194,7 +204,10 @@ async fn apply(world: &World, p: usize, subject: &str, way: Way) -> Option<Strin
                 .await
         }
         Way::EraseStranded => {
-            if !matches!(ph.person, ROSA | ALMA) || !mine.iter().any(|v| v.stranded || v.erasable) {
+            // Every guardian is offered what the phone refuses (`erasable`);
+            // vaults that nobody keeps any more only to an admin.
+            let admin = matches!(ph.person, ROSA | ALMA);
+            if !mine.iter().any(|v| v.erasable || (admin && v.stranded)) {
                 return None;
             }
             core.health_erase_stranded(subject.to_owned()).await
@@ -276,8 +289,8 @@ async fn usable(world: &World, m: &Model, p: usize, subject: &str, before: &Rows
 }
 
 /// The way of taking the readers out and bringing back what is lost.
-pub async fn take_out(world: &World, p: usize, subject: &str) {
-    let _ = apply(world, p, subject, Way::TakeOut).await;
+pub async fn take_out(world: &World, m: &mut Model, p: usize, subject: &str) {
+    let _ = apply(world, m, p, subject, Way::TakeOut).await;
 }
 
 /// Looks at every phone of the finished game.
@@ -304,11 +317,28 @@ pub async fn check(world: &World, m: &mut Model) -> Result<(), Violation> {
             if before.is_empty() {
                 continue;
             }
+            if std::env::var("LAFAMILIA_ADVERSARY_TRACE").is_ok() {
+                let rows = world.phones[p].core.health_vaults().unwrap_or_default();
+                let rows: Vec<_> = rows
+                    .iter()
+                    .filter(|v| v.person_id == subject)
+                    .map(|v| {
+                        (
+                            v.area,
+                            v.problem,
+                            v.can_write,
+                            v.erasable,
+                            v.signer.is_some(),
+                        )
+                    })
+                    .collect();
+                eprintln!("   before on {}: {rows:?}", crate::model::who(world, p));
+            }
             let entries = kept(m, world, p, &subject);
             let mut tried: Vec<String> = Vec::new();
             let mut free = false;
             for way in WAYS {
-                let Some(result) = apply(world, p, &subject, way).await else {
+                let Some(result) = apply(world, m, p, &subject, way).await else {
                     continue;
                 };
                 settle(world).await;
