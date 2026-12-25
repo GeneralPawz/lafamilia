@@ -168,6 +168,8 @@ pub struct Hostile {
     pub keys: Mutex<Vec<(String, u32, u8)>>,
     /// Vaults it made up: id to (subject, area).
     pub made_up: Mutex<HashMap<String, (String, u8)>>,
+    /// In whose name it made them up: id to the person who signed.
+    pub signers: Mutex<HashMap<String, String>>,
     /// Identities of people who started over, with the person's index.
     pub stolen: Mutex<Vec<(usize, [u8; 32])>>,
     /// What each person was last shown of each vault, erased ones included:
@@ -186,6 +188,7 @@ impl Hostile {
             evil: [0xee; 32],
             keys: Mutex::default(),
             made_up: Mutex::default(),
+            signers: Mutex::default(),
             stolen: Mutex::default(),
             archive: Mutex::default(),
             signed: Mutex::default(),
@@ -432,6 +435,11 @@ impl Gate {
                             .vaults
                             .push(made_up(&id, subject, *area, signer, victim, &key));
                         hostile.learn(&id, 1, *seed);
+                        hostile
+                            .signers
+                            .lock()
+                            .unwrap()
+                            .insert(id.clone(), signer.id.clone());
                         hostile
                             .made_up
                             .lock()

@@ -665,6 +665,22 @@ impl Model {
         Ok(())
     }
 
+    /// Whether the person made the vault themself, or the hostile server did
+    /// in their name: they hold its key from the start, and a grant gives them
+    /// nothing. An area that was erased may be made anew by whoever still
+    /// looks after the child (docs/security.md, "Guardians are equals").
+    fn made_by(&self, world: &World, vault: &str, person: &str) -> bool {
+        world.hostile.made_up.lock().unwrap().contains_key(vault)
+            && world
+                .hostile
+                .signers
+                .lock()
+                .unwrap()
+                .get(vault)
+                .map(String::as_str)
+                == Some(person)
+    }
+
     fn check_grants(
         &self,
         world: &World,
@@ -736,6 +752,7 @@ impl Model {
                     .out
                     .get(&(phone, subject, area))
                     .is_some_and(|out| out.contains(&grant.person_id))
+                && !self.made_by(world, vault, &grant.person_id)
                 && !self
                     .sharing
                     .contains(&(phone, subject, area, grant.person_id.clone()))

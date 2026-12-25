@@ -84,6 +84,10 @@ run it whom you would also hand your family calendar to.
 - **Guardians are equals.** Any keeper of a vault can take another out of
   it. A former reader, who holds the old keys, can forge entries for the
   epochs they could read if the server helps.
+  That goes for an area that was erased, too: whoever still looks after the
+  child in another area may make it anew, also somebody who had been taken
+  out of the erased one. They are listed among its readers then. Who is to
+  see nothing of a child any more is taken out of every area.
 - **A recovery sheet that was replaced** still opens an older box that
   somebody kept, such as a backup of the server, and with it everything
   written since. Only starting over closes that. A guardian who starts over
