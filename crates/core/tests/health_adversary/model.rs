@@ -25,14 +25,16 @@ pub fn area_no(area: HealthArea) -> u8 {
         HealthArea::Illness => 2,
         HealthArea::Cycle => 3,
         HealthArea::CycleForecast => 4,
+        HealthArea::Migraine => 5,
     }
 }
 
-pub const AREAS: [HealthArea; 4] = [
+pub const AREAS: [HealthArea; 5] = [
     HealthArea::Fitness,
     HealthArea::Illness,
     HealthArea::Cycle,
     HealthArea::CycleForecast,
+    HealthArea::Migraine,
 ];
 
 #[derive(Debug, Clone)]

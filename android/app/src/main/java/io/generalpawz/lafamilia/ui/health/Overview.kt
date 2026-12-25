@@ -108,7 +108,7 @@ fun HealthOverview(scope: Scope, open: HealthState.Unlocked) {
                 shape = groupShape(2, 3), leading = { Badge(areaIcon(HealthArea.CYCLE)) }, onClick = { scope.nav.open("health_cycle") }, modifier = Modifier.padding(top = 3.dp),
             )
         }
-        val others = vaults.filter { it.personId != me && it.area != null && it.problem != HealthProblem.NOT_ALLOWED }.groupBy { it.personId }.toList()
+        val others = vaults.filter { it.personId != me && it.area != null && it.area != HealthArea.MIGRAINE && it.problem != HealthProblem.NOT_ALLOWED }.groupBy { it.personId }.toList()
         if (others.isNotEmpty()) section(shared)
         group(others, key = { it.first }) { (person, theirs), shape ->
             val seen = theirs.mapNotNull { it.area }.map { if (it == HealthArea.CYCLE_FORECAST) HealthArea.CYCLE else it }.distinct().sorted()

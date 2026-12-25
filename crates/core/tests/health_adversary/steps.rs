@@ -204,7 +204,7 @@ pub enum Step {
 }
 
 fn area(a: u8) -> HealthArea {
-    AREAS[usize::from(a) % 4]
+    AREAS[usize::from(a) % AREAS.len()]
 }
 
 fn subject(world: &World, s: u8) -> String {

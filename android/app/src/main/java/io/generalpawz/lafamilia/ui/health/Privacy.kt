@@ -73,6 +73,7 @@ internal fun areaName(area: HealthArea): String = stringResource(
         HealthArea.FITNESS -> R.string.nav_health_fitness
         HealthArea.ILLNESS -> R.string.nav_health_illness
         HealthArea.CYCLE, HealthArea.CYCLE_FORECAST -> R.string.nav_health_cycle
+        HealthArea.MIGRAINE -> R.string.nav_health_migraine
     },
 )
 
@@ -80,6 +81,7 @@ internal fun areaIcon(area: HealthArea): ImageVector = when (area) {
     HealthArea.FITNESS -> Icons.Filled.FitnessCenter
     HealthArea.ILLNESS -> Icons.Filled.Healing
     HealthArea.CYCLE, HealthArea.CYCLE_FORECAST -> Icons.Filled.WaterDrop
+    HealthArea.MIGRAINE -> Icons.Filled.Healing
 }
 
 /** How much of an area somebody sees. */

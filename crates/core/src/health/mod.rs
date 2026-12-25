@@ -110,14 +110,16 @@ pub enum HealthArea {
     Illness,
     Cycle,
     CycleForecast,
+    Migraine,
 }
 
 impl HealthArea {
-    pub(crate) const ALL: [Self; 4] = [
+    pub(crate) const ALL: [Self; 5] = [
         Self::Fitness,
         Self::Illness,
         Self::Cycle,
         Self::CycleForecast,
+        Self::Migraine,
     ];
 
     pub(crate) fn code(self) -> u8 {
@@ -126,6 +128,7 @@ impl HealthArea {
             Self::Illness => 2,
             Self::Cycle => 3,
             Self::CycleForecast => 4,
+            Self::Migraine => 5,
         }
     }
 

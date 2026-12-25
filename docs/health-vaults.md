@@ -76,6 +76,8 @@ This changes ADR 4's wording, not its intent.
 ### What still leaks
 Time of each edit, device, author, number of records, deletions, coarse size, who holds grants and who looks after whose vault. Someone patient could guess which vault is the cycle vault from its rhythm.
 
+The migraine vault of somebody who used health before that area existed is made alone, at the next unlocked refresh, so the server can tell which vault it is and roughly when attacks are written, never what. This is accepted: the only way round it is to give up a vault of its own, and a spare that is never written to gives itself away.
+
 ## 2. Keys and flows
 
 ```text
@@ -101,7 +103,7 @@ Rule 6 (the signers) starts after the last roster that was signed with a key pin
 **Which vault is written to.** Of the vaults of one person and area the first is the vault, and a second one is not trusted (`Untrusted`). First comes one that this person signed themself, then the order the vaults were accepted in. Of those the phone signed itself, one that the server still lists comes before one it lost (`Missing`), unless what is lost could not be copied into it: then the lost one stays the vault, what is written waits in it, and the listed one is shown as `MoreReaders` (see `health_restore_vaults`; taking the readers out of it with `health_unshare` works on it, after which the lost one is brought back). The area comes from the grant, or from what the phone kept when the vault did not open, and from the memory of a vault, which keeps it once it has opened. A vault that this person keeps by that memory and that is neither listed nor held (the phone was linked to another one that knew it) is kept as a vault that is only remembered: shown as `Missing`, without a copy, and holding its area, so that a vault somebody else signed is shown as a second vault of that area and not used. A memory from before the area was kept has none, and holds nothing.
 
 ### Areas
-`1` fitness, `2` illness, `3` cycle, `4` cycle forecast. The area is inside the grant's plaintext, so the server never sees it. All four vaults are made together at set-up, in random order, so their existence says nothing.
+`1` fitness, `2` illness, `3` cycle, `4` cycle forecast, `5` migraine. The area is inside the grant's plaintext, so the server never sees it. All five vaults are made together at set-up, in random order, so their existence says nothing.
 
 ### Who may write
 - The keepers named in the newest roster: normally the person alone; for a child, the guardians who set the vaults up or were added.
@@ -138,7 +140,7 @@ Rule 6 (the signers) starts after the last roster that was signed with a key pin
 ### Set-up (first use only)
 1. Reuse the identity in SecureStore if it belongs to this person, else generate one and store it **first**.
 2. Generate a recovery key, seal the identity box, `POST /v1/keys`. On 409 `keys_exist`, remove an identity made in step 1 and return `AlreadySetUp`.
-3. Make the four vaults at epoch 1, each with a roster naming oneself as keeper (skipped if own role is `child`).
+3. Make the five vaults at epoch 1, each with a roster naming oneself as keeper (skipped if own role is `child`).
 4. Return the recovery text. Once the keys are on the server, a later failure does not hide the text: it is returned, and the next refresh makes any vault still missing. If the app dies here nothing is lost: `health_new_recovery_key` makes a new one from any unlocked phone and replaces the box.
 
 Set-up, refresh, unlock and sync run one after the other where they touch the same state: the screen asking `health_state()` never disturbs a step in progress, and a listing fetched before a change is not stored after it.
@@ -356,7 +358,7 @@ pub enum HealthState {
   Locked,
   Unlocked { recovery_confirmed: bool },
 }
-pub enum HealthArea { Fitness, Illness, Cycle, CycleForecast }
+pub enum HealthArea { Fitness, Illness, Cycle, CycleForecast, Migraine }
 pub enum KeyTrust { NoKeys, New, Unverified, Verified, Changed }
 pub enum HealthProblem { Locked, NotSetUp, AlreadySetUp, NoKeys, WrongRecoveryKey, KeyChanged, KeyMismatch,
                        LinkExpired, NotAllowed, Unreadable, WentBack, Missing, Untrusted, MoreReaders }
@@ -417,6 +419,10 @@ All live in the vault. Integers for units, days as `YYYY-MM-DD`, moments as mill
 | Cycle | `cycle_day` | `day`, `flow` 0–4, `symptoms` [ids], `mood` 1–5, `centi`, `lh`, `pregnancy` (`positive`, `negative`), `note` |
 | | `cycle_settings` | `enabled` |
 | Forecast | `cycle_forecast` | `last_start`, `typical`, `shortest`, `longest`, `period_days` |
+| Migraine | `migraine_settings` | `enabled`, `since`, `saved` |
+| | `migraine_attack` | `start`, `end` (0: not said), `end_unknown`, `sign`, `saved`, `zone`, `joined` [ids], `type`, `pain`, `side`, `aura`, `nausea`, `light`, `sound`, `triggers` [ids], `note` |
+| | `migraine_medicine` | `name`, `dose`, `counts` |
+| | `migraine_dose` | `medicine` (or `""`), `name`, `dose`, `counts`, `at`, `zone`, `by`, `effect` |
 
 - Two `cycle_day` records for one day (phones apart) are merged when read; for each field the later record wins.
 - `intake` is append-only. Two intakes for one dose are **both** shown, because a double dose matters.

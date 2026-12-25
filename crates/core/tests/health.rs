@@ -1476,6 +1476,16 @@ async fn only_ciphertext_arrives() {
             ["cycle_day", "cycle_settings"].as_slice(),
         ),
         (HealthArea::CycleForecast, ["cycle_forecast"].as_slice()),
+        (
+            HealthArea::Migraine,
+            [
+                "migraine_settings",
+                "migraine_attack",
+                "migraine_medicine",
+                "migraine_dose",
+            ]
+            .as_slice(),
+        ),
     ];
     let mut markers = Vec::new();
     for (area, list) in kinds {
@@ -2144,6 +2154,7 @@ async fn a_managed_child_cannot_be_removed_while_their_vaults_exist() {
         HealthArea::Illness,
         HealthArea::Cycle,
         HealthArea::CycleForecast,
+        HealthArea::Migraine,
     ] {
         rosa.core
             .health_delete_vault(tom.clone(), area)
@@ -3804,8 +3815,8 @@ async fn setting_up_again_after_a_restore_leads_to_the_old_vaults_and_restoring_
     rosa.core.health_restore_vaults(me.clone()).await.unwrap();
     assert_eq!(
         listed(&family, &rosa).await.len(),
-        4,
-        "all four are there again"
+        5,
+        "all five are there again"
     );
     assert_eq!(shown(&rosa, HealthArea::Illness, &me).problem, None);
     rosa.sync().await;
@@ -4282,7 +4293,86 @@ async fn an_erased_area_is_made_again() {
             .iter()
             .filter(|v| v.person_id == me)
             .count(),
-        4
+        5
+    );
+}
+
+/// A person set up before the migraine area existed has four vaults: the
+/// fifth is made at the next unlocked refresh, and nothing else is touched.
+#[tokio::test]
+async fn a_person_without_the_migraine_vault_gets_it_at_the_next_refresh() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let fitness = rosa.vault(&me, HealthArea::Fitness);
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Migraine)
+        .await
+        .unwrap();
+    assert_eq!(listed(&family, &rosa).await.len(), 4);
+    rosa.core.health_refresh().await.unwrap();
+    rosa.sync().await;
+    rosa.core.health_refresh().await.unwrap();
+    assert!(rosa.vault(&me, HealthArea::Migraine).can_write);
+    assert_eq!(listed(&family, &rosa).await.len(), 5);
+    assert_eq!(rosa.vault(&me, HealthArea::Fitness).id, fitness.id);
+}
+
+/// Two phones that refresh at once make one vault, not two.
+#[tokio::test]
+async fn two_phones_refreshing_at_once_make_one_migraine_vault() {
+    let (family, rosa) = Family::start().await;
+    rosa.set_up().await;
+    let me = rosa.id();
+    let two = linked(&family, &rosa).await;
+    two.sync().await;
+    rosa.core
+        .health_delete_vault(me.clone(), HealthArea::Migraine)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(rosa.core.health_refresh(), two.core.health_refresh());
+    a.unwrap();
+    b.unwrap();
+    rosa.sync().await;
+    two.sync().await;
+    rosa.core.health_refresh().await.unwrap();
+    two.core.health_refresh().await.unwrap();
+    assert_eq!(listed(&family, &rosa).await.len(), 5);
+    assert_eq!(
+        rosa.vault(&me, HealthArea::Migraine).id,
+        two.vault(&me, HealthArea::Migraine).id
+    );
+}
+
+/// Sharing the cycle diary does not open the migraine diary, nor the other
+/// way round: each area has its own vault and its own readers.
+#[tokio::test]
+async fn sharing_cycle_does_not_open_migraine_and_the_other_way_round() {
+    let (_family, rosa, ben) = rosa_and_ben().await;
+    let (rosa_id, ben_id) = (rosa.id(), ben.id());
+    rosa.core
+        .health_share(rosa_id.clone(), HealthArea::Cycle, ben_id.clone())
+        .await
+        .unwrap();
+    ben.sync().await;
+    assert!(ben.core.vault_of(&rosa_id, HealthArea::Cycle).is_ok());
+    assert_eq!(
+        problem_of(ben.core.vault_of(&rosa_id, HealthArea::Migraine)),
+        HealthProblem::NotAllowed
+    );
+    rosa.core
+        .health_unshare(rosa_id.clone(), HealthArea::Cycle, ben_id.clone())
+        .await
+        .unwrap();
+    rosa.core
+        .health_share(rosa_id.clone(), HealthArea::Migraine, ben_id.clone())
+        .await
+        .unwrap();
+    ben.sync().await;
+    assert!(ben.core.vault_of(&rosa_id, HealthArea::Migraine).is_ok());
+    assert_eq!(
+        problem_of(ben.core.vault_of(&rosa_id, HealthArea::Cycle)),
+        HealthProblem::NotAllowed
     );
 }
 
@@ -4468,7 +4558,7 @@ async fn a_garbled_grant_taken_while_locked_does_not_cost_the_key() {
             .into_iter()
             .map(|(area, problem)| (area.is_some(), problem))
             .collect::<Vec<_>>(),
-        vec![(true, Some(HealthProblem::Unreadable)); 4]
+        vec![(true, Some(HealthProblem::Unreadable)); 5]
     );
     // The key is on disk, too.
     let restarted = rosa.phone.start();
@@ -4642,7 +4732,7 @@ async fn a_child_who_becomes_a_teen_can_use_their_own_vaults() {
         .unwrap();
     kid.sync().await;
     kid.core.health_refresh().await.unwrap();
-    assert_eq!(listed(&family, &kid).await.len(), 5);
+    assert_eq!(listed(&family, &kid).await.len(), 6);
     assert!(kid.vault(&k, ILL).can_write, "their own diary is the vault");
 }
 
@@ -4863,7 +4953,7 @@ async fn an_area_erased_on_one_phone_does_not_split_the_two_phones() {
     );
     assert_eq!(
         listed(&family, &rosa).await.len(),
-        4,
+        5,
         "nothing was made beside it"
     );
     // Copying again changes nothing.
@@ -4892,18 +4982,18 @@ async fn a_childs_lost_vault_is_not_copied_into_a_listed_vault_that_is_the_secon
         .await
         .unwrap();
     rosa.core.health_refresh().await.unwrap();
-    assert_eq!(problems_of(&rosa, &tom).len(), 8, "four lost, four new");
+    assert_eq!(problems_of(&rosa, &tom).len(), 10, "five lost, five new");
     assert_eq!(
         problem_of(rosa.core.health_restore_vaults(tom.clone()).await),
         HealthProblem::Untrusted
     );
-    assert_eq!(problems_of(&rosa, &tom).len(), 8, "nothing was let go of");
+    assert_eq!(problems_of(&rosa, &tom).len(), 10, "nothing was let go of");
     assert_eq!(rosa.vault(&tom, ILL).id, old.id);
     assert_eq!(rosa.notes(&old), set(&["before the loss"]));
-    assert_eq!(listed(&family, &ben).await.len(), 4, "nothing was made");
+    assert_eq!(listed(&family, &ben).await.len(), 5, "nothing was made");
     // Letting go is the way out, and it is the person's.
     rosa.core.health_forget_vaults(tom.clone()).await.unwrap();
-    assert_eq!(problems_of(&rosa, &tom).len(), 4);
+    assert_eq!(problems_of(&rosa, &tom).len(), 5);
 }
 
 /// A reader who has left the household does not keep the other areas from
@@ -4927,7 +5017,7 @@ async fn bringing_back_goes_on_when_a_reader_has_left_meanwhile() {
         .unwrap();
     rosa.core.health_refresh().await.unwrap();
     rosa.core.health_restore_vaults(me.clone()).await.unwrap();
-    assert_eq!(listed(&family, &rosa).await.len(), 4);
+    assert_eq!(listed(&family, &rosa).await.len(), 5);
     rosa.sync().await;
     rosa.core.health_refresh().await.unwrap();
     let fitness = shown(&rosa, HealthArea::Fitness, &me);
@@ -4965,7 +5055,7 @@ async fn a_reader_can_be_taken_out_of_a_vault_the_server_lost() {
     );
     rosa.core.health_restore_vaults(me.clone()).await.unwrap();
     assert_eq!(listed(&family, &ben).await.len(), 0, "Ben holds nothing");
-    assert_eq!(listed(&family, &rosa).await.len(), 4);
+    assert_eq!(listed(&family, &rosa).await.len(), 5);
     assert!(shown(&rosa, HealthArea::Fitness, &me).readers.is_empty());
 }
 
@@ -5123,7 +5213,7 @@ async fn an_erased_area_of_a_child_is_made_again() {
         .await
         .unwrap();
     assert!(rosa.core.vault_of(&tom, ILL).unwrap().can_write);
-    assert_eq!(problems_of(&rosa, &tom).len(), 4);
+    assert_eq!(problems_of(&rosa, &tom).len(), 5);
     assert_eq!(
         problem_of(
             rosa.core
@@ -5994,16 +6084,16 @@ async fn an_admin_who_reads_stranded_vaults_sets_the_child_up_and_erases_them() 
     assert!(rosa.core.vault_of(&max, ILL).unwrap().can_write);
     assert_eq!(
         problems_of(&rosa, &max).len(),
-        5,
-        "one stranded she reads, four new"
+        6,
+        "one stranded she reads, five new"
     );
     assert_eq!(
         problem_of(ben.core.health_erase_stranded(max.clone()).await),
         HealthProblem::NotAllowed
     );
     rosa.core.health_erase_stranded(max.clone()).await.unwrap();
-    assert_eq!(problems_of(&rosa, &max).len(), 4);
-    assert_eq!(listed(&family, &rosa).await.len(), 8, "hers and Max's");
+    assert_eq!(problems_of(&rosa, &max).len(), 5);
+    assert_eq!(listed(&family, &rosa).await.len(), 10, "hers and Max's");
     assert!(rosa.core.vault_of(&max, ILL).unwrap().can_write);
     // Nothing is left to erase.
     assert!(
@@ -6820,7 +6910,7 @@ async fn after_a_total_loss_the_other_parents_set_up_is_taken_when_the_old_copy_
             .filter(|v| v.person_id == max && v.problem == Some(HealthProblem::Untrusted))
             .count()
     };
-    assert_eq!(refused(&rosa), 4, "the new ones are not used");
+    assert_eq!(refused(&rosa), 5, "the new ones are not used");
     assert_eq!(rosa.vault(&max, ILL).id, old.id);
     // The person forgets whom they trusted, as the app asks first: the old
     // copy stays, and so does what is in it.
