@@ -234,7 +234,7 @@ class PlanTest {
     private fun assertReachable(corners: Int, buttons: List<String>) {
         val least = (48 * density).roundToInt() - 2
         val orb = see(By.desc("Menü")).visibleBounds
-        val under = buttons.mapNotNull { device.findObject(By.text(it)) }.map { it.visibleBounds }
+        val under = buttons.map { see(By.text(it)).visibleBounds }
         for (i in 1..corners) {
             val bounds = see(By.desc("Ecke $i")).visibleBounds
             assertTrue("corner $i is given ${bounds.width()} × ${bounds.height()} px, less than 48 dp, or cut off", bounds.width() >= least && bounds.height() >= least)
@@ -308,6 +308,11 @@ class PlanTest {
     @Test
     fun p3_aWallAndACornerPulledChangeTheSize() {
         openPlan()
+        // Flur is narrower on this plan than a thumb reaches to both sides: a touch in its middle is Flur all the same.
+        val flur = room("Flur")
+        frame("Flur").let { device.click(it.x((flur.left() + flur.right()) / 2), it.y(flur.bottom() - 60)) }
+        see(By.text("Möbel"))
+        see(By.text("Flur"))
         // A wall: the right wall of Wohnen, a metre outwards.
         select("Wohnen")
         assertReachable(corners = 4, buttons = listOf("Möbel", "Eigenschaften", "Inhalt"))
@@ -326,12 +331,10 @@ class PlanTest {
         assertEquals((wider.right() - wider.left()) * (wider.bottom() - wider.top()) / 10_000.0, wider.area, 0.01)
         assertTrue(wider.area > before.area)
 
-        // A corner: the bottom right one of Wohnen, taken hold of 18 dp above it, a thumb's breadth, and pulled down.
-        // (Flur, 150 cm wide, is less on this plan than a thumb's reach on each side of its walls: its floor cannot be
-        // taken hold of without taking hold of a wall.)
+        // A corner: the bottom right one of Wohnen, taken hold of 23 dp above it, a thumb's breadth, and pulled down.
         val frameNow = frame("Wohnen")
         val corner = see(By.desc("Ecke 3")).visibleBounds
-        val grip = Point(corner.centerX(), corner.centerY() - (18 * density).roundToInt())
+        val grip = Point(corner.centerX(), corner.centerY() - (23 * density).roundToInt())
         shot("p3-corner-handle")
         drag(grip, Point(grip.x, grip.y + (131 * frameNow.scale).roundToInt()))
         until("the corner has moved") { room("Wohnen").bottom() > wider.bottom() }
@@ -384,6 +387,7 @@ class PlanTest {
         assertEquals(120, window.width)
         press(By.text("Breiter"))
         until("the window is wider") { room("Wohnen").openings.first { it.kind == OpeningType.WINDOW }.width == 130 }
+        SystemClock.sleep(1_500)
         shot("p4-window")
 
         // A bed, which comes to the middle of the room, turns by 45 degrees a tap, and is dragged.
@@ -400,6 +404,7 @@ class PlanTest {
             press(By.text("Drehen"))
             until("the bed is turned to $turned") { room("Wohnen").furniture.single().turn == turned }
         }
+        SystemClock.sleep(1_500)
         shot("p4-bed-turned")
         val centre = see(By.desc("Doppelbett")).visibleCenter
         drag(Point(centre.x, centre.y), Point(centre.x + (90 * frame.scale).roundToInt(), centre.y + (60 * frame.scale).roundToInt()))
@@ -415,12 +420,14 @@ class PlanTest {
         tapPlan(frame, doorSpot.at, wohnen.top())
         press(By.text("Löschen"))
         until("the door is gone") { room("Wohnen").openings.none { it.kind == OpeningType.DOOR } }
+        SystemClock.sleep(1_500)
         shot("p4-door-deleted")
         press(By.text("Rückgängig"))
         until("the door is back") { room("Wohnen").openings.count { it.kind == OpeningType.DOOR } == 1 }
         assertEquals(doorSpot.id, room("Wohnen").openings.first { it.kind == OpeningType.DOOR }.id)
         assertEquals("the bed and the window stayed", 1 to 2, room("Wohnen").furniture.size to room("Wohnen").openings.size)
-        SystemClock.sleep(600)
+        see(By.descStartsWith("Tür"))
+        SystemClock.sleep(1_500)
         shot("p4-door-back")
     }
 
@@ -450,8 +457,7 @@ class PlanTest {
 
         // The 3D view of the home without a mark first: nothing in it is the signal colour.
         open("home_view_3d")
-        SystemClock.sleep(7_000)
-        val plain = orange(picture("p5-3d-plain"))
+        val plain = orange(drawn("p5-3d-plain"))
 
         // And the search: the word, the row, the way into the home.
         open("inventory_search")
@@ -463,8 +469,7 @@ class PlanTest {
         steady("show it in the home") { scrollTo("Im Zuhause zeigen").click() }
         see(By.text("Fertig"))
         see(text(THING))
-        SystemClock.sleep(7_000)
-        val view = picture("p5-3d-marked")
+        val view = drawn("p5-3d-marked")
         val marked = orange(view)
         note("signal colour: $plain pixels without a mark, $marked with it")
         assertTrue("the marker is not in the picture: $marked pixels of the signal colour", marked >= 300)
@@ -486,6 +491,28 @@ class PlanTest {
      * How many pixels of the 3D view's middle are the marker's orange, which the light turns to a clear
      * yellow-orange: the floors and the wood are as brown as they are dark.
      */
+    /** A picture with a home in it: a slow phone shows the empty page for a while. */
+    private fun drawn(name: String): Bitmap {
+        val end = SystemClock.elapsedRealtime() + 60_000
+        while (true) {
+            SystemClock.sleep(3_000)
+            val seen = picture(name)
+            val ground = seen.getPixel(4, seen.height / 2)
+            var other = 0
+            var all = 0
+            for (y in seen.height / 4 until seen.height * 3 / 4 step 9) for (x in 0 until seen.width step 9) {
+                all++
+                if (seen.getPixel(x, y) != ground) other++
+            }
+            if (other > all / 10) {
+                // The last of a few pictures that are drawn one after the other.
+                SystemClock.sleep(2_000)
+                return picture(name)
+            }
+            assertTrue("no home is drawn in $name", SystemClock.elapsedRealtime() < end)
+        }
+    }
+
     private fun orange(picture: Bitmap): Int {
         var count = 0
         val hsv = FloatArray(3)

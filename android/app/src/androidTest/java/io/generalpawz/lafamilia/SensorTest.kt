@@ -174,10 +174,12 @@ class SensorTest : Phone() {
             dumpScreen("j-no-dialog")
             throw AssertionError("Android's question about Health Connect did not come")
         }
-        shot("j2-refused")
         // The app comes back, offers the same again and has taken nothing.
         scrollTo(text("Uhr, Waage"))
-        see(text("aus Health Connect"))
+        // It says what happened, and the row leads to where it can be changed.
+        see(text("Du hast nichts freigegeben"))
+        SystemClock.sleep(1_000)
+        shot("j2-refused")
         assertTrue("something was imported without a yes: ${imported()}", imported().let { it.workouts.isEmpty() && it.weights.isEmpty() && it.sleeps.isEmpty() && it.steps.isEmpty() })
         // And the page that Android links to from its question says what happens to the data.
         // Found the way Health Connect finds it: by the action alone, which asks no category.
@@ -186,6 +188,7 @@ class SensorTest : Phone() {
         assertNotNull("Health Connect would find no page of the app that says why", reason)
         context.startActivity(Intent(ask).setClassName(reason!!.activityInfo.packageName, reason.activityInfo.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         see(text("schreibt nichts in Health Connect"))
+        SystemClock.sleep(1_500)
         shot("j3-reason")
     }
 
@@ -277,12 +280,13 @@ class SensorTest : Phone() {
         context.startActivity(
             Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
-        shot("share-menu-${System.currentTimeMillis() % 100_000}")
         val target = device.wait(Until.findObject(By.text(Pattern.compile("Recipe to La Familia|Rezept nach La Familia"))), 20_000)
         if (target == null) {
             dumpScreen("share-no-target")
             throw AssertionError("the share menu does not list the app")
         }
+        SystemClock.sleep(1_000)
+        shot("share-menu-${System.currentTimeMillis() % 100_000}")
         target.click()
     }
 

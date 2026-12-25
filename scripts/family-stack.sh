@@ -31,6 +31,8 @@ fail() { echo "$1" >&2; exit 1; }
 
 up() {
   [ -x "$binary" ] || fail "no server at $binary: run cargo build -p lafamilia-server"
+  # One that still runs would keep the port, and its files would go under it.
+  down
   ip addr show dev lo | grep -q "inet $address/" || sudo ip addr add "$address/32" dev lo
   rm -rf "$dir"
   mkdir -p "$dir/data"

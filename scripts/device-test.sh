@@ -12,6 +12,9 @@ cd "$(dirname "$0")/.."
 out="${1:-target/device}"
 adb="${ADB:-adb}"
 id=io.generalpawz.lafamilia.dev
+in=io.generalpawz.lafamilia
+# Every class with the demo family; the real app has a run of its own below.
+tests="$in.DeviceTest,$in.PlanTest,$in.SensorTest,$in.WidgetTest"
 mkdir -p "$out"
 
 if [ -z "${LAFAMILIA_DEVICE_TEST_ANYWHERE:-}" ] && ! "$adb" shell getprop ro.kernel.qemu | grep -q 1; then
@@ -27,7 +30,7 @@ fi
 for kind in EXERCISE STEPS WEIGHT SLEEP; do
   for way in READ WRITE; do "$adb" shell pm revoke "$id" "android.permission.health.${way}_$kind" || true; done
 done
-"$adb" shell rm -rf /data/local/tmp/lafamilia-shots /data/local/tmp/film
+"$adb" shell rm -rf /data/local/tmp/lafamilia-shots /data/local/tmp/film /data/local/tmp/lafamilia-real-app
 "$adb" shell mkdir -p /data/local/tmp/film
 "$adb" logcat -c || true
 
@@ -35,7 +38,7 @@ done
 ( n=10; while "$adb" shell "screenrecord --size 540x1200 --bit-rate 3000000 --time-limit 170 /data/local/tmp/film/$n.mp4"; do n=$((n + 1)); done ) >/dev/null 2>&1 &
 film=$!
 
-"$adb" shell am instrument -w -r -e class "${LAFAMILIA_DEVICE_TESTS:-io.generalpawz.lafamilia.DeviceTest}" "$id.test/io.generalpawz.lafamilia.DemoRunner" | tee "$out/instrument.txt"
+"$adb" shell am instrument -w -r -e class "${LAFAMILIA_DEVICE_TESTS:-$tests}" "$id.test/io.generalpawz.lafamilia.DemoRunner" | tee "$out/instrument.txt"
 
 family=0
 if [ -n "${LAFAMILIA_FAMILY_SERVER:-}" ]; then
@@ -68,7 +71,8 @@ kill "$film" 2>/dev/null || true
 words=0
 if [ -n "${LAFAMILIA_FAMILY_SERVER:-}" ]; then
   sed -n 's/.*LaFamiliaWords[^:]*: //p' "$out/words-log.txt" | grep -E "^(clear|hidden) " > "$out/words.txt" || true
-  if [ -s "$out/words.txt" ] && scripts/family-stack.sh look "$out/words.txt" | tee "$out/server-files.txt"; then words=1; fi
+  # Both kinds, or the search would prove nothing.
+  if grep -q "^clear " "$out/words.txt" && grep -q "^hidden " "$out/words.txt" && scripts/family-stack.sh look "$out/words.txt" | tee "$out/server-files.txt"; then words=1; fi
 fi
 
 # `am instrument` succeeds whatever the tests say.

@@ -256,8 +256,12 @@ class DeviceTest : Phone() {
             shell("locksettings clear --old $PIN")
             shell("wm dismiss-keyguard")
         }
-        SystemClock.sleep(1_000)
-        device.openNotification()
+        // The lock screen takes its time to go, and a shade that is opened meanwhile closes with it.
+        var tries = 0
+        do {
+            SystemClock.sleep(1_500)
+            device.openNotification()
+        } while (device.wait(Until.findObject(text("Magst du kurz etwas eintragen?")), 5_000) == null && ++tries < 4)
         see(text("Magst du kurz etwas eintragen?"))
         shot("f3-shade-discreet")
         saysNothing()

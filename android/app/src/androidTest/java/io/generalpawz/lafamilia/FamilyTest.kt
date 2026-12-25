@@ -11,6 +11,8 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
+import androidx.work.WorkInfo
+import androidx.work.WorkManager
 import io.generalpawz.lafamilia.core.Core
 import io.generalpawz.lafamilia.core.CoreException
 import io.generalpawz.lafamilia.core.CycleDayDraft
@@ -164,6 +166,7 @@ class FamilyTest {
     private fun signInAtTheBrowser(login: String) {
         val fields = inBrowser("the sign-in fields", By.pkg(CHROME).clazz("android.widget.EditText"))
         dump("Dex's sign-in page")
+        SystemClock.sleep(1_500)
         assertTrue("Dex shows ${fields.size} fields", fields.size >= 2)
         shot("a4-dex")
         fields[0].text = login
@@ -171,10 +174,14 @@ class FamilyTest {
         SystemClock.sleep(700)
         shot("a5-dex-filled")
         inBrowser("Dex's button", By.pkg(CHROME).clazz("android.widget.Button").text(Pattern.compile("(?i)log ?in|sign in|anmelden"))).first().click()
-        val consent = inBrowser("the server's question", By.pkg(CHROME).clazz("android.widget.Button").text(Pattern.compile("Sign in|Anmelden")))
+        inBrowser("the server's question", By.pkg(CHROME).clazz("android.widget.Button").text(Pattern.compile("Sign in|Anmelden")))
         dump("the server's consent page")
+        // Chrome's own question about the password lies over the page, and the words are there before the picture is.
+        SystemClock.sleep(1_500)
+        browserQuestion()
+        SystemClock.sleep(1_500)
         shot("a6-consent")
-        consent.first().click()
+        inBrowser("the server's question", By.pkg(CHROME).clazz("android.widget.Button").text(Pattern.compile("Sign in|Anmelden"))).first().click()
     }
 
     // --- the first phone: a family begins ------------------------------------------
@@ -204,6 +211,8 @@ class FamilyTest {
             SystemClock.sleep(500)
         }
         see(ofApp().textContains("Haushalt gründen"))
+        device.wait(Until.gone(By.pkg(CHROME)), 10_000)
+        SystemClock.sleep(1_500)
         shot("a7-found")
         see(By.clazz("android.widget.EditText")).text = "Familie Lovelace"
         SystemClock.sleep(700)
@@ -268,9 +277,8 @@ class FamilyTest {
         open()
         see(By.desc("Menü"))
         device.pressHome()
-        // The app notes what it has shown when it leaves the screen, and a phone tells nothing the first time it looks: so it looks once.
-        SyncWorker.soon(context)
-        SystemClock.sleep(6_000)
+        // The app notes what it has shown when it leaves the screen; without that a phone tells nothing the first time it looks.
+        SystemClock.sleep(3_000)
         val at = LocalDateTime.now().plusMinutes(2).withSecond(0).withNano(0)
         val name = "Blumen giessen"
         grace.saveTask(
@@ -367,6 +375,12 @@ class FamilyTest {
         see(text("Käse"))
         shot("c5-list-offline")
 
+        // The phone goes into the pocket: what waits is sent as soon as there is a network, without the app being opened.
+        device.pressHome()
+        waitUntil("a sync waits for the network after the app was left", 15_000) {
+            WorkManager.getInstance(context).getWorkInfosForUniqueWork(SyncWorker.SOON).get().any { it.state == WorkInfo.State.ENQUEUED }
+        }
+
         // At home.
         network(true)
         val expected = setOf("Milch" to false, "Käse" to false, "Äpfel" to false, "Brot" to true, "Eier" to true)
@@ -377,6 +391,7 @@ class FamilyTest {
             }
             shopping(ada, list) == expected && shopping(grace, list) == expected && ada.waitingEdits() == 0u
         }
+        open("lists_shopping")
         see(text("Äpfel"), 30_000)
         SystemClock.sleep(800)
         shot("c6-merged")
