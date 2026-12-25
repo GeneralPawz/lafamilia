@@ -338,6 +338,104 @@ async fn two_phones_that_write_one_day_apart_lose_nothing_and_the_later_wins_a_f
     }
 }
 
+/// Two phones made a record of one day. The edit of one field goes into the
+/// record with the smallest id and raises its `saved`: what the other
+/// record said later must not lose to what the smaller one said before. The
+/// ids are random, so several days are tried; in some of them the older
+/// note sits in the smaller record.
+#[tokio::test]
+async fn an_edit_of_one_field_keeps_the_newer_answer_of_another_phone() {
+    let (family, one, me) = rosa().await;
+    let two = family.another_phone(&one).await;
+    one.sync().await;
+    two.sync().await;
+    let days: Vec<String> = (0..12).map(|n| plus("2026-03-01", n)).collect();
+    one.offline(true);
+    two.offline(true);
+    for day in &days {
+        let mut older = flow(day, 1);
+        older.note = Some("older".to_owned());
+        older.mood = Some(1);
+        one.core.save_cycle_day(me.clone(), older).unwrap();
+    }
+    std::thread::sleep(Duration::from_millis(5));
+    for day in &days {
+        let mut newer = blank(day);
+        newer.note = Some("newer".to_owned());
+        newer.mood = Some(5);
+        two.core.save_cycle_day(me.clone(), newer).unwrap();
+    }
+    one.offline(false);
+    two.offline(false);
+    for _ in 0..2 {
+        one.sync().await;
+        two.sync().await;
+    }
+    // Both phones now edit the flow only, one after the other.
+    std::thread::sleep(Duration::from_millis(5));
+    for day in &days {
+        one.core.save_cycle_day(me.clone(), flow(day, 4)).unwrap();
+    }
+    for _ in 0..2 {
+        one.sync().await;
+        two.sync().await;
+    }
+    for phone in [&one, &two] {
+        let shown = phone
+            .core
+            .cycle_days(me.clone(), days[0].clone(), days[11].clone())
+            .unwrap();
+        assert_eq!(shown.len(), days.len());
+        for day in shown {
+            assert_eq!(
+                (day.flow, day.mood, day.note.as_str()),
+                (4, 5, "newer"),
+                "{}",
+                day.day
+            );
+        }
+    }
+}
+
+/// The settings are one answer: whoever said it last is believed, whatever
+/// the ids of the records are.
+#[tokio::test]
+async fn the_later_answer_about_the_diary_wins_on_both_phones() {
+    let (family, one, me) = rosa().await;
+    let two = family.another_phone(&one).await;
+    one.sync().await;
+    two.sync().await;
+    one.offline(true);
+    two.offline(true);
+    one.core
+        .save_cycle_settings(me.clone(), CycleSettings { enabled: true })
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(5));
+    two.core
+        .save_cycle_settings(me.clone(), CycleSettings { enabled: false })
+        .unwrap();
+    one.offline(false);
+    two.offline(false);
+    for _ in 0..2 {
+        one.sync().await;
+        two.sync().await;
+    }
+    for phone in [&one, &two] {
+        assert!(!phone.core.cycle_settings(me.clone()).unwrap().enabled);
+    }
+    std::thread::sleep(Duration::from_millis(5));
+    one.core
+        .save_cycle_settings(me.clone(), CycleSettings { enabled: true })
+        .unwrap();
+    for _ in 0..2 {
+        one.sync().await;
+        two.sync().await;
+    }
+    for phone in [&one, &two] {
+        assert!(phone.core.cycle_settings(me.clone()).unwrap().enabled);
+    }
+}
+
 #[tokio::test]
 async fn a_forecast_reader_holds_no_key_for_the_cycle_and_sees_no_symptoms_or_fertile_days() {
     let (_family, rosa, ben) = rosa_and_ben().await;

@@ -240,6 +240,17 @@ fn by_saved<'a>(entries: &'a [VaultEntry], kind: &'a str) -> Vec<&'a VaultEntry>
     found
 }
 
+/// The fields of a day that a draft can set.
+const DAY_FIELDS: [&str; 7] = [
+    "flow",
+    "symptoms",
+    "mood",
+    "centi",
+    "lh",
+    "pregnancy",
+    "note",
+];
+
 /// What each day of the diary says, the records of a day merged field by
 /// field. A day that says nothing is left out.
 fn merged_days(entries: &[VaultEntry]) -> BTreeMap<Day, CycleDayInfo> {
@@ -532,10 +543,30 @@ impl Core {
         // The first record of the day is the one to add to, so that phones
         // that have synced share it; phones that were apart each made one,
         // and a read merges them.
-        let id = of_kind(&entries, CYCLE_DAY)
+        let mut of_day: Vec<&VaultEntry> = of_kind(&entries, CYCLE_DAY)
             .filter(|entry| Fields(entry).day("day") == Some(day))
-            .min_by_key(|entry| entry.id.as_str())
-            .map_or(String::new(), |entry| entry.id.clone());
+            .collect();
+        of_day.sort_by_key(|entry| saved_at(entry));
+        let id = of_day
+            .iter()
+            .map(|entry| entry.id.as_str())
+            .min()
+            .unwrap_or_default()
+            .to_owned();
+        // Raising `saved` on this record makes it win every field it has.
+        // What another record said later must go in with it, or the older
+        // answer would beat the newer one.
+        for field in DAY_FIELDS {
+            if fields.iter().any(|(name, _)| name == field) {
+                continue;
+            }
+            if let Some(last) = of_day.iter().rev().find(|entry| Fields(entry).has(field))
+                && last.id != id
+                && let Some(value) = last.fields.get(field)
+            {
+                fields.push(((*field).to_owned(), value.clone()));
+            }
+        }
         self.put_kind(&vault, &entries, CYCLE_DAY, &id, fields)?;
         self.publish_forecast(&person)
     }
