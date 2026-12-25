@@ -53,58 +53,12 @@ import org.junit.runners.MethodSorters
  */
 @RunWith(AndroidJUnit4::class)
 @FixMethodOrder(MethodSorters.NAME_ASCENDING)
-class DeviceTest {
-    private val instrumentation = InstrumentationRegistry.getInstrumentation()
-    private val device = UiDevice.getInstance(instrumentation)
-    private val context get() = instrumentation.targetContext
-    private val core get() = DemoApp.demo
-
-    private fun shell(command: String): String = device.executeShellCommand(command)
-
-    @Before
-    fun setUp() {
-        shell("mkdir -p $SHOTS")
-        shell("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
-        shell("cmd locale set-app-locales ${context.packageName} --locales de-DE")
-        if (!device.isScreenOn) device.wakeUp()
-        shell("wm dismiss-keyguard")
-        device.setOrientationNatural()
-    }
-
+class DeviceTest : Phone() {
     @After
     fun leave() {
         core.migraineNow(System.currentTimeMillis()).running.forEach { core.migraineEnd(it.key, System.currentTimeMillis()) }
         device.pressHome()
     }
-
-    private fun shot(name: String) {
-        shell("screencap -p $SHOTS/$name.png")
-    }
-
-    private fun picture(name: String): Bitmap {
-        shot(name)
-        // The shell wrote it: read it back through the shell as well.
-        val bytes = instrumentation.uiAutomation.executeShellCommand("cat $SHOTS/$name.png")
-            .let { android.os.ParcelFileDescriptor.AutoCloseInputStream(it).use { stream -> stream.readBytes() } }
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-    }
-
-    private fun open(route: String? = null) {
-        context.startActivity(
-            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                .apply { if (route != null) putExtra(MainActivity.ROUTE, route) },
-        )
-        assertTrue("the app did not come", device.wait(Until.hasObject(By.pkg(context.packageName).depth(0)), 20_000))
-    }
-
-    private fun see(what: BySelector, millis: Long = 15_000): UiObject2 {
-        val found = device.wait(Until.findObject(what), millis)
-        if (found == null) shot("missing-${System.currentTimeMillis() % 100_000}")
-        assertNotNull("not on screen: $what", found)
-        return found
-    }
-
-    private fun text(part: String) = By.textContains(part)
 
     /** How much of one processor the app used while nobody touched it, in percent. */
     private fun idle(millis: Long = 6_000): Long {
@@ -113,8 +67,6 @@ class DeviceTest {
         SystemClock.sleep(millis)
         return (Process.getElapsedCpuTime() - before) * 100 / millis
     }
-
-    private fun note(line: String) = shell("log -t LaFamiliaDevice $line")
 
     // --- the round menu ---------------------------------------------------------
 
@@ -406,7 +358,6 @@ class DeviceTest {
     }
 
     private companion object {
-        const val SHOTS = "/data/local/tmp/lafamilia-shots"
         const val PIN = "4711"
     }
 }
