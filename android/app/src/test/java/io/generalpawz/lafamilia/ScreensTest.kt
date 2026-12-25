@@ -155,6 +155,11 @@ class ScreensTest {
     }
     /** The list everybody has makes itself. */
     @Test fun emptyShopping() = shot("empty-lists-shopping", Stage.EmptyHome, route = "lists_shopping") { see("Nichts fehlt") }
+    /** The phone's graphics ended the app the last time: it says so, and does not try again unasked. */
+    @Test fun home3dTrouble() {
+        ApplicationProvider.getApplicationContext<android.app.Application>().getSharedPreferences("home3d", 0).edit().putBoolean("begun", true).commit()
+        shot("home-no-3d", route = "home_view_3d") { see("Hier geht 3D gerade nicht"); see("Grundriss öffnen") }
+    }
     @Test fun todayEmpty() = shot("today-empty", Stage.EmptyHome) { see("Erste Schritte") }
     @Config(qualifiers = "de-w1280dp-h800dp-land-notnight-240dpi")
     @Test fun todayTablet() = shot("today-tablet") { see("Bad putzen") }

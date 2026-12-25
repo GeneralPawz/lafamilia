@@ -38,7 +38,7 @@ import kotlin.math.tan
  * the screen.
  * What is behind the model shows through.
  */
-internal class HomeScene(context: Context) {
+internal class HomeScene(private val context: Context) {
     val view = TextureView(context).apply { isOpaque = false }
 
     private val choreographer = Choreographer.getInstance()
@@ -75,6 +75,7 @@ internal class HomeScene(context: Context) {
     // Pictures still to be drawn. Nothing moves by itself in here, so the view
     // rests until something changes, and costs nothing while it does.
     private var due = 0
+    private var drawn = 0
     private var waiting = false
 
     /** Whether the app is in front. In the background nothing is drawn, whatever changes. */
@@ -95,6 +96,8 @@ internal class HomeScene(context: Context) {
                 renderer.render(picture)
                 renderer.endFrame()
                 due--
+                // The driver builds on a thread of its own, a little behind.
+                if (++drawn == PROVEN) view.postDelayed({ Trouble.over(context) }, 2_000)
             }
             if (due > 0) next()
         }
@@ -126,6 +129,9 @@ internal class HomeScene(context: Context) {
         }
         picture.ambientOcclusionOptions = picture.ambientOcclusionOptions.apply { enabled = true }
         picture.multiSampleAntiAliasingOptions = picture.multiSampleAntiAliasingOptions.apply { enabled = true }
+        // Once is enough: Filament's own smoothing would come on top, and there
+        // are drivers that cannot build it.
+        picture.antiAliasing = FilamentView.AntiAliasing.NONE
 
         // Light from the sky, brighter from above than from below so that
         // floors, walls and the tops of things read apart, and a low sun
@@ -301,4 +307,30 @@ internal class HomeScene(context: Context) {
         /** The camera's upright angle of view, in degrees. */
         const val FIELD = 40.0
     }
+}
+
+/** So many pictures drawn, and the driver has built all it needs. */
+private const val PROVEN = 3
+
+/**
+ * Remembers that the 3D view was begun and never got to draw. A graphics
+ * driver that cannot build what Filament asks for ends the whole app, and
+ * nothing here can catch that: the next time the page says so instead of
+ * ending the app again.
+ */
+internal object Trouble {
+    private const val STORE = "home3d"
+    private const val BEGUN = "begun"
+
+    private fun store(context: Context) = context.getSharedPreferences(STORE, Context.MODE_PRIVATE)
+
+    fun seen(context: Context): Boolean = store(context).getBoolean(BEGUN, false)
+
+    /** Written at once: the app may end before anything else is. */
+    @android.annotation.SuppressLint("ApplySharedPref")
+    fun begin(context: Context) {
+        store(context).edit().putBoolean(BEGUN, true).commit()
+    }
+
+    fun over(context: Context) = store(context).edit().remove(BEGUN).apply()
 }

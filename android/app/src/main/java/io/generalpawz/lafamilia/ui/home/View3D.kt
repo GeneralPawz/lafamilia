@@ -72,10 +72,39 @@ fun View3D(scope: Scope, plan: HomePlan, highlight: String?, modifier: Modifier 
     }
     val context = LocalContext.current
     val tones = Look.tones
-    val scene = remember { HomeScene(context) }
+    // The last time ended before a picture was drawn: ask before trying again.
+    var troubled by remember { mutableStateOf(Trouble.seen(context)) }
+    if (troubled) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Empty(
+                Icons.Outlined.ViewInAr,
+                stringResource(R.string.home_no_3d_title),
+                stringResource(R.string.home_no_3d),
+                action = stringResource(R.string.home_open_plan),
+                onAction = { scope.nav.open("home_plan") },
+            )
+            QuietButton(
+                stringResource(R.string.home_try_3d),
+                {
+                    Trouble.over(context)
+                    troubled = false
+                },
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp),
+            )
+        }
+        return
+    }
+    val scene = remember {
+        Trouble.begin(context)
+        HomeScene(context)
+    }
     LifecycleStartEffect(scene) {
         scene.awake = true
-        onStopOrDispose { scene.awake = false }
+        onStopOrDispose {
+            scene.awake = false
+            // Left before it drew: that says nothing about the driver.
+            Trouble.over(context)
+        }
     }
     // `null`: every storey.
     var level by rememberSaveable { mutableStateOf<Int?>(null) }
