@@ -880,6 +880,7 @@ reading = "Zählerstand eingetragen: {what}"
 maintained = "Gewartet: {what}"
 
 [health]
+unreviewed = "Die medizinischen Hinweise in dieser App hat noch niemand vom Fach geprüft."
 welcome = "Bewegung, Krankheit und Zyklus, nur für dich."
 sealed_title = "Versiegelt"
 sealed = "Dein Handy verschlüsselt alles, bevor es hinausgeht. Auch wer den Server betreibt, kann nichts davon lesen."

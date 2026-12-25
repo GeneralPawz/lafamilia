@@ -283,7 +283,7 @@ fun Migraine(scope: Scope, at: String?) {
                 QuietButton(stringResource(R.string.health_quiet_help), { scope.nav.open("health_migraine", "help") }, mood = Mood.Quiet, modifier = Touch)
             }
         }
-        item(key = "notice") { Notice(stringResource(R.string.health_migraine_notice) + " " + stringResource(R.string.health_migraine_counted)) }
+        item(key = "notice") { Notice(stringResource(R.string.health_migraine_notice) + " " + stringResource(R.string.health_migraine_counted) + " " + stringResource(R.string.health_unreviewed)) }
         if (write) {
             item(key = "stop") {
                 Box(Modifier.fillMaxWidth().padding(top = Space.s), contentAlignment = Alignment.Center) { QuietButton(stringResource(R.string.health_migraine_off_do), { open = Open.TurnOff }, mood = Mood.Quiet, modifier = Touch) }

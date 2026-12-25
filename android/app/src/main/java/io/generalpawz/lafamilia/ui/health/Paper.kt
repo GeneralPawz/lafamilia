@@ -192,7 +192,7 @@ internal fun migrainePages(context: Context, report: MigraineReport, name: Strin
     out.gap(6f)
     out.text(s(R.string.health_migraine_paper_counted), small)
     out.text(s(R.string.health_migraine_paper_scale), small)
-    out.text(s(R.string.health_migraine_notice), small, after = 12f)
+    out.text(s(R.string.health_migraine_notice) + " " + s(R.string.health_unreviewed), small, after = 12f)
 
     out.text(s(R.string.health_migraine_paper_months), heading, after = 4f)
     out.table(

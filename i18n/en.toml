@@ -881,6 +881,7 @@ reading = "Meter read: {what}"
 maintained = "Maintained: {what}"
 
 [health]
+unreviewed = "Nobody with medical training has checked the medical notes in this app yet."
 welcome = "Exercise, illness and cycle, for your eyes only."
 sealed_title = "Sealed"
 sealed = "Your phone encrypts everything before it leaves. Not even whoever runs the server can read any of it."

@@ -1046,6 +1046,12 @@ fun HelpAtOnce(onBack: (() -> Unit)? = null, large: Boolean = false) {
         item(key = "urgent") {
             Card { Text(stringResource(R.string.health_quiet_help_urgent), Modifier.padding(Space.l), style = MaterialTheme.typography.bodyLarge, color = Look.tones.ink) }
         }
+        item(key = "unreviewed") {
+            Text(
+                stringResource(R.string.health_unreviewed), style = MaterialTheme.typography.bodyMedium, color = Look.tones.inkSoft,
+                modifier = Modifier.fillMaxWidth().padding(top = Space.m, start = Space.xs, end = Space.xs),
+            )
+        }
         if (onBack != null) {
             item(key = "back") {
                 Box(Modifier.padding(top = Space.xl)) {
