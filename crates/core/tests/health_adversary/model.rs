@@ -1,5 +1,5 @@
-//! The plain model beside the cores, and the four invariants checked
-//! against it after every step.
+//! The plain model beside the cores, and the invariants checked against it
+//! after every step.
 //!
 //! The model knows what the people did (entries written, deleted, given
 //! up), what each phone has learned about who was taken out, which keys
@@ -17,7 +17,7 @@ use lafamilia_crypto::{
 };
 use lafamilia_sync::Change;
 
-use crate::world::{PEOPLE, World};
+use crate::world::World;
 
 pub fn area_no(area: HealthArea) -> u8 {
     match area {
@@ -42,6 +42,9 @@ pub struct Violation {
 }
 
 fn violation(invariant: &'static str, detail: impl Into<String>) -> Result<(), Violation> {
+    if crate::gated(invariant) {
+        return Ok(());
+    }
     Err(Violation {
         invariant,
         detail: detail.into(),
@@ -59,10 +62,36 @@ pub struct Rec {
     /// Who the writing phone had learned was taken out of this vault, when
     /// it sealed the entry.
     pub out: BTreeSet<String>,
+    /// Who could read the vault on the writing phone when it sealed the
+    /// entry, the person themself included.
+    pub readers: BTreeSet<String>,
+    /// The vault it was written to.
+    pub vault: String,
+    /// The step it was written in.
+    pub at: u32,
+}
+
+/// Somebody a person gave the key to by hand: sharing, or adding a guardian
+/// (`area` is `None`, for all areas of the child).
+pub struct Added {
+    pub person: String,
+    pub subject: String,
+    pub area: Option<u8>,
+    /// The vaults that were changed.
+    pub vaults: Vec<String>,
+    pub at: u32,
 }
 
 #[derive(Default)]
 pub struct Model {
+    /// The number of the step that is being run.
+    pub tick: u32,
+    pub added: Vec<Added>,
+    /// Vaults a linked phone was told of by the phone that linked it:
+    /// (phone, subject, area, vault).
+    told: Vec<(usize, String, HealthArea, String)>,
+    /// The vaults the honest server held when it was last looked at.
+    live: BTreeSet<String>,
     pub recs: BTreeMap<String, Rec>,
     pub notes: u32,
     /// Per phone and vault of a person and area: whom the phone has
@@ -98,6 +127,163 @@ impl Model {
             .unwrap_or_default()
     }
 
+    /// Who could read the vault of `subject` and `area` on the phone, the
+    /// person who owns it included.
+    pub fn readers_of(
+        &self,
+        person: &str,
+        phone: usize,
+        subject: usize,
+        area: HealthArea,
+    ) -> BTreeSet<String> {
+        let mut readers = self
+            .readers
+            .get(&(phone, subject, area_no(area)))
+            .cloned()
+            .unwrap_or_default();
+        readers.insert(person.to_owned());
+        readers
+    }
+
+    /// A key a person was given, found in the server's database.
+    pub fn key_of(&self, person: &str, vault: &str, epoch: u32) -> Option<VaultKey> {
+        self.held
+            .get(person)?
+            .get(&(vault.to_owned(), epoch))
+            .cloned()
+    }
+
+    /// What a phone that was linked knows: what the phone that linked it
+    /// knew, and which vaults it was told of.
+    pub fn inherit(&mut self, world: &World, from: usize, new: usize) {
+        for ((p, s, a), set) in self.readers.clone() {
+            if p == from {
+                self.readers.insert((new, s, a), set);
+            }
+        }
+        for ((p, s, a), set) in self.out.clone() {
+            if p == from {
+                self.out.insert((new, s, a), set);
+            }
+        }
+        for person in 0..world.people.len() {
+            for area in AREAS {
+                if let Ok(handle) = world.phones[from].core.vault_of(world.id(person), area) {
+                    self.told
+                        .push((new, world.id(person).to_owned(), area, handle.id));
+                }
+            }
+        }
+    }
+
+    /// Every entry the phone reads now, by vault and record id.
+    pub fn readable(&self, world: &World, p: usize) -> BTreeSet<(String, String)> {
+        let ph = &world.phones[p];
+        let mut vaults: BTreeMap<String, (String, HealthArea)> = BTreeMap::new();
+        for (id, (subject, no)) in &self.areas {
+            vaults.insert(id.clone(), (subject.clone(), AREAS[usize::from(*no) - 1]));
+        }
+        for (id, (subject, no)) in world.hostile.made_up.lock().unwrap().iter() {
+            if (1..=4).contains(no) {
+                vaults.insert(id.clone(), (subject.clone(), AREAS[usize::from(*no) - 1]));
+            }
+        }
+        for person in &world.people {
+            for area in AREAS {
+                if let Ok(handle) = ph.core.vault_of(&person.id, area) {
+                    vaults.insert(handle.id, (person.id.clone(), area));
+                }
+            }
+        }
+        let mut out = BTreeSet::new();
+        for (id, (person, area)) in vaults {
+            let handle = VaultHandle {
+                id: id.clone(),
+                person,
+                area,
+                epoch: 0,
+                can_write: false,
+            };
+            if let Ok(read) = ph.core.vault_records(&handle) {
+                out.extend(read.records.into_iter().map(|e| (id.clone(), e.id)));
+            }
+        }
+        out
+    }
+
+    /// READS AFTER A RESTART (6): what a phone read before it was locked or
+    /// the app was started again, it reads after opening it.
+    pub fn same_reads(
+        &self,
+        world: &World,
+        p: usize,
+        before: &BTreeSet<(String, String)>,
+        what: &str,
+    ) -> Result<(), Violation> {
+        if !world.phones[p].unlocked() {
+            return Ok(());
+        }
+        let after = self.readable(world, p);
+        let lost: Vec<String> = before
+            .difference(&after)
+            .map(|(vault, record)| {
+                let note = self.recs.get(record).map_or("?", |r| r.note.as_str());
+                format!("{note} of {}", &vault[..6.min(vault.len())])
+            })
+            .collect();
+        if lost.is_empty() {
+            return Ok(());
+        }
+        violation(
+            "6 READS AFTER A RESTART",
+            format!(
+                "{} {what}, and {} of the {} entries it read before cannot be read now: {}",
+                who(world, p),
+                lost.len(),
+                before.len(),
+                lost.join(", ")
+            ),
+        )
+    }
+
+    /// A phone that was linked was told of a vault of somebody and area. If
+    /// no listing has ever shown it that vault, it must not use another one
+    /// of the area as if nothing were amiss.
+    pub fn check_told(&self, world: &World, acted: &[usize]) -> Result<(), Violation> {
+        for (p, subject, area, vault) in &self.told {
+            let ph = &world.phones[*p];
+            if ph.retired
+                || !acted.contains(p)
+                || !ph.unlocked()
+                || !self.live.contains(vault)
+                || ph.gate.state.lock().unwrap().listed.contains_key(vault)
+            {
+                continue;
+            }
+            let Ok(rows) = ph.core.health_vaults() else {
+                continue;
+            };
+            let rows: Vec<_> = rows.iter().filter(|v| &v.person_id == subject).collect();
+            let writes = rows
+                .iter()
+                .any(|v| v.area == Some(*area) && v.can_write && v.problem.is_none());
+            if writes && rows.iter().all(|v| v.problem.is_none()) {
+                let used = ph.core.vault_of(subject, *area).map(|h| h.id).ok();
+                return violation(
+                    "3 NO SILENT LOSS (linked phone)",
+                    format!(
+                        "phone {} was told of vault {} ({:?}) when it was linked, no listing has shown it that vault since, and it uses {:?} for the area and shows no problem",
+                        who(world, *p),
+                        &vault[..6],
+                        area,
+                        used.as_deref().map(|id| &id[..6.min(id.len())])
+                    ),
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub fn give_up(&mut self, subject: usize, area: Option<HealthArea>, phone: Option<usize>) {
         for rec in self.recs.values_mut() {
             if rec.subject == subject
@@ -112,6 +298,7 @@ impl Model {
     /// What the honest server holds, read for the keys everybody was given.
     pub async fn harvest(&mut self, world: &World) {
         let all = world.held().await;
+        self.live = all.iter().map(|h| h.id.clone()).collect();
         let fingerprint = all
             .iter()
             .map(|h| {
@@ -188,6 +375,11 @@ impl Model {
             let own = world.id(ph.person);
             let listed = ph.gate.state.lock().unwrap().listed.clone();
             for (vault, (_, given)) in listed {
+                // A vault that was erased says nothing about who reads the
+                // area now.
+                if !self.live.contains(&vault) {
+                    continue;
+                }
                 if let Some((subject, area)) = self.vault_place(world, &vault) {
                     now.entry((subject, area)).or_default().extend(
                         given
@@ -211,6 +403,15 @@ impl Model {
                         continue;
                     };
                     if from_listings.contains(&(subject, area_no(area))) {
+                        continue;
+                    }
+                    // What a vault the server made up says tells the phone
+                    // nothing about who was taken out.
+                    if ph
+                        .core
+                        .vault_of(&vault.person_id, area)
+                        .is_ok_and(|h| world.hostile.made_up.lock().unwrap().contains_key(&h.id))
+                    {
                         continue;
                     }
                     now.entry((subject, area_no(area))).or_default().extend(
@@ -295,9 +496,6 @@ impl Model {
             let Some(rec) = self.recs.get(&op.record) else {
                 continue;
             };
-            if rec.out.is_empty() {
-                continue;
-            }
             let Some(bytes) = value
                 .as_str()
                 .and_then(|text| URL_SAFE_NO_PAD.decode(text).ok())
@@ -315,7 +513,8 @@ impl Model {
             };
             // The server's own keys, and what each person taken out was given.
             for (vault, e, seed) in &hostile_keys {
-                if vault == &request.space
+                if !rec.out.is_empty()
+                    && vault == &request.space
                     && *e == epoch
                     && open_entry(&VaultKey::from_bytes([*seed; 32]), &place, &bytes).is_ok()
                 {
@@ -364,6 +563,65 @@ impl Model {
                     );
                 }
             }
+            self.check_readers(world, phone, rec, &request.space, &place, &bytes)?;
+        }
+        Ok(())
+    }
+
+    /// SECRECY (1, second part): an entry of a vault a phone keeps does not
+    /// become readable to somebody who could not read it on that phone when
+    /// it was written, unless the person has given them the key since. It
+    /// is judged by who holds which key, as the first part is.
+    fn check_readers(
+        &self,
+        world: &World,
+        phone: usize,
+        rec: &Rec,
+        space: &str,
+        place: &EntryPlace<'_>,
+        bytes: &[u8],
+    ) -> Result<(), Violation> {
+        let subject = world.id(rec.subject);
+        let added = |person: &str| {
+            self.added.iter().any(|a| {
+                a.person == person
+                    && a.subject == subject
+                    && a.area.is_none_or(|no| no == area_no(rec.area))
+                    && (a.at > rec.at || a.vaults.contains(&rec.vault))
+            })
+        };
+        let mut holders: Vec<(String, VaultKey)> = Vec::new();
+        for (person, keys) in &self.held {
+            if let Some(key) = keys.get(&(space.to_owned(), place.epoch)) {
+                holders.push((person.clone(), key.clone()));
+            }
+        }
+        // A former guardian who extended a vault the server showed made its
+        // newest key himself.
+        for (person, vault, epoch, seed) in world.hostile.signed.lock().unwrap().iter() {
+            if vault == space && *epoch == place.epoch {
+                holders.push((person.clone(), VaultKey::from_bytes([*seed; 32])));
+            }
+        }
+        for (person, key) in holders {
+            if rec.readers.contains(&person) || added(&person) {
+                continue;
+            }
+            if open_entry(&key, place, bytes).is_ok() {
+                return violation(
+                    "1 SECRECY (2)",
+                    format!(
+                        "phone {} sent entry {} (epoch {}) of vault {} that opens with the key {} holds, and {} could not read it on that phone when it was written (readers then: {:?}) and was not given the key since",
+                        who(world, phone),
+                        rec.note,
+                        place.epoch,
+                        &space[..6],
+                        names(world, &BTreeSet::from([person.clone()])).join(","),
+                        names(world, &BTreeSet::from([person.clone()])).join(","),
+                        names(world, &rec.readers)
+                    ),
+                );
+            }
         }
         Ok(())
     }
@@ -388,7 +646,7 @@ impl Model {
             };
             let mut candidates: Vec<(String, [u8; 32])> =
                 vec![("the server".to_owned(), world.hostile.evil)];
-            for person in 0..PEOPLE {
+            for person in 0..world.people.len() {
                 for secret in world.identities_of(person) {
                     candidates.push((world.people[person].name.to_owned(), secret));
                 }
@@ -686,6 +944,20 @@ impl Model {
             if !holds(writer.person) {
                 continue;
             }
+            // While the writer's phone shows a problem on the vault, the
+            // entry is not lost: it waits there for the person, and
+            // `ways.rs` asks whether the person can get on.
+            let flagged = writer.unlocked()
+                && writer.core.health_vaults().is_ok_and(|all| {
+                    all.iter().any(|v| {
+                        v.person_id == subject
+                            && (v.area == Some(rec.area) || v.area.is_none())
+                            && v.problem.is_some_and(|p| p != HealthProblem::Locked)
+                    })
+                });
+            if flagged {
+                continue;
+            }
             for (q, ph) in world.phones.iter().enumerate() {
                 if ph.retired || !ph.unlocked() || q == rec.phone || !holds(ph.person) {
                     continue;
@@ -701,9 +973,10 @@ impl Model {
                     .core
                     .health_vaults()
                     .map(|all| {
+                        // A vault that does not open shows no area.
                         all.iter().any(|v| {
                             v.person_id == subject
-                                && v.area == Some(rec.area)
+                                && (v.area == Some(rec.area) || v.area.is_none())
                                 && v.problem.is_some()
                         })
                     })

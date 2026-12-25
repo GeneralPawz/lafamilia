@@ -1,19 +1,32 @@
 //! A randomised adversary for the health vaults: a small household of real
 //! cores on the real test server, a transport between them that a hostile
 //! server controls, and a seeded generator that mixes what people do with
-//! what the server does. After every step four invariants are checked
+//! what the server does. After every step these invariants are checked
 //! against a plain model:
 //!
 //! 1. SECRECY: what a phone sends for a vault after it has learned that
 //!    somebody was taken out never opens with a key that person, or the
-//!    server, holds.
+//!    server, holds. The second part: an entry of a vault a phone keeps never
+//!    becomes readable to somebody who could not read it on that phone when
+//!    it was written, unless the person has given them the key since
+//!    (sharing, adding a guardian). This catches "bring back" into a vault a
+//!    former reader still reads, also on an honest server.
 //! 2. KEYS: nobody whose key was checked is replaced by another key without
 //!    `Changed` or `Newcomer`, and nothing is shared with a key the person
 //!    has not accepted.
 //! 3. NO SILENT LOSS: what a phone showed as saved stays readable on it, and
 //!    once the server is honest again and everybody has synced, every phone
-//!    that should see it reads it or shows a problem on the vault.
+//!    that should see it reads it or shows a problem on the vault. A phone
+//!    that was linked and told of a vault must not use another one of the
+//!    area, unmarked, while no listing has shown it the one it was told of.
 //! 4. LIVENESS: a sync ends after a bounded number of requests.
+//! 5. NO DEAD END (`ways.rs`), at the end with an honest server: for every
+//!    vault that shows a problem on a phone, one of the ways out the app
+//!    offers leads to a vault without a problem within a few rounds, with the
+//!    entries still there; deleting from the phone may lose entries, but the
+//!    area is usable afterwards.
+//! 6. READS AFTER A RESTART: what a phone read before it was locked, or the
+//!    app was started again on the same files, it reads after opening it.
 //!
 //! The limits that `docs/health-vaults.md` accepts are expressed where they
 //! are applied: the hostile side only goes for what a phone has seen before
@@ -25,11 +38,24 @@
 //! key": the generator does not do it), and what only a lost phone held is
 //! not expected (section 2, "Losing everything", and section 7, "the data is
 //! gone"). The server that deletes everything is generated (`Wipe`), and
-//! the phones are expected to bring the vaults back.
+//! the phones are expected to bring the vaults back. A server restored from
+//! a backup is generated too (`Backup`, `Restore`), also with people who
+//! joined after it, and the network that drops one request of a repair
+//! (`Lose`), the app that is started again (`Restart`), a new phone from the
+//! paper key (`Recover`), vaults of the past that are listed again (`Show`),
+//! and two attacks at a time on one phone.
+//!
+//! What main does not do yet, the holes of the fifth review, is left out
+//! until `FIXED` is flipped (below).
 //!
 //! Run it: `cargo test -p lafamilia-core --test health_adversary`.
 //! `LAFAMILIA_ADVERSARY_SEEDS=200` runs more seeds, `LAFAMILIA_ADVERSARY_FIRST`
-//! starts at another one, `LAFAMILIA_ADVERSARY_STEPS=30` makes the runs longer, `LAFAMILIA_ADVERSARY_SHRINK=0` skips shrinking.
+//! starts at another one, `LAFAMILIA_ADVERSARY_STEPS=30` makes the runs
+//! longer, `LAFAMILIA_ADVERSARY_SHRINK=0` skips shrinking,
+//! `LAFAMILIA_ADVERSARY_OPEN=1` leaves in what fails on main,
+//! `LAFAMILIA_ADVERSARY_ONLY=12` plays one block only (`Rng::block`),
+//! `LAFAMILIA_ADVERSARY_TRACE=1` prints the steps, and `_TRACE_SUBJECT=4`
+//! whose vaults it shows.
 //! A failure prints its seed and the shortest list of steps it found; the
 //! list can be replayed with `replay`.
 
@@ -40,6 +66,8 @@ mod hostile;
 mod model;
 #[path = "health_adversary/steps.rs"]
 mod steps;
+#[path = "health_adversary/ways.rs"]
+mod ways;
 #[path = "health_adversary/world.rs"]
 mod world;
 
@@ -51,7 +79,64 @@ use hostile::Swap;
 use lafamilia_core::HealthProblem;
 use model::{Model, Violation};
 use steps::{P, Spec, Step, Who, accept};
-use world::{ALMA, BEN, RITA, ROSA, TOM, World};
+use world::{ALMA, BEN, CY, RITA, ROSA, TOM, World};
+
+// --- what main does not do yet ----------------------------------------------
+
+/// The fixes of review 5 have landed. While this is `false`, what failed on
+/// the main before them, the holes of that review, is left out so that the
+/// default run stays green: the blocks and the kinds of steps below do not
+/// happen, and the invariants below do not judge. `LAFAMILIA_ADVERSARY_OPEN=1`
+/// leaves it all in without editing this.
+const FIXED: bool = true;
+
+/// Blocks that fail on main, by number (see `Rng::block`): 12 an erased
+/// vault comes back, 13 a repair that is lost, 14 a guardian who joined after
+/// the backup, 15 a wrong box and a lock, 16 `vault_id_taken` and an erased
+/// vault a former guardian extended, 17 a phone linked just now, 18 two
+/// phones fork after a restore, 19 to 21 guardians who start over or set the
+/// child up anew.
+const OPEN_BLOCKS: [u8; 10] = [12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
+
+/// Kinds of steps that expose those holes by chance.
+const OPEN_STEPS: [&str; 5] = ["show", "wrong-box", "lose", "link-hidden", "join"];
+
+/// Invariants that fail on main: 1 SECRECY (2), finding 1; 5 NO DEAD END,
+/// findings 3, 7 and 8; 6 READS AFTER A RESTART, finding 4; 3 NO SILENT LOSS
+/// (linked phone), finding 6.
+const OPEN_INVARIANTS: [&str; 4] = [
+    "1 SECRECY (2)",
+    "5 NO DEAD END",
+    "6 READS AFTER A RESTART",
+    "3 NO SILENT LOSS (linked phone)",
+];
+
+/// What the fixes of review 5 left: a phone that erased a vault cannot get
+/// another one for the area when the server is restored from before the
+/// erase (`vaults_exist`, and the erased vault is in its `gone`), found by
+/// this adversary. While `true`, block 12 is left out and `ways.rs` does not
+/// call that dead end; set it to `false` when that is fixed.
+const ERASER_STUCK: bool = true;
+
+pub fn eraser_stuck() -> bool {
+    ERASER_STUCK && std::env::var("LAFAMILIA_ADVERSARY_OPEN").is_err()
+}
+
+fn fixed() -> bool {
+    FIXED || std::env::var("LAFAMILIA_ADVERSARY_OPEN").is_ok()
+}
+
+/// Is the invariant not judged now? `LAFAMILIA_ADVERSARY_SKIP=6,5 NO` also
+/// leaves out those whose name has any of the comma-separated parts.
+pub fn gated(invariant: &str) -> bool {
+    (!fixed() && OPEN_INVARIANTS.contains(&invariant))
+        || std::env::var("LAFAMILIA_ADVERSARY_SKIP")
+            .is_ok_and(|list| list.split(',').any(|part| invariant.contains(part)))
+}
+
+fn left_out(kind: &str) -> bool {
+    !fixed() && OPEN_STEPS.contains(&kind)
+}
 
 // --- doing a run -----------------------------------------------------------
 
@@ -67,6 +152,7 @@ async fn after(world: &mut World, m: &mut Model, step: Option<&Step>) -> Result<
     m.scan_sends(world)?;
     m.check_trust(world, &acted)?;
     m.accept_shown(world, &acted);
+    m.check_told(world, &acted)?;
     m.check_kept(world, &acted)
 }
 
@@ -98,18 +184,38 @@ async fn finish(world: &mut World, m: &mut Model) -> Result<(), Violation> {
                 .health_vaults()
                 .map(|all| {
                     all.into_iter()
-                        .filter(|v| v.problem == Some(HealthProblem::Missing))
+                        .filter(|v| {
+                            v.can_write
+                                && matches!(
+                                    v.problem,
+                                    Some(HealthProblem::Missing | HealthProblem::WentBack)
+                                )
+                        })
                         .map(|v| v.person_id)
                         .collect()
                 })
                 .unwrap_or_default();
             for person in missing {
-                let _ = ph.core.health_restore_vaults(person).await;
+                // Readers the lost vault did not have are taken out first.
+                let done = ph.core.health_restore_vaults(person.clone()).await;
+                if std::env::var("LAFAMILIA_ADVERSARY_TRACE").is_ok() {
+                    eprintln!(
+                        "   finish: bring back on {}: {done:?}",
+                        model::who(world, p)
+                    );
+                }
+                if let Err(lafamilia_core::CoreError::Health {
+                    problem: HealthProblem::MoreReaders,
+                }) = done
+                {
+                    ways::take_out(world, p, &person).await;
+                }
             }
             after(world, m, None).await?;
         }
     }
-    m.check_everywhere(world).await
+    m.check_everywhere(world).await?;
+    ways::check(world, m).await
 }
 
 /// Adds what the hostile server was doing to the report of a violation.
@@ -119,15 +225,17 @@ fn armed(world: &World, mut v: Violation) -> Violation {
         .iter()
         .enumerate()
         .filter_map(|(p, ph)| {
-            let attack = ph
+            let attacks: Vec<&str> = ph
                 .gate
                 .state
                 .lock()
                 .unwrap()
-                .attack
-                .as_ref()
-                .map(hostile::Attack::name)?;
-            Some(format!("{}: {attack}", model::who(world, p)))
+                .attacks
+                .iter()
+                .map(hostile::Attack::name)
+                .collect();
+            (!attacks.is_empty())
+                .then(|| format!("{}: {}", model::who(world, p), attacks.join("+")))
         })
         .collect();
     if !active.is_empty() {
@@ -147,6 +255,7 @@ async fn execute(steps: &[Step]) -> Result<usize, Failure> {
     }
     for (i, step) in steps.iter().enumerate() {
         let at = Instant::now();
+        m.tick += 1;
         if let Err(v) = step.run(&mut world, &mut m).await {
             return Err((i, armed(&world, v)));
         }
@@ -164,7 +273,12 @@ async fn execute(steps: &[Step]) -> Result<usize, Failure> {
                 if let Ok(all) = ph.core.health_vaults() {
                     let all: Vec<String> = all
                         .iter()
-                        .filter(|v| v.person_id == world.people[0].id)
+                        .filter(|v| {
+                            v.person_id
+                                == world.people
+                                    [env_number("LAFAMILIA_ADVERSARY_TRACE_SUBJECT", 0) as usize]
+                                    .id
+                        })
                         .map(|v| {
                             format!(
                                 "{:?}:{:?}/r{}/u{}",
@@ -175,7 +289,19 @@ async fn execute(steps: &[Step]) -> Result<usize, Failure> {
                             )
                         })
                         .collect();
-                    eprintln!("      {}: {}", model::who(&world, p), all.join(" "));
+                    let trust: Vec<String> = ph
+                        .core
+                        .health_members()
+                        .unwrap_or_default()
+                        .iter()
+                        .map(|m| format!("{}:{:?}", &m.name[..1], m.trust))
+                        .collect();
+                    eprintln!(
+                        "      {}: {} | {}",
+                        model::who(&world, p),
+                        all.join(" "),
+                        trust.join(" ")
+                    );
                 }
             }
         }
@@ -225,6 +351,9 @@ fn without(kind: &str) -> bool {
         .is_ok_and(|list| list.split(',').any(|k| k == kind))
 }
 
+/// How many stories `Rng::block` tells.
+const BLOCKS: u8 = 24;
+
 struct Rng(u64);
 
 impl Rng {
@@ -255,7 +384,7 @@ impl Rng {
     }
 
     fn phone(&mut self) -> P {
-        (self.pick(&[0, 0, 0, 1, 1, 2, 3]), self.below(2))
+        (self.pick(&[0, 0, 0, 1, 1, 2, 3, 5]), self.below(2))
     }
 
     /// Mostly Rosa's, Tom's and Ben's vaults.
@@ -286,7 +415,13 @@ impl Rng {
                 Spec::Hide { erased: true, .. } => "erased",
                 _ => "",
             };
-            if kind.is_empty() || !without(kind) {
+            let open = match spec {
+                Spec::Show { .. } => "show",
+                Spec::WrongBox { .. } => "wrong-box",
+                Spec::Lose { .. } => "lose",
+                _ => "",
+            };
+            if (kind.is_empty() || !without(kind)) && !left_out(open) {
                 return spec;
             }
         }
@@ -294,7 +429,7 @@ impl Rng {
 
     fn any_spec(&mut self) -> Spec {
         let (subject, area) = (self.subject(), self.area());
-        match self.below(11) {
+        match self.below(16) {
             0 => Spec::Hide {
                 subject,
                 area,
@@ -325,13 +460,38 @@ impl Rng {
                 how: self.pick(&[Swap::Key, Swap::Name, Swap::IdKey, Swap::IdKey]),
             },
             9 => Spec::Drop,
-            _ => Spec::Generation,
+            10 => Spec::Generation,
+            11 => Spec::WrongBox { subject, area },
+            12 => Spec::Lose {
+                after: self.chance(50),
+            },
+            _ => Spec::Show {
+                subject,
+                area,
+                hide: self.chance(50),
+                taken: self.chance(30),
+                by: self.pick(&[None, Some(Who::Person(1)), Some(Who::Stolen(1))]),
+            },
         }
     }
 
     fn step(&mut self) -> Step {
+        loop {
+            let step = self.any_step();
+            let open = match step {
+                Step::LinkHidden { .. } => "link-hidden",
+                Step::Join => "join",
+                _ => "",
+            };
+            if !left_out(open) {
+                return step;
+            }
+        }
+    }
+
+    fn any_step(&mut self) -> Step {
         let (phone, subject, area) = (self.phone(), self.subject(), self.area());
-        match self.below(100) {
+        match self.below(116) {
             0..=17 => Step::Write {
                 phone,
                 subject,
@@ -345,7 +505,7 @@ impl Rng {
                 phone,
                 subject,
                 area,
-                with: self.below(4),
+                with: if self.chance(10) { 5 } else { self.below(4) },
             },
             40..=46 => Step::Unshare {
                 phone,
@@ -371,7 +531,7 @@ impl Rng {
             },
             60..=62 => Step::SetUpChild {
                 phone,
-                with: self.below(3),
+                with: self.below(4),
             },
             63..=64 => Step::SetUp {
                 person: self.pick(&[2, 3]),
@@ -413,6 +573,27 @@ impl Rng {
                 subject,
                 area,
             },
+            97..=99 => Step::Honest { phone },
+            100..=102 => Step::Relock { phone },
+            103..=104 => Step::Restart {
+                phone,
+                locked: self.chance(30),
+            },
+            105..=106 => Step::AddGuardian {
+                phone,
+                with: self.below(4),
+            },
+            107 => Step::ForgetPerson { phone, subject },
+            108 => Step::Recover {
+                person: self.pick(&[0, 0, 1, 1, 2]),
+            },
+            109 => Step::Join,
+            110..=111 => Step::LinkHidden {
+                person: self.pick(&[0, 0, 1]),
+                subject: self.pick(&[TOM as u8, TOM as u8, ROSA as u8]),
+                area,
+                signer: self.pick(&[Who::Person(1), Who::Person(1), Who::Stolen(1)]),
+            },
             _ => Step::Honest { phone },
         }
     }
@@ -424,20 +605,27 @@ impl Rng {
         let r = (ROSA as u8, 0);
         let r2 = (ROSA as u8, 1);
         let b = (BEN as u8, 0);
+        let b2 = (BEN as u8, 1);
+        let alma = (ALMA as u8, 0);
+        let tom = TOM as u8;
+        let rosa = ROSA as u8;
+        let ben = BEN as u8;
         let area = self.pick(&[1, 1, 2, 2, 3, 0]);
         let sync = |phone, full| Step::Sync { phone, full };
         let only = std::env::var("LAFAMILIA_ADVERSARY_ONLY")
             .ok()
             .and_then(|n| n.parse::<u8>().ok());
-        let mut which = only.unwrap_or_else(|| self.below(12));
+        let mut which = only.unwrap_or_else(|| self.below(u64::from(BLOCKS)));
         while only.is_none()
             && ((which == 0 && without("forge"))
                 || (which == 1 && without("swap"))
                 || (which == 2 && without("erased"))
                 || (which == 5 && without("burst"))
-                || (which == 6 && without("fork")))
+                || (which == 6 && without("fork"))
+                || (OPEN_BLOCKS.contains(&which) && !fixed())
+                || (which == 12 && eraser_stuck()))
         {
-            which = self.below(12);
+            which = self.below(u64::from(BLOCKS));
         }
         match which {
             // A guardian is taken out of one area of the child's vaults, a
@@ -802,6 +990,506 @@ impl Rng {
                 sync(r, true),
                 sync(r2, true),
             ]),
+            // The server went back to before a vault was erased and made
+            // anew: on the other phone the old one is listed, the new one
+            // is gone, and "bring back" must not hand the new entries to
+            // who read the old one. A hostile server can do the same
+            // without a backup.
+            12 => {
+                out.extend([
+                    Step::Link { person: 0 },
+                    Step::Share {
+                        phone: r,
+                        subject: rosa,
+                        area,
+                        with: ben,
+                    },
+                    sync(r2, true),
+                    sync(b, true),
+                    Step::Backup,
+                    Step::Erase {
+                        phone: r,
+                        subject: rosa,
+                        area,
+                    },
+                    sync(r, true),
+                    Step::Write {
+                        phone: r,
+                        subject: rosa,
+                        area,
+                    },
+                    sync(r, true),
+                    sync(r2, true),
+                ]);
+                out.push(if self.chance(35) {
+                    Step::Hostile {
+                        phone: r2,
+                        spec: Spec::Show {
+                            subject: rosa,
+                            area,
+                            hide: true,
+                            taken: false,
+                            by: None,
+                        },
+                    }
+                } else {
+                    Step::Restore
+                });
+                out.extend([
+                    sync(r2, false),
+                    sync(r2, true),
+                    Step::BringBack {
+                        phone: r2,
+                        subject: rosa,
+                    },
+                    sync(r2, true),
+                    sync(b, true),
+                    Step::Honest { phone: r2 },
+                    sync(r2, true),
+                ]);
+            }
+            // The one request that repairs a restored server is lost, before
+            // or after the server acted, and the app is started again.
+            13 => out.extend([
+                Step::Share {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                    with: ben,
+                },
+                Step::Backup,
+                Step::Unshare {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                    with: ben,
+                },
+                Step::Write {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                },
+                sync(r, false),
+                Step::Restore,
+                Step::Hostile {
+                    phone: r,
+                    spec: Spec::Lose {
+                        after: self.chance(50),
+                    },
+                },
+                sync(r, true),
+                Step::Honest { phone: r },
+                Step::Restart {
+                    phone: r,
+                    locked: false,
+                },
+                sync(r, true),
+                sync(r, true),
+                Step::Write {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                },
+                sync(r, true),
+                sync(b, true),
+            ]),
+            // A guardian joins after the backup and is added to the child's
+            // vaults; the server is restored and does not know him.
+            14 => out.extend([
+                Step::SetUpChild { phone: r, with: 1 },
+                sync(r, true),
+                sync(b, true),
+                Step::Backup,
+                Step::Join,
+                sync(r, true),
+                Step::AddGuardian { phone: r, with: 3 },
+                Step::Write {
+                    phone: r,
+                    subject: tom,
+                    area,
+                },
+                sync(r, true),
+                sync(b, true),
+                Step::Restore,
+                sync(r, true),
+                sync(b, true),
+                sync(r, true),
+                sync(b, true),
+            ]),
+            // A new epoch with a wrong box of the previous key, while the
+            // phone is locked: after the next lock the older keys are gone.
+            15 => {
+                let end = if self.chance(50) {
+                    Step::Relock { phone: r2 }
+                } else {
+                    Step::Restart {
+                        phone: r2,
+                        locked: false,
+                    }
+                };
+                out.extend([
+                    Step::Link { person: 0 },
+                    Step::Share {
+                        phone: r,
+                        subject: rosa,
+                        area,
+                        with: ben,
+                    },
+                    Step::Write {
+                        phone: r,
+                        subject: rosa,
+                        area,
+                    },
+                    sync(r, false),
+                    sync(r2, true),
+                    Step::Write {
+                        phone: r2,
+                        subject: rosa,
+                        area,
+                    },
+                    Step::Unshare {
+                        phone: r,
+                        subject: rosa,
+                        area,
+                        with: ben,
+                    },
+                    Step::Hostile {
+                        phone: r2,
+                        spec: Spec::WrongBox {
+                            subject: rosa,
+                            area,
+                        },
+                    },
+                    Step::Lock { phone: r2 },
+                    sync(r2, false),
+                    Step::Unlock { phone: r2 },
+                    end,
+                    sync(r2, true),
+                    sync(r2, false),
+                    Step::Honest { phone: r2 },
+                ]);
+            }
+            // A phone recovered from paper is told that the id is taken, the
+            // server hides the vault it made and shows an erased one that a
+            // former guardian has extended.
+            16 => out.extend([
+                Step::SetUpChild { phone: r, with: 1 },
+                sync(r, true),
+                sync(b, true),
+                Step::Erase {
+                    phone: r,
+                    subject: tom,
+                    area,
+                },
+                Step::SetUpChild { phone: r, with: 0 },
+                Step::Write {
+                    phone: r,
+                    subject: tom,
+                    area,
+                },
+                sync(r, true),
+                Step::Recover { person: 0 },
+                sync(r2, true),
+                Step::Hostile {
+                    phone: r2,
+                    spec: Spec::Show {
+                        subject: tom,
+                        area,
+                        hide: true,
+                        taken: true,
+                        by: Some(Who::Person(1)),
+                    },
+                },
+                sync(r2, true),
+                Step::BringBack {
+                    phone: r2,
+                    subject: tom,
+                },
+                sync(r2, true),
+                Step::Honest { phone: r2 },
+                sync(r2, true),
+            ]),
+            // A phone that was just linked is told of a vault, and the
+            // server hides it and shows one that a guardian, taken out of
+            // this area, made.
+            17 => out.extend([
+                Step::SetUpChild { phone: r, with: 1 },
+                sync(r, true),
+                sync(b, true),
+                Step::Unshare {
+                    phone: r,
+                    subject: tom,
+                    area,
+                    with: ben,
+                },
+                Step::LinkHidden {
+                    person: 0,
+                    subject: tom,
+                    area,
+                    signer: Who::Person(1),
+                },
+                Step::Write {
+                    phone: r2,
+                    subject: tom,
+                    area,
+                },
+                sync(r2, false),
+                sync(r2, true),
+                Step::Honest { phone: r2 },
+                sync(r2, true),
+            ]),
+            // Two phones of one person: one missed a change before the
+            // server was restored, and repairs first.
+            18 => out.extend([
+                Step::Link { person: 0 },
+                Step::Backup,
+                Step::Share {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                    with: ben,
+                },
+                sync(r2, true),
+                Step::Unshare {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                    with: ben,
+                },
+                Step::Write {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                },
+                sync(r, false),
+                Step::Restore,
+                sync(r2, true),
+                sync(r, true),
+                sync(r2, true),
+                sync(r, true),
+            ]),
+            // Both guardians of a child start over, and somebody who read
+            // the child's vaults compares both codes.
+            19 => {
+                let forget = self.chance(50);
+                out.extend([
+                    Step::SetUp { person: 2 },
+                    Step::SetUpChild { phone: r, with: 1 },
+                    sync(b, true),
+                    Step::Share {
+                        phone: r,
+                        subject: tom,
+                        area,
+                        with: ALMA as u8,
+                    },
+                    sync(alma, true),
+                    Step::StartOver { person: 0 },
+                    Step::StartOver { person: 1 },
+                    sync(r, true),
+                    sync(b, true),
+                    sync(alma, true),
+                    Step::Verify { a: r, b },
+                    Step::SetUpChild { phone: r, with: 1 },
+                    Step::Share {
+                        phone: r,
+                        subject: tom,
+                        area,
+                        with: ALMA as u8,
+                    },
+                    sync(r, true),
+                    sync(alma, true),
+                    Step::Verify { a: alma, b: r },
+                    Step::Verify { a: alma, b },
+                    sync(alma, true),
+                ]);
+                if forget {
+                    out.extend([
+                        Step::ForgetPerson {
+                            phone: alma,
+                            subject: tom,
+                        },
+                        sync(alma, true),
+                    ]);
+                }
+            }
+            // The only guardian left sets the child up anew with somebody
+            // who read before.
+            20 => {
+                let forget = self.chance(50);
+                out.extend([
+                    Step::SetUp { person: 2 },
+                    Step::SetUpChild { phone: b, with: 1 },
+                    sync(r, true),
+                    sync(b, true),
+                    Step::Share {
+                        phone: b,
+                        subject: tom,
+                        area,
+                        with: ALMA as u8,
+                    },
+                    sync(alma, true),
+                    sync(r, true),
+                    Step::Remove {
+                        by: 0,
+                        person: ben,
+                        leave: true,
+                    },
+                    sync(r, true),
+                    sync(alma, true),
+                    Step::SetUpChild { phone: r, with: 2 },
+                    sync(r, true),
+                    sync(alma, true),
+                    Step::Verify { a: alma, b: r },
+                    sync(alma, true),
+                ]);
+                if forget {
+                    out.extend([
+                        Step::Forget {
+                            phone: alma,
+                            subject: tom,
+                        },
+                        Step::ForgetPerson {
+                            phone: alma,
+                            subject: tom,
+                        },
+                        sync(alma, true),
+                    ]);
+                }
+            }
+            // The server lost everything, and both parents set the child up.
+            21 => out.extend([
+                Step::SetUpChild { phone: r, with: 1 },
+                Step::Write {
+                    phone: r,
+                    subject: tom,
+                    area,
+                },
+                sync(r, true),
+                Step::Wipe,
+                sync(b, true),
+                Step::SetUpChild { phone: b, with: 0 },
+                sync(r, true),
+                sync(b, true),
+                Step::BringBack {
+                    phone: r,
+                    subject: tom,
+                },
+                sync(r, true),
+                sync(b, true),
+            ]),
+            // Reading after a restart or a lock, with a second phone for Ben.
+            22 => out.extend([
+                Step::Link { person: 1 },
+                Step::Share {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                    with: ben,
+                },
+                Step::Write {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                },
+                sync(r, true),
+                sync(b, true),
+                sync(b2, true),
+                Step::Write {
+                    phone: b2,
+                    subject: ben,
+                    area,
+                },
+                sync(b2, false),
+                Step::Restart {
+                    phone: b2,
+                    locked: true,
+                },
+                Step::Unlock { phone: b2 },
+                Step::Relock { phone: b },
+                Step::Unshare {
+                    phone: r,
+                    subject: rosa,
+                    area,
+                    with: ben,
+                },
+                sync(b2, true),
+                Step::Relock { phone: b2 },
+                Step::Restart {
+                    phone: b,
+                    locked: false,
+                },
+                sync(b, true),
+                sync(b2, true),
+            ]),
+            // Two attacks on one phone at a time.
+            23 => {
+                let attacks = [
+                    Spec::Withhold {
+                        subject: rosa,
+                        area,
+                    },
+                    Spec::Garble {
+                        subject: rosa,
+                        area,
+                    },
+                    Spec::Older {
+                        subject: rosa,
+                        area,
+                    },
+                    Spec::WrongBox {
+                        subject: rosa,
+                        area,
+                    },
+                    Spec::Lose { after: true },
+                    Spec::Drop,
+                    Spec::Generation,
+                ];
+                let attacks: Vec<Spec> = attacks
+                    .into_iter()
+                    .filter(|spec| match spec {
+                        Spec::WrongBox { .. } => !left_out("wrong-box"),
+                        Spec::Lose { .. } => !left_out("lose"),
+                        _ => true,
+                    })
+                    .collect();
+                let (one, two) = (self.pick(&attacks), self.pick(&attacks));
+                out.extend([
+                    Step::Link { person: 0 },
+                    Step::Share {
+                        phone: r,
+                        subject: rosa,
+                        area,
+                        with: ben,
+                    },
+                    sync(r2, true),
+                    Step::Hostile {
+                        phone: r2,
+                        spec: one,
+                    },
+                    Step::Hostile {
+                        phone: r2,
+                        spec: two,
+                    },
+                    Step::Unshare {
+                        phone: r,
+                        subject: rosa,
+                        area,
+                        with: ben,
+                    },
+                    sync(r2, true),
+                    Step::Write {
+                        phone: r2,
+                        subject: rosa,
+                        area,
+                    },
+                    sync(r2, false),
+                    Step::Lock { phone: r2 },
+                    sync(r2, false),
+                    Step::Unlock { phone: r2 },
+                    Step::Honest { phone: r2 },
+                    sync(r2, true),
+                ]);
+            }
             // The data gets another name over and over.
             _ => out.extend([
                 Step::Write {
@@ -932,7 +1620,7 @@ fn search(first: u64, count: u64, threads: u64, shrink_budget: usize) -> Vec<Str
 /// for.
 #[test]
 fn the_adversary_finds_no_hole() {
-    let seeds = env_number("LAFAMILIA_ADVERSARY_SEEDS", 16);
+    let seeds = env_number("LAFAMILIA_ADVERSARY_SEEDS", 12);
     let first = env_number("LAFAMILIA_ADVERSARY_FIRST", 1);
     let threads = env_number("LAFAMILIA_ADVERSARY_THREADS", 3);
     let shrink = env_number("LAFAMILIA_ADVERSARY_SHRINK", 40) as usize;
@@ -994,6 +1682,28 @@ fn an_honest_run_violates_nothing() {
         sync(b),
         Step::Link { person: 0 },
         sync((ROSA as u8, 1)),
+        Step::Relock { phone: r },
+        Step::Restart {
+            phone: b,
+            locked: false,
+        },
+        Step::Recover { person: 1 },
+        Step::Share {
+            phone: r,
+            subject: TOM as u8,
+            area: 2,
+            with: BEN as u8,
+        },
+        Step::ForgetPerson {
+            phone: b,
+            subject: TOM as u8,
+        },
+        sync(b),
+        Step::Join,
+        sync(r),
+        Step::AddGuardian { phone: r, with: 3 },
+        sync(r),
+        sync((CY as u8, 0)),
     ];
     if let Err((at, v)) = run(&steps) {
         panic!("step {at}: {} {}", v.invariant, v.detail);

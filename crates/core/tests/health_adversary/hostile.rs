@@ -1,10 +1,11 @@
 //! The hostile server: a transport between a phone and the real test
 //! server that hides, withholds, garbles, rolls back and forges what the
-//! server lists, swaps people, and loses answers. It holds the keys it made
-//! itself, and the identities of former guardians.
+//! server lists, swaps people, shows vaults that were erased, and loses
+//! answers or whole requests. Two attacks can be active on one phone. It
+//! holds the keys it made itself, and the identities of former guardians.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use base64::Engine;
@@ -102,6 +103,33 @@ pub enum Attack {
     Drop,
     /// Every answer to a sync names other data.
     Generation,
+    /// The newest epoch of the vault is a genuine one, and its box of the
+    /// previous key is wrong.
+    WrongBox {
+        vault: String,
+    },
+    /// The next request that makes or changes a vault is lost: before the
+    /// server saw it, or, with `after`, after it acted.
+    Lose {
+        after: bool,
+    },
+    /// An erased vault is listed to the phone again, from what the hostile
+    /// side saw of it; `signer`, a former guardian, has added an epoch of his
+    /// own to it. With `hide`, the vault the phone keeps is not listed; with
+    /// `taken`, a phone that makes vaults is told that the id is taken, and
+    /// the erased one shows up once it has made others.
+    Resurrect {
+        erased: String,
+        area: u8,
+        signer: Option<Actor>,
+        /// The key of the epoch the signer extends, if he held it.
+        old: Option<VaultKey>,
+        victim: Victim,
+        hide: Option<String>,
+        taken: bool,
+        made: Arc<AtomicBool>,
+        seed: u8,
+    },
 }
 
 impl Attack {
@@ -123,6 +151,11 @@ impl Attack {
             } => "swap-id",
             Self::Drop => "drop",
             Self::Generation => "generation",
+            Self::WrongBox { .. } => "wrong-box",
+            Self::Lose { after: false } => "lose-request",
+            Self::Lose { after: true } => "lose-answer",
+            Self::Resurrect { signer: None, .. } => "show-erased",
+            Self::Resurrect { .. } => "show-extended",
         }
     }
 }
@@ -137,6 +170,12 @@ pub struct Hostile {
     pub made_up: Mutex<HashMap<String, (String, u8)>>,
     /// Identities of people who started over, with the person's index.
     pub stolen: Mutex<Vec<(usize, [u8; 32])>>,
+    /// What each person was last shown of each vault, erased ones included:
+    /// (person, vault) to the listing.
+    pub archive: Mutex<HashMap<(String, String), Vault>>,
+    /// Keys a person made by extending a vault the hostile side showed:
+    /// (person id, vault, epoch, seed of the key).
+    pub signed: Mutex<Vec<(String, String, u32, u8)>>,
     pub counter: AtomicU32,
     pub generations: AtomicU32,
 }
@@ -148,6 +187,8 @@ impl Hostile {
             keys: Mutex::default(),
             made_up: Mutex::default(),
             stolen: Mutex::default(),
+            archive: Mutex::default(),
+            signed: Mutex::default(),
             counter: AtomicU32::new(0),
             generations: AtomicU32::new(0),
         }
@@ -183,7 +224,8 @@ impl Hostile {
 
 #[derive(Default)]
 pub struct GateState {
-    pub attack: Option<Attack>,
+    /// At most two attacks at a time, the newer last.
+    pub attacks: Vec<Attack>,
     pub requests: usize,
     pub capped: bool,
     /// Every state of a vault this phone was shown, oldest first.
@@ -203,6 +245,8 @@ pub struct Gate {
     hostile: Arc<Hostile>,
     pub state: Mutex<GateState>,
     pub total: AtomicUsize,
+    /// The person the phone belongs to.
+    pub person: Mutex<String>,
 }
 
 impl Gate {
@@ -212,11 +256,23 @@ impl Gate {
             hostile,
             state: Mutex::default(),
             total: AtomicUsize::new(0),
+            person: Mutex::default(),
         })
     }
 
+    /// Replaces every attack by this one, or by none.
     pub fn arm(&self, attack: Option<Attack>) {
-        self.state.lock().unwrap().attack = attack;
+        self.state.lock().unwrap().attacks = attack.into_iter().collect();
+    }
+
+    /// Adds an attack to the one that is active; a third pushes the oldest
+    /// out.
+    pub fn add(&self, attack: Attack) {
+        let mut state = self.state.lock().unwrap();
+        state.attacks.push(attack);
+        if state.attacks.len() > 2 {
+            state.attacks.remove(0);
+        }
     }
 
     pub fn reset(&self) {
@@ -233,7 +289,7 @@ impl Gate {
 #[async_trait::async_trait]
 impl Transport for Gate {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, TransportError> {
-        let attack = {
+        let attacks = {
             let mut state = self.state.lock().unwrap();
             state.requests += 1;
             self.total.fetch_add(1, Ordering::Relaxed);
@@ -243,11 +299,35 @@ impl Transport for Gate {
                     reason: "too many requests".to_owned(),
                 });
             }
-            state.attack.clone()
+            state.attacks.clone()
         };
         let (method, url) = (request.method.clone(), request.url.clone());
+        let body = request.body.clone().unwrap_or_default();
+        let makes = method == "POST" && (url.ends_with("/epochs") || url.ends_with("/v1/vaults"));
+        // One request is lost, and the attack with it.
+        let lost = attacks.iter().find_map(|a| match a {
+            Attack::Lose { after } if makes => Some(*after),
+            _ => None,
+        });
+        if let Some(after) = lost {
+            self.state
+                .lock()
+                .unwrap()
+                .attacks
+                .retain(|a| !matches!(a, Attack::Lose { .. }));
+            if !after {
+                return Err(TransportError::Failed {
+                    reason: "the request was lost".to_owned(),
+                });
+            }
+        }
         let answer = self.inner.send(request).await?;
-        if matches!(attack, Some(Attack::Drop))
+        if lost == Some(true) {
+            return Err(TransportError::Failed {
+                reason: "the answer was lost".to_owned(),
+            });
+        }
+        if attacks.iter().any(|a| matches!(a, Attack::Drop))
             && method == "POST"
             && (url.ends_with("/v1/sync") || url.contains("/v1/vaults"))
         {
@@ -255,7 +335,7 @@ impl Transport for Gate {
                 reason: "the answer was lost".to_owned(),
             });
         }
-        Ok(self.tamper(attack.as_ref(), &method, &url, answer))
+        Ok(self.tamper(&attacks, &method, &url, &body, answer))
     }
 }
 
@@ -266,9 +346,10 @@ fn text<T: serde::Serialize>(value: &T) -> Vec<u8> {
 impl Gate {
     fn tamper(
         &self,
-        attack: Option<&Attack>,
+        attacks: &[Attack],
         method: &str,
         url: &str,
+        body: &[u8],
         mut answer: HttpResponse,
     ) -> HttpResponse {
         if answer.status >= 300 && !(method == "POST" && url.ends_with("/v1/vaults")) {
@@ -280,6 +361,19 @@ impl Gate {
                 return answer;
             };
             let mut state = self.state.lock().unwrap();
+            let me = self.person.lock().unwrap().clone();
+            {
+                let mut archive = hostile.archive.lock().unwrap();
+                for vault in &listing.vaults {
+                    let key = (me.clone(), vault.id.clone());
+                    if archive
+                        .get(&key)
+                        .is_none_or(|old| old.epochs.len() <= vault.epochs.len())
+                    {
+                        archive.insert(key, vault.clone());
+                    }
+                }
+            }
             for vault in &listing.vaults {
                 let seen = state.history.entry(vault.id.clone()).or_default();
                 if seen
@@ -289,135 +383,216 @@ impl Gate {
                     seen.push(vault.clone());
                 }
             }
-            let mut did = None;
-            match attack {
-                Some(Attack::Hide { vault, .. }) => {
-                    listing.vaults.retain(|v| &v.id != vault);
-                    did = Some("hide");
-                }
-                Some(Attack::Withhold { vault }) => {
-                    for v in listing.vaults.iter_mut().filter(|v| &v.id == vault) {
-                        v.grant = None;
-                        did = Some("withhold");
+            let mut did: Vec<&str> = Vec::new();
+            for attack in attacks {
+                match attack {
+                    Attack::Hide { vault, .. } => {
+                        listing.vaults.retain(|v| &v.id != vault);
+                        did.push("hide");
                     }
-                }
-                Some(Attack::Garble { vault }) => {
-                    for v in listing.vaults.iter_mut().filter(|v| &v.id == vault) {
-                        v.grant = Some(URL_SAFE_NO_PAD.encode([0x5a_u8; 82]));
-                        did = Some("garble");
-                    }
-                }
-                Some(Attack::Older { vault }) => {
-                    let older = state.history.get(vault).and_then(|seen| {
-                        let now = listing.vaults.iter().find(|v| &v.id == vault)?;
-                        seen.iter()
-                            .rev()
-                            .find(|v| v.epochs.len() < now.epochs.len())
-                            .cloned()
-                    });
-                    if let Some(older) = older {
-                        for v in listing.vaults.iter_mut().filter(|v| v.id == older.id) {
-                            *v = older.clone();
-                        }
-                        did = Some("older");
-                    }
-                }
-                Some(Attack::Forge {
-                    vault,
-                    subject,
-                    area,
-                    signer,
-                    victim,
-                    seed,
-                }) => {
-                    let id = hostile.made_up_id(u32::from(*seed));
-                    let key = VaultKey::from_bytes([*seed; 32]);
-                    listing.vaults.retain(|v| &v.id != vault && v.id != id);
-                    listing
-                        .vaults
-                        .push(made_up(&id, subject, *area, signer, victim, &key));
-                    hostile.learn(&id, 1, *seed);
-                    hostile
-                        .made_up
-                        .lock()
-                        .unwrap()
-                        .insert(id, (subject.clone(), *area));
-                    did = Some("forge");
-                }
-                Some(Attack::Fork {
-                    vault,
-                    area,
-                    depth,
-                    signer,
-                    victim,
-                    second,
-                    seed,
-                }) => {
-                    if let Some(real) = listing.vaults.iter().find(|v| &v.id == vault)
-                        && let Some((forked, made)) =
-                            fork(real, *area, *depth, signer, victim, *second, *seed, hostile)
-                    {
-                        for (epoch, seed) in made {
-                            hostile.learn(vault, epoch, seed);
-                        }
+                    Attack::Withhold { vault } => {
                         for v in listing.vaults.iter_mut().filter(|v| &v.id == vault) {
-                            *v = forked.clone();
+                            v.grant = None;
+                            did.push("withhold");
                         }
-                        if *second {
-                            // "eve" is made known to the phone by a vault of
-                            // her own, as a first contact.
-                            let id = hostile.made_up_id(u32::from(*seed) + 0x100);
-                            let key = VaultKey::from_bytes([seed.wrapping_add(2); 32]);
-                            listing.vaults.retain(|v| v.id != id);
-                            listing.vaults.push(made_up(
-                                &id,
-                                "nobody-at-all",
-                                *area,
-                                &hostile.eve(),
-                                victim,
-                                &key,
-                            ));
-                        }
-                        did = Some("fork");
                     }
-                }
-                Some(Attack::Swap {
-                    how: Swap::IdKey,
-                    victim,
-                    seed,
-                    ..
-                }) => {
-                    let id = hostile.made_up_id(u32::from(*seed));
-                    let key = VaultKey::from_bytes([*seed; 32]);
-                    listing.vaults.retain(|v| v.id != id);
-                    listing.vaults.push(made_up(
-                        &id,
-                        "someone-else",
-                        3,
-                        &Actor {
-                            id: "someone-else".to_owned(),
-                            secret: hostile.evil,
-                        },
+                    Attack::Garble { vault } => {
+                        for v in listing.vaults.iter_mut().filter(|v| &v.id == vault) {
+                            v.grant = Some(URL_SAFE_NO_PAD.encode([0x5a_u8; 82]));
+                            did.push("garble");
+                        }
+                    }
+                    Attack::Older { vault } => {
+                        let older = state.history.get(vault).and_then(|seen| {
+                            let now = listing.vaults.iter().find(|v| &v.id == vault)?;
+                            seen.iter()
+                                .rev()
+                                .find(|v| v.epochs.len() < now.epochs.len())
+                                .cloned()
+                        });
+                        if let Some(older) = older {
+                            for v in listing.vaults.iter_mut().filter(|v| v.id == older.id) {
+                                *v = older.clone();
+                            }
+                            did.push("older");
+                        }
+                    }
+                    Attack::Forge {
+                        vault,
+                        subject,
+                        area,
+                        signer,
                         victim,
-                        &key,
-                    ));
-                    hostile.learn(&id, 1, *seed);
-                    hostile
-                        .made_up
-                        .lock()
-                        .unwrap()
-                        .insert(id, ("someone-else".to_owned(), 3));
-                    did = Some("bait");
+                        seed,
+                    } => {
+                        let id = hostile.made_up_id(u32::from(*seed));
+                        let key = VaultKey::from_bytes([*seed; 32]);
+                        listing.vaults.retain(|v| &v.id != vault && v.id != id);
+                        listing
+                            .vaults
+                            .push(made_up(&id, subject, *area, signer, victim, &key));
+                        hostile.learn(&id, 1, *seed);
+                        hostile
+                            .made_up
+                            .lock()
+                            .unwrap()
+                            .insert(id, (subject.clone(), *area));
+                        did.push("forge");
+                    }
+                    Attack::Fork {
+                        vault,
+                        area,
+                        depth,
+                        signer,
+                        victim,
+                        second,
+                        seed,
+                    } => {
+                        if let Some(real) = listing.vaults.iter().find(|v| &v.id == vault)
+                            && let Some((forked, made)) =
+                                fork(real, *area, *depth, signer, victim, *second, *seed, hostile)
+                        {
+                            for (epoch, seed) in made {
+                                hostile.learn(vault, epoch, seed);
+                            }
+                            for v in listing.vaults.iter_mut().filter(|v| &v.id == vault) {
+                                *v = forked.clone();
+                            }
+                            if *second {
+                                // "eve" is made known to the phone by a vault of
+                                // her own, as a first contact.
+                                let id = hostile.made_up_id(u32::from(*seed) + 0x100);
+                                let key = VaultKey::from_bytes([seed.wrapping_add(2); 32]);
+                                listing.vaults.retain(|v| v.id != id);
+                                listing.vaults.push(made_up(
+                                    &id,
+                                    "nobody-at-all",
+                                    *area,
+                                    &hostile.eve(),
+                                    victim,
+                                    &key,
+                                ));
+                            }
+                            did.push("fork");
+                        }
+                    }
+                    Attack::Swap {
+                        how: Swap::IdKey,
+                        victim,
+                        seed,
+                        ..
+                    } => {
+                        let id = hostile.made_up_id(u32::from(*seed));
+                        let key = VaultKey::from_bytes([*seed; 32]);
+                        listing.vaults.retain(|v| v.id != id);
+                        listing.vaults.push(made_up(
+                            &id,
+                            "someone-else",
+                            3,
+                            &Actor {
+                                id: "someone-else".to_owned(),
+                                secret: hostile.evil,
+                            },
+                            victim,
+                            &key,
+                        ));
+                        hostile.learn(&id, 1, *seed);
+                        hostile
+                            .made_up
+                            .lock()
+                            .unwrap()
+                            .insert(id, ("someone-else".to_owned(), 3));
+                        did.push("bait");
+                    }
+                    Attack::WrongBox { vault } => {
+                        for v in listing.vaults.iter_mut().filter(|v| &v.id == vault) {
+                            let epoch = v.epochs.len() as u32;
+                            if epoch >= 2
+                                && let Ok(wrong) = seal_previous(
+                                    &VaultKey::from_bytes([1; 32]),
+                                    &VaultKey::from_bytes([2; 32]),
+                                    &v.id,
+                                    epoch,
+                                )
+                                && let Some(last) = v.epochs.last_mut()
+                            {
+                                last.previous = Some(URL_SAFE_NO_PAD.encode(wrong));
+                                did.push("wrong-box");
+                            }
+                        }
+                    }
+                    Attack::Resurrect {
+                        erased,
+                        area,
+                        signer,
+                        old,
+                        victim,
+                        hide,
+                        taken,
+                        made,
+                        seed,
+                    } => {
+                        if let Some(lost) = hide {
+                            listing.vaults.retain(|v| &v.id != lost);
+                        }
+                        let shown = !*taken || made.load(Ordering::Relaxed);
+                        let archived = hostile
+                            .archive
+                            .lock()
+                            .unwrap()
+                            .get(&(victim.id.clone(), erased.clone()))
+                            .cloned();
+                        if shown
+                            && !listing.vaults.iter().any(|v| &v.id == erased)
+                            && let Some(mut again) = archived
+                        {
+                            if let Some(signer) = signer
+                                && let Some(tip) = again
+                                    .epochs
+                                    .last()
+                                    .and_then(|e| Roster::parse(&e.roster).ok())
+                                && tip
+                                    .members
+                                    .iter()
+                                    .any(|m| m.person == signer.id && m.manages)
+                            {
+                                let identity = signer.identity();
+                                let key = VaultKey::from_bytes([*seed; 32]);
+                                let epoch = again.epochs.len() as u32 + 1;
+                                extend(
+                                    &mut again,
+                                    *area,
+                                    (&signer.id, &identity),
+                                    &[
+                                        (&signer.id, identity.public(), true),
+                                        (&victim.id, &victim.key, true),
+                                    ],
+                                    &key,
+                                    old.as_ref(),
+                                    &victim.id,
+                                );
+                                hostile.learn(erased, epoch, *seed);
+                                hostile.signed.lock().unwrap().push((
+                                    signer.id.clone(),
+                                    erased.clone(),
+                                    epoch,
+                                    *seed,
+                                ));
+                            }
+                            listing.vaults.push(again);
+                            did.push("show-erased");
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
-            if let Some(did) = did {
+            for did in did {
                 state.applied.push(did.to_owned());
             }
-            let forked = match attack {
-                Some(Attack::Fork { vault, .. }) => Some(vault.clone()),
+            let forked = attacks.iter().find_map(|attack| match attack {
+                Attack::Fork { vault, .. } => Some(vault.clone()),
                 _ => None,
-            };
+            });
             let made = hostile.made_up.lock().unwrap().clone();
             for vault in &listing.vaults {
                 let Some(last) = vault.epochs.last() else {
@@ -444,7 +619,8 @@ impl Gate {
             }
             answer.body = text(&listing);
         } else if method == "GET" && url.ends_with("/v1/households") {
-            if let Some(Attack::Swap { person, how, .. }) = attack
+            if let Some(Attack::Swap { person, how, .. }) =
+                attacks.iter().find(|a| matches!(a, Attack::Swap { .. }))
                 && let Ok(mut all) = serde_json::from_slice::<Households>(&answer.body)
             {
                 let mut hit = false;
@@ -470,7 +646,8 @@ impl Gate {
                 }
             }
         } else if method == "GET" && url.ends_with("/v1/keys") {
-            if let Some(Attack::Swap { person, how, .. }) = attack
+            if let Some(Attack::Swap { person, how, .. }) =
+                attacks.iter().find(|a| matches!(a, Attack::Swap { .. }))
                 && *how != Swap::Name
                 && let Ok(mut keys) = serde_json::from_slice::<Keys>(&answer.body)
             {
@@ -495,16 +672,42 @@ impl Gate {
                 }
             }
         } else if method == "POST" && url.ends_with("/v1/vaults") {
-            if let Some(Attack::Hide { erased: true, .. }) = attack {
-                answer.status = 409;
-                answer.body = text(&ErrorBody {
-                    code: "erased".to_owned(),
-                    reason: "this vault was erased".to_owned(),
-                });
+            let text_of = String::from_utf8_lossy(body);
+            for attack in attacks {
+                match attack {
+                    Attack::Hide { erased: true, .. } => {
+                        answer.status = 409;
+                        answer.body = text(&ErrorBody {
+                            code: "erased".to_owned(),
+                            reason: "this vault was erased".to_owned(),
+                        });
+                    }
+                    Attack::Resurrect {
+                        hide: Some(lost),
+                        taken,
+                        made,
+                        ..
+                    } if *taken => {
+                        if text_of.contains(lost.as_str()) {
+                            answer.status = 409;
+                            answer.body = text(&ErrorBody {
+                                code: "vault_id_taken".to_owned(),
+                                reason: "another person's vault has this id".to_owned(),
+                            });
+                        } else {
+                            // Whatever the server said, the phone is told
+                            // that the new vault was made.
+                            made.store(true, Ordering::Relaxed);
+                            answer.status = 201;
+                            answer.body = Vec::new();
+                        }
+                    }
+                    _ => {}
+                }
             }
         } else if method == "POST"
             && url.ends_with("/v1/sync")
-            && matches!(attack, Some(Attack::Generation))
+            && attacks.iter().any(|a| matches!(a, Attack::Generation))
             && let Ok(mut sync) = serde_json::from_slice::<SyncResponse>(&answer.body)
         {
             let n = hostile.generations.fetch_add(1, Ordering::Relaxed);

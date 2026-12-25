@@ -5,8 +5,8 @@ use lafamilia_core::{HealthArea, KeyTrust, MemberRole};
 use serde_json::json;
 
 use crate::hostile::{Actor, Attack, Swap, Victim};
-use crate::model::{AREAS, Model, Violation, area_no};
-use crate::world::{ALMA, BEN, PEOPLE, RITA, ROSA, TOM, World};
+use crate::model::{AREAS, Added, Model, Violation, area_no};
+use crate::world::{ALMA, BEN, CY, PEOPLE, Person, RITA, ROSA, TOM, World};
 
 /// A phone: the nth live phone of a person.
 pub type P = (u8, u8);
@@ -55,6 +55,24 @@ pub enum Spec {
     },
     Drop,
     Generation,
+    WrongBox {
+        subject: u8,
+        area: u8,
+    },
+    /// The next request that makes or changes a vault is lost.
+    Lose {
+        after: bool,
+    },
+    /// An erased vault of the subject and area is listed again, extended by
+    /// `by` if he was one of its guardians; `hide` hides the vault that is
+    /// kept now, `taken` makes "bring back" meet `vault_id_taken`.
+    Show {
+        subject: u8,
+        area: u8,
+        hide: bool,
+        taken: bool,
+        by: Option<Who>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,6 +169,38 @@ pub enum Step {
     Honest {
         phone: P,
     },
+    /// Cy joins the household and sets up health.
+    Join,
+    /// `with` becomes a guardian of Tom in all his vaults.
+    AddGuardian {
+        phone: P,
+        with: u8,
+    },
+    ForgetPerson {
+        phone: P,
+        subject: u8,
+    },
+    /// The person's paper key on a new phone.
+    Recover {
+        person: u8,
+    },
+    /// The app is started again on the same files.
+    Restart {
+        phone: P,
+        locked: bool,
+    },
+    /// Locked and opened again at once.
+    Relock {
+        phone: P,
+    },
+    /// A new phone of the person, which the server hides the vault it is
+    /// told of from, and shows a vault `signer` made in its place.
+    LinkHidden {
+        person: u8,
+        subject: u8,
+        area: u8,
+        signer: Who,
+    },
 }
 
 fn area(a: u8) -> HealthArea {
@@ -158,12 +208,12 @@ fn area(a: u8) -> HealthArea {
 }
 
 fn subject(world: &World, s: u8) -> String {
-    world.people[usize::from(s) % PEOPLE].id.clone()
+    world.people[usize::from(s) % world.people.len()].id.clone()
 }
 
 /// The nth live phone of the person, if they have one.
 pub fn phone_of(world: &World, (person, nth): P) -> Option<usize> {
-    let person = usize::from(person) % 4;
+    let person = usize::from(person) % PEOPLE;
     let mine: Vec<usize> = world
         .live()
         .into_iter()
@@ -173,8 +223,11 @@ pub fn phone_of(world: &World, (person, nth): P) -> Option<usize> {
 }
 
 fn guardians(world: &World) -> Vec<usize> {
-    let _ = world;
-    vec![ROSA, BEN, ALMA]
+    let mut pool = vec![ROSA, BEN, ALMA];
+    if world.people.len() > CY {
+        pool.push(CY);
+    }
+    pool
 }
 
 impl Step {
@@ -196,11 +249,16 @@ impl Step {
             | Self::Forget { phone, .. }
             | Self::EraseStranded { phone, .. }
             | Self::Hostile { phone, .. }
+            | Self::AddGuardian { phone, .. }
+            | Self::ForgetPerson { phone, .. }
+            | Self::Restart { phone, .. }
+            | Self::Relock { phone }
             | Self::Honest { phone } => Some(phone),
             Self::Verify { a, .. } => Some(a),
-            Self::SetUp { person } | Self::Link { person } | Self::StartOver { person } => {
-                Some((person, 0))
-            }
+            Self::SetUp { person }
+            | Self::Link { person }
+            | Self::LinkHidden { person, .. }
+            | Self::StartOver { person } => Some((person, 0)),
             _ => None,
         }
     }
@@ -256,14 +314,29 @@ impl Step {
                 let Some(p) = phone_of(world, phone) else {
                     return Ok(());
                 };
-                let (s, with) = (subject(world, s), subject(world, with % 4));
+                let (s, with) = (
+                    subject(world, s),
+                    subject(world, with % world.people.len() as u8),
+                );
                 let core = &world.phones[p].core;
                 let done = if matches!(self, Self::Share { .. }) {
-                    core.health_share(s, area(a), with).await
+                    core.health_share(s.clone(), area(a), with.clone()).await
                 } else {
-                    core.health_unshare(s, area(a), with).await
+                    core.health_unshare(s.clone(), area(a), with.clone()).await
                 };
                 trace(&format!("{done:?}"));
+                if matches!(self, Self::Share { .. })
+                    && done.is_ok()
+                    && let Ok(handle) = core.vault_of(&s, area(a))
+                {
+                    m.added.push(Added {
+                        person: with,
+                        subject: s,
+                        area: Some(area_no(area(a))),
+                        vaults: vec![handle.id],
+                        at: m.tick,
+                    });
+                }
             }
             Self::Erase {
                 phone,
@@ -273,7 +346,7 @@ impl Step {
                 let Some(p) = phone_of(world, phone) else {
                     return Ok(());
                 };
-                let si = usize::from(s) % PEOPLE;
+                let si = usize::from(s) % world.people.len();
                 let done = world.phones[p]
                     .core
                     .health_delete_vault(world.id(si).to_owned(), area(a))
@@ -302,8 +375,10 @@ impl Step {
             }
             Self::SetUp { person } => {
                 let person = usize::from(person) % 4;
-                if let Some(p) = phone_of(world, (person as u8, 0)) {
-                    let _ = world.phones[p].core.health_set_up().await;
+                if let Some(p) = phone_of(world, (person as u8, 0))
+                    && let Ok(paper) = world.phones[p].core.health_set_up().await
+                {
+                    world.paper.insert(person, paper);
                 }
             }
             Self::Lock { phone } => {
@@ -358,17 +433,33 @@ impl Step {
                     return Ok(());
                 }
                 let new = world.add_phone(person, None).await;
-                let _ = world.phones[new].core.health_refresh().await;
-                if let Ok(lafamilia_core::HealthState::WaitingForLink { qr, .. }) =
-                    world.phones[new].core.health_begin_link()
-                    && world.phones[from]
-                        .core
-                        .health_approve_link(qr)
-                        .await
-                        .is_ok()
-                {
-                    let _ = world.phones[new].core.health_poll_link().await;
+                link(world, m, from, new).await;
+            }
+            Self::LinkHidden {
+                person,
+                subject: s,
+                area: a,
+                signer,
+            } => {
+                let person = usize::from(person) % 4;
+                let mine = world
+                    .live()
+                    .into_iter()
+                    .filter(|i| world.phones[*i].person == person)
+                    .count();
+                let Some(from) = phone_of(world, (person as u8, 0)) else {
+                    return Ok(());
+                };
+                if mine >= 2 || !world.phones[from].unlocked() {
+                    return Ok(());
                 }
+                let new = world.add_phone(person, None).await;
+                // The true vault is hidden from the new phone from its first
+                // request on, and one that `signer` made is listed instead.
+                let live = live_vaults(world).await;
+                let attack = forge_for(world, m, from, &live, s, a, signer);
+                world.phones[new].gate.arm(attack);
+                link(world, m, from, new).await;
             }
             Self::StartOver { person } => {
                 let person = usize::from(person) % 4;
@@ -389,7 +480,11 @@ impl Step {
                     .collect();
                 let new = world.add_phone(person, None).await;
                 let _ = world.phones[new].core.health_refresh().await;
-                if world.phones[new].core.health_start_over().await.is_ok() {
+                let started = world.phones[new].core.health_start_over().await;
+                if let Ok(paper) = &started {
+                    world.paper.insert(person, paper.clone());
+                }
+                if started.is_ok() {
                     // The old phones are lost, and a thief has their keys.
                     for i in olds {
                         world.phones[i].retired = true;
@@ -461,13 +556,14 @@ impl Step {
                 let gone: Vec<&String> = before.iter().filter(|id| !after.contains(*id)).collect();
                 // Only vaults the phone keeps are brought back: a reader's copy
                 // goes with the access (health-vaults.md 2, sign-out rules).
-                let keeps = ph.person == usize::from(s) % PEOPLE || usize::from(s) % PEOPLE == TOM;
+                let keeps = ph.person == usize::from(s) % world.people.len()
+                    || usize::from(s) % world.people.len() == TOM;
                 if done.is_ok() && keeps && !gone.is_empty() {
                     return Err(Violation {
                         invariant: "3 NO SILENT LOSS",
                         detail: format!(
                             "bringing back the vaults of {} on {} said it was done, and {} of the {} entries the phone held of them are gone",
-                            world.people[usize::from(s) % PEOPLE].name,
+                            world.people[usize::from(s) % world.people.len()].name,
                             crate::model::who(world, p),
                             gone.len(),
                             before.len()
@@ -503,7 +599,7 @@ impl Step {
                 let Some(p) = phone_of(world, phone) else {
                     return Ok(());
                 };
-                let si = usize::from(s) % PEOPLE;
+                let si = usize::from(s) % world.people.len();
                 if world.phones[p]
                     .core
                     .health_forget_vaults(world.id(si).to_owned())
@@ -517,7 +613,7 @@ impl Step {
                 let Some(p) = phone_of(world, phone) else {
                     return Ok(());
                 };
-                let si = usize::from(s) % PEOPLE;
+                let si = usize::from(s) % world.people.len();
                 if world.phones[p]
                     .core
                     .health_erase_stranded(world.id(si).to_owned())
@@ -545,16 +641,151 @@ impl Step {
                 let Some(p) = phone_of(world, phone) else {
                     return Ok(());
                 };
-                let attack = resolve(world, m, p, spec);
-                world.phones[p].gate.arm(attack);
+                let live = live_vaults(world).await;
+                if let Some(attack) = resolve(world, m, p, spec, &live) {
+                    world.phones[p].gate.add(attack);
+                }
             }
             Self::Honest { phone } => {
                 if let Some(p) = phone_of(world, phone) {
                     world.phones[p].gate.arm(None);
                 }
             }
+            Self::Join => {
+                if world.people.len() > CY {
+                    return Ok(());
+                }
+                let Some(admin) = phone_of(world, (ROSA as u8, 0)) else {
+                    return Ok(());
+                };
+                let household = world.household.clone();
+                let Ok(invitation) = world.phones[admin]
+                    .core
+                    .invite(household, MemberRole::Adult)
+                    .await
+                else {
+                    return Ok(());
+                };
+                let new = world.add_phone(CY, Some(&invitation.link)).await;
+                let id = world.phones[new].id();
+                world.people.push(Person { name: "Cy", id });
+                if let Ok(paper) = world.phones[new].core.health_set_up().await {
+                    world.paper.insert(CY, paper);
+                }
+                let _ = world.phones[new].core.refresh_households().await;
+                let _ = world.phones[new].core.health_refresh().await;
+                let _ = world.phones[admin].core.refresh_households().await;
+            }
+            Self::AddGuardian { phone, with } => {
+                let Some(p) = phone_of(world, phone) else {
+                    return Ok(());
+                };
+                let pool = guardians(world);
+                let who = pool[usize::from(with) % pool.len()];
+                let child = world.id(TOM).to_owned();
+                let done = world.phones[p]
+                    .core
+                    .health_add_guardian(child.clone(), world.id(who).to_owned())
+                    .await;
+                trace(&format!("{done:?}"));
+                if done.is_ok() {
+                    let core = &world.phones[p].core;
+                    let vaults = AREAS
+                        .iter()
+                        .filter_map(|a| core.vault_of(&child, *a).ok())
+                        .map(|h| h.id)
+                        .collect();
+                    m.added.push(Added {
+                        person: world.id(who).to_owned(),
+                        subject: child,
+                        area: None,
+                        vaults,
+                        at: m.tick,
+                    });
+                }
+            }
+            Self::ForgetPerson { phone, subject: s } => {
+                let Some(p) = phone_of(world, phone) else {
+                    return Ok(());
+                };
+                let si = usize::from(s) % world.people.len();
+                let done = world.phones[p]
+                    .core
+                    .health_forget_person(world.id(si).to_owned())
+                    .await;
+                trace(&format!("{done:?}"));
+            }
+            Self::Recover { person } => {
+                let person = usize::from(person) % PEOPLE;
+                let Some(paper) = world.paper.get(&person).cloned() else {
+                    return Ok(());
+                };
+                let mine = world
+                    .live()
+                    .into_iter()
+                    .filter(|i| world.phones[*i].person == person)
+                    .count();
+                if mine >= 2 || world.identity_of(person).is_none() {
+                    return Ok(());
+                }
+                let new = world.add_phone(person, None).await;
+                let _ = world.phones[new].core.health_refresh().await;
+                if world.phones[new].core.health_recover(paper).await.is_err() {
+                    world.phones[new].retired = true;
+                }
+            }
+            Self::Restart { phone, locked } => {
+                let Some(p) = phone_of(world, phone) else {
+                    return Ok(());
+                };
+                let before = world.phones[p].unlocked().then(|| m.readable(world, p));
+                let ph = &mut world.phones[p];
+                ph.core = ph.phone.start_with(ph.gate.clone());
+                let _ = ph.core.health_unlock();
+                if let Some(before) = before {
+                    m.same_reads(world, p, &before, "restarted")?;
+                }
+                if locked {
+                    world.phones[p].core.health_lock();
+                }
+            }
+            Self::Relock { phone } => {
+                let Some(p) = phone_of(world, phone) else {
+                    return Ok(());
+                };
+                if !world.phones[p].unlocked() {
+                    return Ok(());
+                }
+                let before = m.readable(world, p);
+                world.phones[p].core.health_lock();
+                let _ = world.phones[p].core.health_unlock();
+                m.same_reads(world, p, &before, "locked and opened again")?;
+            }
         }
         Ok(())
+    }
+}
+
+/// Which vaults the honest server holds.
+async fn live_vaults(world: &World) -> std::collections::BTreeSet<String> {
+    world.held().await.into_iter().map(|h| h.id).collect()
+}
+
+/// A new phone of the same person, linked by the old one. What the old phone
+/// remembers is the new one's to know: the model learns it too.
+async fn link(world: &mut World, m: &mut Model, from: usize, new: usize) {
+    let _ = world.phones[new].core.health_refresh().await;
+    if let Ok(lafamilia_core::HealthState::WaitingForLink { qr, .. }) =
+        world.phones[new].core.health_begin_link()
+        && world.phones[from]
+            .core
+            .health_approve_link(qr)
+            .await
+            .is_ok()
+    {
+        let _ = world.phones[new].core.health_poll_link().await;
+        let _ = world.phones[new].core.health_refresh().await;
+        m.inherit(world, from, new);
     }
 }
 
@@ -588,7 +819,7 @@ fn write(world: &mut World, m: &mut Model, phone: P, s: u8, a: u8, times: usize)
     let Some(p) = phone_of(world, phone) else {
         return;
     };
-    let si = usize::from(s) % PEOPLE;
+    let si = usize::from(s) % world.people.len();
     let ph = &world.phones[p];
     if !ph.unlocked() {
         return;
@@ -622,6 +853,7 @@ fn write(world: &mut World, m: &mut Model, phone: P, s: u8, a: u8, times: usize)
         }
         if put.is_ok() {
             let out = m.out_of(p, si, area(a));
+            let readers = m.readers_of(world.id(ph.person), p, si, area(a));
             m.recs.insert(
                 rid,
                 crate::model::Rec {
@@ -631,23 +863,43 @@ fn write(world: &mut World, m: &mut Model, phone: P, s: u8, a: u8, times: usize)
                     note,
                     alive: true,
                     out,
+                    readers,
+                    vault: handle.id.clone(),
+                    at: m.tick,
                 },
             );
         }
     }
 }
 
-/// Which vault of the subject and area the server holds, by its database.
-fn vault_id(m: &Model, world: &World, s: u8, a: u8) -> Option<String> {
+/// Which vault of the subject and area the server holds, by its database:
+/// one that is listed now, if there is one.
+fn vault_id(
+    m: &Model,
+    world: &World,
+    live: &std::collections::BTreeSet<String>,
+    s: u8,
+    a: u8,
+) -> Option<String> {
+    let mut found = vaults_of(m, world, s, a);
+    if found.iter().any(|id| live.contains(id)) {
+        found.retain(|id| live.contains(id));
+    }
+    found.first().cloned()
+}
+
+/// Every vault the honest holders ever opened for the subject and area, by
+/// id.
+fn vaults_of(m: &Model, world: &World, s: u8, a: u8) -> Vec<String> {
     let subject = subject(world, s);
-    let mut found: Vec<&String> = m
+    let mut found: Vec<String> = m
         .areas
         .iter()
         .filter(|(_, (who, no))| *who == subject && *no == area_no(area(a)))
-        .map(|(id, _)| id)
+        .map(|(id, _)| id.clone())
         .collect();
     found.sort();
-    found.first().map(|id| (*id).clone())
+    found
 }
 
 fn actor(world: &World, who: Who) -> Option<Actor> {
@@ -684,7 +936,13 @@ fn actor(world: &World, who: Who) -> Option<Actor> {
 /// until codes are compared (health-vaults.md 7, "a first listing that is a
 /// backup, or a made-up vault, on a phone that has never seen that person",
 /// and 2, "a key swapped at first contact is found only by the QR check").
-fn resolve(world: &World, m: &Model, p: usize, spec: Spec) -> Option<Attack> {
+fn resolve(
+    world: &World,
+    m: &Model,
+    p: usize,
+    spec: Spec,
+    live: &std::collections::BTreeSet<String>,
+) -> Option<Attack> {
     let ph = &world.phones[p];
     let identity = ph.identity()?;
     let victim = Victim {
@@ -693,7 +951,7 @@ fn resolve(world: &World, m: &Model, p: usize, spec: Spec) -> Option<Attack> {
     };
     let known = |s: u8, a: u8| {
         ph.core
-            .vault_of(world.id(usize::from(s) % PEOPLE), area(a))
+            .vault_of(world.id(usize::from(s) % world.people.len()), area(a))
             .is_ok()
     };
     let seed = 0x40 + (world.hostile.next() % 0x80) as u8;
@@ -703,33 +961,33 @@ fn resolve(world: &World, m: &Model, p: usize, spec: Spec) -> Option<Attack> {
             area: a,
             erased,
         } if known(s, a) => Attack::Hide {
-            vault: vault_id(m, world, s, a)?,
+            vault: vault_id(m, world, live, s, a)?,
             erased,
         },
         Spec::Withhold {
             subject: s,
             area: a,
         } if known(s, a) => Attack::Withhold {
-            vault: vault_id(m, world, s, a)?,
+            vault: vault_id(m, world, live, s, a)?,
         },
         Spec::Garble {
             subject: s,
             area: a,
         } if known(s, a) => Attack::Garble {
-            vault: vault_id(m, world, s, a)?,
+            vault: vault_id(m, world, live, s, a)?,
         },
         Spec::Older {
             subject: s,
             area: a,
         } if known(s, a) => Attack::Older {
-            vault: vault_id(m, world, s, a)?,
+            vault: vault_id(m, world, live, s, a)?,
         },
         Spec::Forge {
             subject: s,
             area: a,
             signer,
         } if known(s, a) => Attack::Forge {
-            vault: vault_id(m, world, s, a)?,
+            vault: vault_id(m, world, live, s, a)?,
             subject: subject(world, s),
             area: area_no(area(a)),
             signer: actor(world, signer)?,
@@ -743,7 +1001,7 @@ fn resolve(world: &World, m: &Model, p: usize, spec: Spec) -> Option<Attack> {
             signer,
             second,
         } if known(s, a) => Attack::Fork {
-            vault: vault_id(m, world, s, a)?,
+            vault: vault_id(m, world, live, s, a)?,
             area: area_no(area(a)),
             depth: usize::from(depth % 3),
             signer: actor(world, signer)?,
@@ -763,9 +1021,86 @@ fn resolve(world: &World, m: &Model, p: usize, spec: Spec) -> Option<Attack> {
                 seed,
             }
         }
+        Spec::WrongBox {
+            subject: s,
+            area: a,
+        } if known(s, a) => Attack::WrongBox {
+            vault: vault_id(m, world, live, s, a)?,
+        },
+        Spec::Lose { after } => Attack::Lose { after },
+        Spec::Show {
+            subject: s,
+            area: a,
+            hide,
+            taken,
+            by,
+        } => {
+            // A vault of the subject and area that is gone from the server.
+            let erased = vaults_of(m, world, s, a)
+                .into_iter()
+                .rfind(|id| !live.contains(id))?;
+            let signer = match by {
+                Some(who) => Some(actor(world, who)?),
+                None => None,
+            };
+            let hidden = if hide {
+                Some(vault_id(m, world, live, s, a).filter(|id| live.contains(id))?)
+            } else {
+                None
+            };
+            // What the former guardian held of the vault: its newest epoch.
+            let old = signer.as_ref().and_then(|signer| {
+                let epochs = world
+                    .hostile
+                    .archive
+                    .lock()
+                    .unwrap()
+                    .get(&(victim.id.clone(), erased.clone()))
+                    .map(|v| v.epochs.len() as u32)?;
+                m.key_of(&signer.id, &erased, epochs)
+            });
+            Attack::Resurrect {
+                erased,
+                area: area_no(area(a)),
+                signer,
+                old,
+                victim,
+                hide: hidden,
+                taken,
+                made: Default::default(),
+                seed,
+            }
+        }
         Spec::Drop => Attack::Drop,
         Spec::Generation => Attack::Generation,
         _ => return None,
+    })
+}
+
+/// The attack of a hidden vault and a forged one, for a phone of the person
+/// that `from` belongs to, which has not been linked yet.
+fn forge_for(
+    world: &World,
+    m: &Model,
+    from: usize,
+    live: &std::collections::BTreeSet<String>,
+    s: u8,
+    a: u8,
+    signer: Who,
+) -> Option<Attack> {
+    let person = world.phones[from].person;
+    let identity = world.identity_of(person)?;
+    let victim = Victim {
+        id: world.id(person).to_owned(),
+        key: *identity.public(),
+    };
+    Some(Attack::Forge {
+        vault: vault_id(m, world, live, s, a)?,
+        subject: subject(world, s),
+        area: area_no(area(a)),
+        signer: actor(world, signer)?,
+        victim,
+        seed: 0x40 + (world.hostile.next() % 0x80) as u8,
     })
 }
 

@@ -2,6 +2,7 @@
 //! the reader and Tom, a child without a phone, on a real server, every
 //! phone behind a transport the hostile server controls.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine;
@@ -19,7 +20,9 @@ pub const BEN: usize = 1;
 pub const ALMA: usize = 2;
 pub const RITA: usize = 3;
 pub const TOM: usize = 4;
-pub const PEOPLE: usize = 5;
+/// Joins the household after a backup, in some games.
+pub const CY: usize = 5;
+pub const PEOPLE: usize = 6;
 
 pub struct Person {
     pub name: &'static str,
@@ -69,9 +72,13 @@ pub struct World {
     pub people: Vec<Person>,
     pub phones: Vec<Ph>,
     pub household: String,
+    /// The recovery key on paper of each person who has set up health.
+    pub paper: HashMap<usize, String>,
+    /// How many people there were when the backup was made.
+    pub backed_up_people: usize,
 }
 
-const NAMES: [&str; 4] = ["Rosa", "Ben", "Alma", "Rita"];
+const NAMES: [&str; 6] = ["Rosa", "Ben", "Alma", "Rita", "Tom", "Cy"];
 
 impl World {
     /// The household with its four people and Tom. Rosa and Ben have set
@@ -88,6 +95,8 @@ impl World {
             people: Vec::new(),
             phones: Vec::new(),
             household: String::new(),
+            paper: HashMap::new(),
+            backed_up_people: 0,
         };
         let rosa = world.add_phone(ROSA, None).await;
         let core = world.phones[rosa].core.clone();
@@ -113,7 +122,7 @@ impl World {
             .find(|member| member.name == "Tom")
             .unwrap()
             .person_id;
-        for (i, name) in NAMES.iter().enumerate() {
+        for (i, name) in NAMES.iter().enumerate().take(4) {
             let id = world.phones[i].id();
             world.people.push(Person { name, id });
         }
@@ -122,7 +131,8 @@ impl World {
             id: tom,
         });
         for person in [ROSA, BEN] {
-            world.phones[person].core.health_set_up().await.unwrap();
+            let paper = world.phones[person].core.health_set_up().await.unwrap();
+            world.paper.insert(person, paper);
         }
         for ph in &world.phones {
             ph.core.refresh_households().await.unwrap();
@@ -146,6 +156,9 @@ impl World {
         let url = core.begin_sign_in(None).unwrap();
         let callback = Browser::new().open(&url).await.app();
         core.finish_sign_in(callback).await.unwrap();
+        if let Status::SignedIn { account, .. } = core.status().unwrap() {
+            gate.person.lock().unwrap().clone_from(&account.person_id);
+        }
         self.phones.push(Ph {
             person,
             phone,
@@ -259,8 +272,26 @@ impl World {
             .unwrap()
     }
 
+    /// Whether the server still has the person in a household.
+    pub async fn is_member(&self, person: &str) -> bool {
+        let person = person.to_owned();
+        self.server
+            .state
+            .db
+            .call(move |conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM members WHERE person_id = ?1",
+                    [person],
+                    |row| row.get::<_, i64>(0),
+                )
+            })
+            .await
+            .map_or(true, |n| n > 0)
+    }
+
     /// Keeps the vaults, and what a restore puts back, to be restored.
-    pub async fn back_up(&self) {
+    pub async fn back_up(&mut self) {
+        self.backed_up_people = self.people.len();
         self.server
             .state
             .db
@@ -285,10 +316,18 @@ impl World {
 
     /// The server comes back from the last backup, under a new name.
     pub async fn restore(&self) {
+        // Whoever joined the household after the backup is not in it.
+        let joined: Vec<String> = self.people[self.backed_up_people.min(self.people.len())..]
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
         self.server
             .state
             .db
-            .call(|conn| {
+            .call(move |conn| {
+                for person in &joined {
+                    conn.execute("DELETE FROM members WHERE person_id = ?1", [person])?;
+                }
                 conn.execute_batch(
                     "DELETE FROM vaults; DELETE FROM erased_vaults;
                      INSERT INTO vaults SELECT * FROM snap_vaults;
