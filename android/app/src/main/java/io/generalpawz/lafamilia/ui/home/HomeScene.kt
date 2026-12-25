@@ -127,7 +127,17 @@ internal class HomeScene(private val context: Context) {
             clear = true
             clearColor = doubleArrayOf(0.0, 0.0, 0.0, 0.0)
         }
-        picture.ambientOcclusionOptions = picture.ambientOcclusionOptions.apply { enabled = true }
+        // Soft shade in the corners. At the usual quality it is grainy on plain
+        // walls; the view draws only when something changes, so it may take
+        // the time.
+        picture.ambientOcclusionOptions = picture.ambientOcclusionOptions.apply {
+            enabled = true
+            radius = 0.5f
+            resolution = 1f
+            quality = FilamentView.QualityLevel.ULTRA
+            lowPassFilter = FilamentView.QualityLevel.HIGH
+            upsampling = FilamentView.QualityLevel.HIGH
+        }
         picture.multiSampleAntiAliasingOptions = picture.multiSampleAntiAliasingOptions.apply { enabled = true }
         // Once is enough: Filament's own smoothing would come on top, and there
         // are drivers that cannot build it.

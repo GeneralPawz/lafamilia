@@ -1,13 +1,20 @@
 package io.generalpawz.lafamilia
 
+import android.appwidget.AppWidgetHost
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Point
 import android.os.Process
 import android.os.SystemClock
+import android.view.Gravity
+import android.widget.FrameLayout
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
@@ -16,6 +23,7 @@ import androidx.test.uiautomator.Until
 import io.generalpawz.lafamilia.core.HealthPrefs
 import io.generalpawz.lafamilia.core.RepeatRule
 import io.generalpawz.lafamilia.core.TaskDraft
+import io.generalpawz.lafamilia.platform.QuietReceiver
 import io.generalpawz.lafamilia.platform.Reminders
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -210,7 +218,7 @@ class DeviceTest {
     // --- an attack of migraine -----------------------------------------------------
 
     @Test
-    fun e_anAttackFromBeginningToEnd() {
+    fun f_anAttackFromBeginningToEnd() {
         core.setHealthPrefs(HealthPrefs(false, false))
         open("health_migraine")
         see(text("Anfall beginnt")).click()
@@ -251,7 +259,7 @@ class DeviceTest {
     }
 
     @Test
-    fun f_whatALockedPhoneShows() {
+    fun e_whatALockedPhoneShows() {
         core.setHealthPrefs(HealthPrefs(true, true))
         startAttack(core, 125, 1)
         Reminders.plan(context, core)
@@ -268,6 +276,45 @@ class DeviceTest {
             assertTrue("a discreet phone says “$word”", !device.hasObject(text(word)))
         }
         device.pressBack()
+    }
+
+    /** The widget as a launcher shows it: a tap begins, and the other half only asks about the end. */
+    @Test
+    fun i_theWidgetBeginsAnAttack() {
+        val manager = AppWidgetManager.getInstance(context)
+        shell("appwidget grantbind --package ${context.packageName} --user 0")
+        open()
+        see(By.desc("Menü"))
+        lateinit var host: AppWidgetHost
+        var id = 0
+        instrumentation.runOnMainSync {
+            host = AppWidgetHost(context, 7)
+            id = host.allocateAppWidgetId()
+        }
+        val provider = ComponentName(context, QuietReceiver::class.java)
+        assertTrue("the widget may not be bound", manager.bindAppWidgetIdIfAllowed(id, provider))
+        instrumentation.runOnMainSync {
+            val activity = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).first()
+            host.startListening()
+            val view = host.createView(activity, id, manager.getAppWidgetInfo(id))
+            val dp = activity.resources.displayMetrics.density
+            view.updateAppWidgetSize(null, 180, 90, 180, 90)
+            val box = FrameLayout(activity).apply { setBackgroundColor(0xff5577aa.toInt()) }
+            box.addView(view, FrameLayout.LayoutParams((180 * dp).toInt(), (90 * dp).toInt(), Gravity.CENTER))
+            activity.addContentView(box, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+        }
+        see(text("Beginnt jetzt"), 30_000)
+        shot("i1-widget")
+        see(text("Beginnt jetzt")).click()
+        see(text("Seit "), 20_000)
+        shot("i2-widget-running")
+        assertEquals(1, core.migraineNow(System.currentTimeMillis()).running.size)
+        see(text("Vorbei")).click()
+        // Nothing has ended yet: the quiet screen asks.
+        see(text("Jetzt vorbei"))
+        assertEquals(1, core.migraineNow(System.currentTimeMillis()).running.size)
+        shot("i3-asks")
+        instrumentation.runOnMainSync { host.deleteHost() }
     }
 
     // --- paper --------------------------------------------------------------------

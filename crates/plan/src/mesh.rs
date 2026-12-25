@@ -22,6 +22,9 @@ const WALL: [f32; 4] = [0.88, 0.86, 0.82, 1.0];
 const CUT: [f32; 4] = [0.30, 0.29, 0.33, 1.0];
 /// How wide the cut is, in centimetres, centred on the wall's line.
 const CUT_WIDTH: f64 = 10.0;
+/// How far the cut lies above the wall it closes, in metres: the wall's own
+/// edge would show through it as a dotted line in the same plane.
+const CUT_LIFT: f32 = 0.005;
 /// What is looked for: a room's floor or a piece of furniture, and the
 /// marker that floats above it.
 pub const HIGHLIGHT: [f32; 4] = [1.0, 0.62, 0.0, 1.0];
@@ -337,7 +340,7 @@ fn wall_face(model: &mut Model, room: &Room, wall: usize, base: f64) {
     let half = CUT_WIDTH / 2.0;
     let edge = |along: f64, side: f64| {
         let [x, y, z] = at(along, height);
-        [x + metres(nx * side), y, z + metres(ny * side)]
+        [x + metres(nx * side), y + CUT_LIFT, z + metres(ny * side)]
     };
     model.part(CUT, false).quad(
         [
@@ -407,7 +410,7 @@ mod tests {
         assert!((area(part(&model, WALL)) - 14.0 * 2.5).abs() < 1e-3);
         assert_eq!(
             model.bounds(),
-            Some(([-0.05, 0.0, -0.05], [4.05, 2.5, 3.05]))
+            Some(([-0.05, 0.0, -0.05], [4.05, 2.5 + CUT_LIFT, 3.05]))
         );
     }
 
@@ -481,7 +484,7 @@ mod tests {
             rooms: vec![room(0), upstairs],
         };
         let whole = model(&plan, None, None);
-        assert_eq!(whole.bounds().unwrap().1[1], 2.8 + 2.5);
+        assert!((whole.bounds().unwrap().1[1] - (2.8 + 2.5 + CUT_LIFT)).abs() < 1e-4);
         let top = model(&plan, Some(1), None);
         assert_eq!(top.bounds().unwrap().0[1], 2.8);
         // Turned a quarter, the bed is 1.6 m along x and 2 m along z, its
