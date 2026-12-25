@@ -19,6 +19,7 @@ mod event;
 mod ics;
 mod ics_read;
 mod ics_rule;
+pub mod migraine;
 mod quick;
 pub mod recipe;
 mod repeat;
