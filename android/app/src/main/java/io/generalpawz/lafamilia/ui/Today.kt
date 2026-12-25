@@ -2,8 +2,10 @@ package io.generalpawz.lafamilia.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -47,6 +50,8 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -161,12 +166,19 @@ fun Today(scope: Scope) {
                 scope.nav.query = ""
                 scope.nav.open(SEARCH)
             })
-            Avatar(
-                scope.account.name,
-                scope.account.personId,
-                size = 48.dp,
-                modifier = Modifier.clip(CircleShape).clickable { scope.nav.start(INBOX) },
-            )
+            val settings = stringResource(R.string.shell_settings)
+            Box {
+                Avatar(
+                    scope.account.name,
+                    scope.account.personId,
+                    size = 48.dp,
+                    modifier = Modifier.clip(CircleShape).clickable(role = Role.Button) { scope.nav.open(SETTINGS) }.semantics { contentDescription = settings },
+                )
+                // Something has not reached the server: behind the avatar it says what.
+                if (state.online == false || state.waiting > 0) {
+                    Box(Modifier.align(Alignment.TopEnd).size(13.dp).background(Look.tones.wash, CircleShape).padding(2.dp).background(Look.states.warn.text, CircleShape))
+                }
+            }
         },
         beside = {
             if (meals.isNotEmpty()) {

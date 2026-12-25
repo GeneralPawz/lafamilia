@@ -1,66 +1,73 @@
 package io.generalpawz.lafamilia.ui
 
+import android.content.Context
 import android.provider.Settings
 import android.view.accessibility.AccessibilityManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.animation.core.withInfiniteAnimationFrameMillis
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.lerp
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.GraphicsLayerScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -68,9 +75,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.util.lerp
 import io.generalpawz.lafamilia.R
 import io.generalpawz.lafamilia.core.NavModule
 import io.generalpawz.lafamilia.ui.kit.Look
@@ -82,218 +94,255 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 
-// The radial sits in the bottom-right corner, so a quarter of each wheel is
-// on screen: from straight left (180°) to straight up (270°), with screen
-// angles growing clockwise. The item in the middle of that quarter is the
-// one a wheel is "at".
-private const val MIDDLE = 225f
-private const val HALF_ARC = 45f
-private const val STEP_MODULES = 30f
-private const val STEP_SECTIONS = 18f
-
+// The dial's measures where there is room for all of it. The modules stand on
+// a circle of their own; once one is chosen they draw in, and its sections
+// stand around them.
 private val ORB = 60.dp
 private val MARGIN = 16.dp
-private val ITEM = 44.dp
-private val RADIUS_MODULES = 108.dp
-private val RADIUS_SECTIONS = 192.dp
-private val BAND = 58.dp
+private val RING = 128.dp
+private val INNER = 68.dp
+private val OUTER = 140.dp
+private val ICON = 54.dp
+private const val SMALL = 0.63f
+private val HUB = 68.dp
+private val LABEL = 98.dp
+
+/** From the pane's lower edge to the dial's middle, and the room the dial needs above that. */
+private val BELOW = 284.dp
+private val ABOVE = 268.dp
 
 /** How far a finger may slip and still have touched, not turned. */
 private val SLIP = 18.dp
 
-private fun rect(x: Int, y: Int, width: Int, height: Int) = Rect(Offset(x.toFloat(), y.toFloat()), Size(width.toFloat(), height.toFloat()))
+/** How long a finger that slides over a module rests there before it opens. */
+private const val REST_MS = 180L
 
-/** One section of the outer wheel, which runs through all modules in turn. */
-private data class Section(val id: String, val module: Int)
+internal fun moduleColor(module: NavModule) = Color(0xFF000000 or module.color.toLong())
 
-/** How far item `index` is from the wheel's position, the short way round. */
-private fun distance(index: Int, position: Float, count: Int): Float {
-    val d = (index - position).mod(count.toFloat())
-    return if (d > count / 2f) d - count else d
+/** Whether the menu opens as a page at once, for whom the dial is not the thing. Kept on this phone. */
+object MenuChoice {
+    private var known by mutableStateOf<Boolean?>(null)
+    private fun store(context: Context) = context.getSharedPreferences("menu", Context.MODE_PRIVATE)
+
+    fun asPage(context: Context): Boolean = known ?: store(context).getBoolean("page", false).also { known = it }
+
+    fun set(context: Context, page: Boolean) {
+        known = page
+        store(context).edit().putBoolean("page", page).apply()
+    }
 }
 
-/** The position nearest to `from` at which the wheel is at item `index`. */
-private fun nearest(index: Int, from: Float, count: Int): Float =
-    (index + count * ((from - index) / count).roundToInt()).toFloat()
+/** The position nearest to [from] at which the ring has item [index] at the top. */
+private fun nearest(index: Int, from: Float, count: Int): Float = (index + count * ((from - index) / count).roundToInt()).toFloat()
 
-private fun moduleColor(module: NavModule) = Color(0xFF000000 or module.color.toLong())
+private fun on(center: Offset, radius: Float, degrees: Float): Offset {
+    val angle = Math.toRadians(degrees.toDouble())
+    return center + Offset(cos(angle).toFloat(), sin(angle).toFloat()) * radius
+}
 
 /**
- * The menu: an orb in the corner that opens a wheel of modules and, around
- * it, a wheel of their sections.
- *
- * [current] is the section on screen, whose module the orb shows.
+ * On which side of its icon a name stands: -1 above, 1 below. Names of the
+ * upper icons stand above, so that they never lie between the rings. While a
+ * turning icon changes sides its name is gone for a moment (0).
  */
-@OptIn(ExperimentalFoundationApi::class, ExperimentalMaterial3Api::class)
+private fun side(degrees: Float): Float = ((sin(Math.toRadians(degrees.toDouble())).toFloat() + 0.41f) / 0.07f).coerceIn(-1f, 1f)
+
+/**
+ * The menu: an orb in the corner that opens a dial with every module on it by
+ * name. Touching one draws the modules in to a ring that can be turned, and
+ * its sections open around it. The same menu is also a page: the icons fly
+ * from the dial to their places on it.
+ *
+ * [current] is the section on screen, whose module the orb shows. [onVeil]
+ * tells whether the menu hides what is behind it.
+ */
 @Composable
-fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit, modifier: Modifier = Modifier) {
+fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit, modifier: Modifier = Modifier, onVeil: (Boolean) -> Unit = {}) {
     if (modules.isEmpty()) return
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val go by rememberUpdatedState(onOpen)
+    val here = modules.indexOfFirst { current in it.sections }.takeIf { it >= 0 }
+    val step = 360f / modules.size
 
-    val sections = remember(modules) {
-        modules.flatMapIndexed { index, module -> module.sections.map { Section(it, index) } }
-    }
-    val firstOf = remember(modules) { modules.runningFold(0) { sum, module -> sum + module.sections.size } }
-    val currentModule = sections.firstOrNull { it.id == current }?.module
+    var isOpen by remember { mutableStateOf(false) }
+    /** The module whose sections are shown; `null`: only the modules. */
+    var chosen by remember { mutableStateOf<Int?>(null) }
+    var asPage by remember { mutableStateOf(false) }
+    /** Under a finger that came sliding from the orb. */
+    var under by remember { mutableStateOf<Int?>(null) }
 
-    // 0: closed, 1: the modules, 2: the modules and the sections.
-    var level by rememberSaveable { mutableIntStateOf(0) }
-    var labels by rememberSaveable { mutableStateOf(false) }
-    var asList by remember { mutableStateOf(false) }
-    val modulesAt = remember { Animatable(0f) }
-    val sectionsAt = remember { Animatable(0f) }
+    val open = remember { Animatable(0f) }
+    val inner = remember { Animatable(0f) }
+    val page = remember { Animatable(0f) }
+    val bloom = remember { Animatable(0f) }
+    /** Which module is at the top of the ring. */
+    val turn = remember { Animatable(0f) }
+    /** Whether the sections follow the ring: when a hand turns it, not on the way to a module that was touched. */
+    var following by remember { mutableStateOf(false) }
+    /** Where the page has each module's icon. */
+    val landing = remember { mutableStateMapOf<Int, Offset>() }
+    var origin by remember { mutableStateOf(Offset.Zero) }
 
     fun close() {
-        level = 0
-        labels = false
+        isOpen = false
+        scope.launch { open.animateTo(0f, tween(200)) }
     }
 
-    BackHandler(enabled = level > 0) { if (level == 2) level = 1 else close() }
-
-    // A tick in the hand for every item that passes the middle.
-    LaunchedEffect(Unit) {
-        snapshotFlow { modulesAt.value.roundToInt() to sectionsAt.value.roundToInt() }
-            .distinctUntilChanged()
-            .drop(1)
-            .collect { if (level > 0) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
-    }
-    // The inner wheel follows the outer one, so that the module that owns
-    // the section in the middle stays in the middle too.
-    LaunchedEffect(sections) {
-        snapshotFlow { sections[sectionsAt.value.roundToInt().mod(sections.size)].module }
-            .distinctUntilChanged()
-            .collect { owner ->
-                if (level == 2) modulesAt.animateTo(nearest(owner, modulesAt.value, modules.size), spring())
-            }
+    fun toPage() {
+        asPage = true
+        scope.launch { page.animateTo(1f, tween(460, easing = FastOutSlowInEasing)) }
     }
 
-    /** Opens the sections at a module, on its middle section. */
-    fun openModule(index: Int) {
-        val shown = level == 2
-        level = 2
-        scope.launch { modulesAt.animateTo(nearest(index, modulesAt.value, modules.size), spring()) }
-        val owner = sections[sectionsAt.value.roundToInt().mod(sections.size)].module
-        if (shown && owner == index) return
-        val middle = nearest(firstOf[index] + (modules[index].sections.size - 1) / 2, sectionsAt.value, sections.size)
-        // A ring that only now appears stands still at once: a finger that
-        // knows its way must not meet an icon that is passing by.
-        scope.launch { if (shown) sectionsAt.animateTo(middle, spring()) else sectionsAt.snapTo(middle) }
+    fun toDial() {
+        scope.launch {
+            page.animateTo(0f, tween(400, easing = FastOutSlowInEasing))
+            asPage = false
+        }
     }
 
-    fun toggle() {
-        val manager = context.getSystemService(AccessibilityManager::class.java)
+    fun pick(index: Int) {
+        following = false
+        chosen = index
+        scope.launch { turn.animateTo(nearest(index, turn.value, modules.size), spring(0.85f, 300f)) }
+        scope.launch { inner.animateTo(1f, spring(0.8f, 380f)) }
+    }
+
+    fun back() {
+        chosen = null
+        scope.launch { inner.animateTo(0f, spring(0.8f, 380f)) }
+    }
+
+    /** Opens the menu, as the dial or [whole] as the page. */
+    fun start(whole: Boolean) {
+        isOpen = true
+        chosen = null
+        following = false
+        asPage = whole
+        landing.clear()
+        scope.launch {
+            // What the last time left behind goes before anything is seen.
+            inner.snapTo(0f)
+            page.snapTo(0f)
+            turn.snapTo((here ?: 0).toFloat())
+            launch { open.animateTo(1f, spring(0.78f, 320f)) }
+            if (whole) page.animateTo(1f, tween(460, easing = FastOutSlowInEasing))
+        }
+    }
+
+    LaunchedEffect(isOpen) { onVeil(isOpen) }
+    BackHandler(enabled = isOpen) {
         when {
-            // With a screen reader the same menu is a plain list.
-            manager?.isTouchExplorationEnabled == true -> asList = true
-            level > 0 -> close()
-            else -> {
-                level = 1
-                currentModule?.let { module -> scope.launch { modulesAt.snapTo(module.toFloat()) } }
-            }
+            asPage && !MenuChoice.asPage(context) -> toDial()
+            !asPage && chosen != null -> back()
+            else -> close()
         }
     }
 
-    val open by animateFloatAsState(if (level > 0) 1f else 0f, tween(180), label = "open")
-    val outer by animateFloatAsState(if (level > 1) 1f else 0f, tween(180), label = "outer")
-
-    BoxWithConstraints(modifier.fillMaxSize()) {
-        val center = with(density) {
-            Offset(
-                constraints.maxWidth - (MARGIN + ORB / 2).toPx(),
-                constraints.maxHeight - (MARGIN + ORB / 2).toPx(),
-            )
+    LaunchedEffect(chosen) {
+        if (chosen != null) {
+            bloom.snapTo(0f)
+            bloom.animateTo(1f, spring(0.72f, 360f))
         }
-        val item = with(density) { ITEM.toPx() }
-        val radiusModules = with(density) { RADIUS_MODULES.toPx() }
-        val radiusSections = with(density) { RADIUS_SECTIONS.toPx() }
+    }
+    // A tick in the hand for every module that passes the top; turned by hand, its sections come with it.
+    LaunchedEffect(modules) {
+        snapshotFlow { turn.value.roundToInt().mod(modules.size) }.distinctUntilChanged().drop(1).collect { top ->
+            if (!isOpen) return@collect
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            if (following && chosen != null) chosen = top
+        }
+    }
 
-        fun place(radius: Float, step: Float, d: Float): Offset {
-            val angle = Math.toRadians((MIDDLE + d * step).toDouble())
-            return Offset(center.x + radius * cos(angle).toFloat(), center.y + radius * sin(angle).toFloat())
+    BoxWithConstraints(modifier.fillMaxSize().onGloballyPositioned { origin = it.positionInRoot() }) {
+        val room = minOf(maxWidth / 360.dp, maxHeight / (BELOW + ABOVE))
+        // On its side a phone has no room for the dial.
+        val cramped = room < 0.8f
+        val scale = room.coerceIn(0.5f, 1f)
+        fun px(size: Dp) = with(density) { size.toPx() } * scale
+        val corner = with(density) { Offset(constraints.maxWidth - (MARGIN + ORB / 2).toPx(), constraints.maxHeight - (MARGIN + ORB / 2).toPx()) }
+        // In the middle of a phone; on a tablet near the hand that opened it.
+        val center = Offset(if (maxWidth > 560.dp) constraints.maxWidth - px(230.dp) else constraints.maxWidth / 2f, constraints.maxHeight - px(BELOW))
+
+        fun toggle(page: Boolean = false) {
+            val reader = context.getSystemService(AccessibilityManager::class.java)?.isTouchExplorationEnabled == true
+            if (isOpen) return close()
+            start(whole = page || cramped || reader || MenuChoice.asPage(context))
         }
 
-        /** How visible an item is at `d` steps from the middle: it fades at the ends of the quarter. */
-        fun fade(d: Float, step: Float): Float = ((HALF_ARC + step * 0.6f - abs(d * step)) / (step * 0.5f)).coerceIn(0f, 1f)
+        fun angleOf(module: Int, at: Float) = -90f + (module - at) * step
+        fun angleOf(section: Int, count: Int) = -90f + section * 360f / count
 
-        // Where the names stand, as they were last placed: they look like something to touch, so they are.
-        val names = remember { HashMap<Int, Rect>() }
+        /** What is at a place: an icon or its name. Asked of where things will stand, not of where they are flying. */
+        fun near(at: Offset, spot: Offset, degrees: Float, reach: Dp, named: Boolean): Boolean {
+            if ((at - spot).getDistance() < px(reach)) return true
+            val away = at - spot - Offset(0f, side(degrees) * px(ICON / 2 + 20.dp))
+            return named && abs(away.x) < px(LABEL / 2 - 4.dp) && abs(away.y) < px(22.dp)
+        }
 
-        /** A touch on the open menu: a name or an icon opens, beside the rings a level closes. */
+        fun sectionAt(at: Offset): String? {
+            val sections = chosen?.let { modules[it].sections } ?: return null
+            return sections.indices.filter { angleOf(it, sections.size).let { a -> near(at, on(center, px(OUTER), a), a, 34.dp, true) } }
+                .minByOrNull { (on(center, px(OUTER), angleOf(it, sections.size)) - at).getDistance() }?.let { sections[it] }
+        }
+
+        fun moduleAt(at: Offset): Int? {
+            val alone = chosen == null
+            val radius = px(if (alone) RING else INNER)
+            return modules.indices.filter { angleOf(it, turn.targetValue).let { a -> near(at, on(center, radius, a), a, if (alone) 34.dp else 25.dp, alone) } }
+                .minByOrNull { (on(center, radius, angleOf(it, turn.targetValue)) - at).getDistance() }
+        }
+
+        fun visit(section: String) {
+            close()
+            go(section)
+        }
+
         fun touched(at: Offset) {
-            val onOuter = level == 2
-
-            /** The visible item of a ring within [reach] of the touch. */
-            fun hit(count: Int, position: Float, radius: Float, step: Float, reach: Float): Int? = (0 until count)
-                .filter { fade(distance(it, position, count), step) > 0.1f }
-                .map { it to (place(radius, step, distance(it, position, count)) - at).getDistance() }
-                .minByOrNull { it.second }?.takeIf { it.second < reach }?.first
-            fun section(reach: Float) = if (onOuter) hit(sections.size, sectionsAt.value, radiusSections, STEP_SECTIONS, reach) else null
-            fun module(reach: Float) = hit(modules.size, modulesAt.value, radiusModules, STEP_MODULES, reach)
-            // An icon lies over a name where they meet; near an icon, a name comes first.
-            val onIcon = section(item / 2) != null || module(item / 2) != null
-            names.entries.firstOrNull { (_, place) -> !onIcon && place.contains(at) }?.let { (index, _) ->
-                if (onOuter) {
-                    close()
-                    onOpen(sections[index].id)
-                } else {
-                    openModule(index)
-                }
-                return
-            }
-            val section = section(item * 0.8f)
-            val module = module(item * 0.8f)
-            val band = with(density) { BAND.toPx() } / 2
             val away = (at - center).getDistance()
+            val section = sectionAt(at)
+            val module = moduleAt(at)
             when {
-                section != null -> {
-                    close()
-                    onOpen(sections[section].id)
-                }
-                module != null -> openModule(module)
-                // On a ring, between its icons: a near miss closes nothing.
-                abs(away - radiusModules) < band || onOuter && abs(away - radiusSections) < band -> Unit
-                onOuter -> level = 1
+                section != null -> visit(section)
+                module != null -> pick(module)
+                away < px(HUB / 2) -> if (chosen != null) back() else toPage()
+                // A near miss closes nothing.
+                away < px(OUTER + ICON) -> Unit
+                chosen != null -> back()
                 else -> close()
             }
         }
 
-        if (open > 0f) {
-            // Everything behind the open menu steps back, and a touch there closes a level.
-            Box(
+        if (open.value > 0f) {
+            val ground = Look.tones.wash
+            val glow = modules.map(::moduleColor)
+            val tint = chosen?.let { moduleColor(modules[it]) } ?: glow.first()
+            Canvas(
                 Modifier
                     .fillMaxSize()
-                    .graphicsLayer { alpha = open }
-                    .background(Color.Black.copy(alpha = 0.5f))
-                    .pointerInput(level, modules, center) { detectTapGestures(onTap = ::touched) }
-                    .pointerInput(level, modules, center) {
-                        // A drag along a wheel turns it; letting go lets it
-                        // run on and settle on an item. A finger that only
-                        // slipped has not turned anything: it was a touch.
-                        var wheel = modulesAt
-                        var count = modules.size
-                        var step = STEP_MODULES
-                        var isSections = false
+                    .pointerInput(modules, center) { detectTapGestures { if (isOpen && !asPage) touched(it) } }
+                    .pointerInput(modules, center) {
+                        // A drag turns the ring; letting go lets it run on and settle on a module.
                         val tracker = VelocityTracker()
-                        var finger = center
                         var began = center
+                        var finger = center
                         var turning = false
+                        fun settle(perSecond: Float) = scope.launch {
+                            turn.animateDecay(perSecond, exponentialDecay(frictionMultiplier = 2.5f))
+                            turn.animateTo(turn.value.roundToInt().toFloat(), spring())
+                        }
                         detectDragGestures(
-                            onDragStart = { start ->
-                                began = start
+                            onDragStart = {
+                                began = it
                                 turning = false
-                                isSections = level == 2 &&
-                                    hypot(start.x - center.x, start.y - center.y) > (radiusModules + radiusSections) / 2
-                                wheel = if (isSections) sectionsAt else modulesAt
-                                count = if (isSections) sections.size else modules.size
-                                step = if (isSections) STEP_SECTIONS else STEP_MODULES
                                 tracker.resetTracking()
                             },
                             onDrag = { change, drag ->
@@ -302,303 +351,252 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                                 change.consume()
                                 if (!turning && (now - began).getDistance() < SLIP.toPx()) return@detectDragGestures
                                 turning = true
+                                following = true
+                                finger = now
                                 val before = now - drag
-                                val from = atan2(before.y - center.y, before.x - center.x)
-                                val to = atan2(now.y - center.y, now.x - center.x)
-                                var turned = Math.toDegrees((to - from).toDouble()).toFloat()
+                                var turned = Math.toDegrees((atan2(now.y - center.y, now.x - center.x) - atan2(before.y - center.y, before.x - center.x)).toDouble()).toFloat()
                                 if (turned > 180f) turned -= 360f
                                 if (turned < -180f) turned += 360f
-                                finger = now
-                                scope.launch { wheel.snapTo(wheel.value - turned / step) }
+                                scope.launch { turn.snapTo(turn.value - turned / step) }
                             },
-                            // Taken away by the system, such as for a notification: the wheel must not stop between two items.
-                            onDragCancel = {
-                                val last = wheel
-                                scope.launch { last.animateTo(last.value.roundToInt().toFloat(), spring()) }
-                            },
+                            onDragCancel = { settle(0f) },
                             onDragEnd = end@{
                                 if (!turning) return@end touched(began)
-                                val velocity = tracker.calculateVelocity()
-                                val last = wheel
-                                val (n, s, outerWheel) = Triple(count, step, isSections)
-                                scope.launch {
-                                    // Only the part of the fling along the wheel counts.
-                                    val arm = finger - center
-                                    val reach = arm.getDistance().coerceAtLeast(radiusModules / 2)
-                                    val along = (-velocity.x * arm.y + velocity.y * arm.x) / reach
-                                    val perSecond = -Math.toDegrees((along / reach).toDouble()).toFloat() / s
-                                    last.animateDecay(perSecond, exponentialDecay(frictionMultiplier = 2.5f))
-                                    last.animateTo(last.value.roundToInt().toFloat(), spring())
-                                    if (!outerWheel && level == 2) openModule(last.value.roundToInt().mod(n))
-                                }
+                                val speed = tracker.calculateVelocity()
+                                // Only the part of the fling along the ring counts.
+                                val arm = finger - center
+                                val reach = arm.getDistance().coerceAtLeast(px(INNER))
+                                val along = (-speed.x * arm.y + speed.y * arm.x) / reach
+                                settle(-Math.toDegrees((along / reach).toDouble()).toFloat() / step)
                             },
                         )
                     },
-            )
-
-            // The wheels' tracks; the outer one tinted in each module's colour.
-            val track = if (Look.dark) Look.tones.line else Look.tones.surface
-            Canvas(Modifier.fillMaxSize().graphicsLayer { alpha = open }) {
-                val band = BAND.toPx()
-                fun arc(radius: Float, color: Color, start: Float, sweep: Float) = drawArc(
-                    color = color,
-                    startAngle = start,
-                    sweepAngle = sweep,
-                    useCenter = false,
-                    topLeft = Offset(center.x - radius, center.y - radius),
-                    size = Size(radius * 2, radius * 2),
-                    style = Stroke(band),
-                )
-                arc(radiusModules, track, 170f, 110f)
-                if (outer > 0f) {
-                    arc(radiusSections, track.copy(alpha = outer), 170f, 110f)
-                    for (index in sections.indices) {
-                        val d = distance(index, sectionsAt.value, sections.size)
-                        if (abs(d * STEP_SECTIONS) > HALF_ARC + STEP_SECTIONS) continue
-                        val from = (MIDDLE + (d - 0.5f) * STEP_SECTIONS).coerceIn(170f, 280f)
-                        val to = (MIDDLE + (d + 0.5f) * STEP_SECTIONS).coerceIn(170f, 280f)
-                        arc(radiusSections, moduleColor(modules[sections[index].module]).copy(alpha = 0.30f * outer), from, to - from)
-                    }
+            ) {
+                // The ground spreads from the orb over everything behind it.
+                val whole = hypot(size.width, size.height)
+                drawCircle(ground, radius = whole * open.value.coerceIn(0f, 1f), center = corner)
+                val shown = (open.value * (1f - page.value)).coerceIn(0f, 1f)
+                // A soft light in the colours of the modules, and in the colour of the one that is open.
+                rotate(-90f - turn.value * step - step / 2, center) {
+                    drawCircle(
+                        Brush.sweepGradient(glow + glow.first(), center), radius = lerp(px(RING), px(INNER), inner.value), center = center,
+                        alpha = 0.16f * shown, style = Stroke(lerp(px(84.dp), px(46.dp), inner.value)),
+                    )
+                }
+                if (inner.value > 0f) {
+                    drawCircle(
+                        Brush.radialGradient(0.45f to tint.copy(alpha = 0.22f), 0.8f to tint.copy(alpha = 0.10f), 1f to Color.Transparent, center = center, radius = px(OUTER + 64.dp)),
+                        radius = px(OUTER + 64.dp), center = center, alpha = shown * inner.value.coerceIn(0f, 1f),
+                    )
+                    drawCircle(tint.copy(alpha = 0.35f), radius = px(OUTER) * bloom.value, center = center, alpha = shown * inner.value.coerceIn(0f, 1f), style = Stroke(1.5.dp.toPx()))
                 }
             }
 
-            if (!labels) {
-                // Without the names, the item in the middle still says what it is.
-                val onOuter = level == 2
-                val middle by remember(onOuter) {
-                    derivedStateOf {
-                        if (onOuter) sectionsAt.value.roundToInt().mod(sections.size) else modulesAt.value.roundToInt().mod(modules.size)
-                    }
-                }
-                val id = if (onOuter) sections[middle].id else modules[middle].id
-                val module = modules[if (onOuter) sections[middle].module else middle]
-                val icon = if (onOuter) place(radiusSections, STEP_SECTIONS, 0f) else place(radiusModules, STEP_MODULES, 0f)
+            /** Shows a thing with its middle at a place that is asked for while drawing. */
+            fun Modifier.at(show: GraphicsLayerScope.() -> Offset) = graphicsLayer {
+                val spot = show()
+                translationX = spot.x - size.width / 2
+                translationY = spot.y - size.height / 2
+            }
+
+            // What the dial is about, over it.
+            AnimatedContent(
+                chosen, transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) }, label = "title",
+                modifier = Modifier.width(300.dp).at {
+                    alpha = (open.value * (1f - page.value * 2)).coerceIn(0f, 1f)
+                    Offset(center.x, center.y - px(ABOVE - 26.dp))
+                },
+            ) { module ->
                 Text(
-                    navLabel(context, id),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    modifier = Modifier
-                        .layout { measurable, constraints ->
-                            val gap = BAND.toPx() / 2 + 10.dp.toPx()
-                            // A long name wraps before it would reach the icons.
-                            val room = (icon.x - gap - 8.dp.toPx()).roundToInt().coerceAtLeast(72.dp.roundToPx())
-                            val placeable = measurable.measure(Constraints(maxWidth = room))
-                            layout(constraints.maxWidth, constraints.maxHeight) {
-                                val x = (icon.x - gap - placeable.width).roundToInt().coerceAtLeast(0)
-                                val y = (icon.y - gap * 0.7f - placeable.height / 2f).roundToInt()
-                                names.clear()
-                                names[middle] = rect(x, y, placeable.width, placeable.height)
-                                placeable.place(x, y)
-                            }
-                        }
-                        .graphicsLayer { alpha = open }
-                        .background(moduleColor(module), RoundedCornerShape(18.dp))
-                        .padding(horizontal = 14.dp, vertical = 7.dp),
+                    if (module == null) stringResource(R.string.shell_menu_where) else navLabel(context, modules[module].id),
+                    style = MaterialTheme.typography.headlineMedium, textAlign = TextAlign.Center, color = Look.tones.ink, modifier = Modifier.width(300.dp),
                 )
             }
-            if (labels) {
-                // The names of the outermost wheel's items. Each sits to the
-                // left of its own icon and moves with it. Where the icons
-                // crowd, at the top of the quarter, names move up into the
-                // free space, and a short line ties each to its icon's rim.
-                val onOuter = level == 2
-                val radius = if (onOuter) radiusSections else radiusModules
-                val step = if (onOuter) STEP_SECTIONS else STEP_MODULES
-                val reach = (HALF_ARC / step).toInt()
-                val at by remember(onOuter) {
-                    derivedStateOf { (if (onOuter) sectionsAt.value else modulesAt.value).roundToInt() }
+
+            // The middle: to the page, and back from the sections.
+            val middle = stringResource(if (chosen == null) R.string.shell_menu_page else R.string.shell_menu_back)
+            Box(
+                (if (asPage) Modifier.clearAndSetSemantics {} else Modifier.semantics {
+                    contentDescription = middle
+                    role = Role.Button
+                    onClick { if (chosen == null) toPage() else back(); true }
+                }).size(HUB).at {
+                    alpha = (open.value * (1f - page.value * 2)).coerceIn(0f, 1f)
+                    scaleX = scale * lerp(1f, 0.86f, inner.value) * open.value.coerceAtLeast(0f)
+                    scaleY = scaleX
+                    center
+                }.clip(CircleShape).background(chosen?.let { moduleColor(modules[it]) } ?: Look.tones.surface),
+                contentAlignment = Alignment.Center,
+            ) {
+                Crossfade(chosen, label = "hub") { module ->
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        if (module == null) {
+                            Canvas(Modifier.fillMaxSize()) { moduleRing(glow, 3.5.dp.toPx(), inset = 3.dp.toPx()) }
+                            Icon(Icons.Filled.GridView, contentDescription = null, tint = Look.tones.ink, modifier = Modifier.size(26.dp))
+                        } else {
+                            Icon(navIcon(modules[module].id), contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+                        }
+                    }
                 }
-                val count = if (onOuter) sections.size else modules.size
-                // From the top of the quarter down to its left end.
-                val shown = (reach downTo -reach).map { (at + it).mod(count) }
-                fun iconOf(index: Int) =
-                    place(radius, step, distance(index, if (onOuter) sectionsAt.value else modulesAt.value, count))
-                fun moduleOf(index: Int) = if (onOuter) sections[index].module else index
-                val beside = with(density) { 14.dp.toPx() }
-                val edge = with(density) { 12.dp.toPx() }
-                val apart = with(density) { 6.dp.toPx() }
-                val narrowest = with(density) { 72.dp.roundToPx() }
-                // Where each name ended up, for the lines: x and y of the middle of its right side.
-                val ends = remember { FloatArray(32) }
-                Layout(
-                    content = {
-                        for (index in shown) {
-                            val id = if (onOuter) sections[index].id else modules[index].id
-                            // No Surface: that keeps every touch to itself, and [touched] is to get it.
-                            Box(
-                                Modifier
-                                    .shadow(3.dp, RoundedCornerShape(12.dp))
-                                    .background(Look.tones.surface, RoundedCornerShape(12.dp))
-                                    .border(2.dp, moduleColor(modules[moduleOf(index)]), RoundedCornerShape(12.dp)),
-                            ) {
-                                Text(
-                                    navLabel(context, id),
-                                    color = Look.tones.ink,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 2,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                )
-                            }
-                        }
-                    },
-                    modifier = Modifier.fillMaxSize().drawBehind {
-                        shown.forEachIndexed { slot, index ->
-                            val icon = iconOf(index)
-                            val from = Offset(ends[2 * slot], ends[2 * slot + 1])
-                            val way = icon - from
-                            val length = way.getDistance()
-                            val rim = item / 2 + 3.dp.toPx()
-                            if (length > rim) {
-                                drawLine(
-                                    color = moduleColor(modules[moduleOf(index)]),
-                                    start = from,
-                                    end = from + way * ((length - rim) / length),
-                                    strokeWidth = 2.dp.toPx(),
-                                    cap = StrokeCap.Round,
-                                )
-                            }
-                        }
-                    },
-                ) { measurables, constraints ->
-                    val icons = shown.map(::iconOf)
-                    // A name may be as wide as the room to the left of its icon, and wraps if that is not enough.
-                    val placeables = measurables.mapIndexed { slot, measurable ->
-                        val room = (icons[slot].x - item / 2 - beside - edge).roundToInt()
-                        measurable.measure(Constraints(maxWidth = room.coerceAtLeast(narrowest)))
-                    }
-                    layout(constraints.maxWidth, constraints.maxHeight) {
-                        // From the bottom up: each name at its icon's height, or above the name below it.
-                        var ceiling = Float.MAX_VALUE
-                        names.clear()
-                        for (slot in placeables.indices.reversed()) {
-                            val placeable = placeables[slot]
-                            val right = (icons[slot].x - item / 2 - beside).coerceAtLeast(edge + placeable.width)
-                            val middle = minOf(icons[slot].y, ceiling - apart - placeable.height / 2f)
-                            ends[2 * slot] = right
-                            ends[2 * slot + 1] = middle
-                            val x = (right - placeable.width).roundToInt()
-                            val y = (middle - placeable.height / 2f).roundToInt()
-                            names[shown[slot]] = rect(x, y, placeable.width, placeable.height)
-                            placeable.place(x, y)
-                            ceiling = middle - placeable.height / 2f
-                        }
-                    }
+            }
+
+            chosen?.let { module ->
+                val sections = modules[module].sections
+                sections.forEachIndexed { index, section ->
+                    val degrees = angleOf(index, sections.size)
+                    DialItem(
+                        navIcon(section), navLabel(context, section), moduleColor(modules[module]), marked = section == current, live = !asPage, onClick = { visit(section) }, named = { bloom.value },
+                        side = { side(degrees) },
+                        modifier = Modifier.at {
+                            // One after the other, out of the ring.
+                            val out = (bloom.value * 1.5f - 0.5f * index / sections.size).coerceIn(0f, 1.1f)
+                            alpha = (out * open.value * (1f - page.value * 2.5f)).coerceIn(0f, 1f)
+                            scaleX = scale * lerp(0.4f, 1f, out)
+                            scaleY = scaleX
+                            on(center, lerp(px(INNER), px(OUTER), out), degrees)
+                        },
+                    )
+                }
+            }
+
+            if (asPage) {
+                Box(Modifier.fillMaxSize().graphicsLayer {
+                    alpha = ((page.value - 0.45f) / 0.55f).coerceIn(0f, 1f) * open.value.coerceIn(0f, 1f)
+                    translationY = (1f - page.value) * 48.dp.toPx()
+                }) {
+                    AllPlaces(modules, current, landed = { page.value >= 1f && open.value >= 1f }, onPlace = { index, spot -> landing[index] = spot - origin }, onOpen = ::visit, onDial = if (cramped) null else ::toDial)
                 }
             }
 
             modules.forEachIndexed { index, module ->
-                val owner by remember(index) {
-                    derivedStateOf { level == 2 && sections[sectionsAt.value.roundToInt().mod(sections.size)].module == index }
-                }
-                WheelItem(navIcon(module.id), moduleColor(module), ringed = owner) {
-                    val d = distance(index, modulesAt.value, modules.size)
-                    val at = place(radiusModules, STEP_MODULES, d)
-                    translationX = at.x - item / 2
-                    translationY = at.y - item / 2
-                    alpha = open * fade(d, STEP_MODULES)
-                    scaleX = 1f + 0.12f * (1f - abs(d).coerceAtMost(1f))
-                    scaleY = scaleX
-                }
-            }
-            if (outer > 0f) {
-                sections.forEachIndexed { index, section ->
-                    WheelItem(navIcon(section.id), moduleColor(modules[section.module]), ringed = section.id == current) {
-                        val d = distance(index, sectionsAt.value, sections.size)
-                        val at = place(radiusSections, STEP_SECTIONS, d)
-                        translationX = at.x - item / 2
-                        translationY = at.y - item / 2
-                        alpha = outer * fade(d, STEP_SECTIONS)
-                    }
-                }
+                val label = navLabel(context, module.id)
+                DialItem(
+                    navIcon(module.id), label, moduleColor(module), marked = if (chosen == null) index == here else index == chosen, live = !asPage, onClick = { pick(index) },
+                    // Drawn in, the ring has icons only: the middle and the title say which one is open.
+                    named = { (1f - inner.value * 2f) * (1f - page.value * 3f) },
+                    side = { side(angleOf(index, turn.value)) },
+                    modifier = Modifier.at {
+                        val dial = on(center, lerp(px(RING), px(INNER), inner.value), angleOf(index, turn.value))
+                        val end = landing[index]
+                        val way = if (end == null) 0f else page.value
+                        // On the page its own icons take over once these have landed.
+                        alpha = if (page.value >= 1f && open.value >= 1f) 0f else open.value.coerceIn(0f, 1f)
+                        val large = scale * lerp(1f, SMALL, inner.value) * (if (under == index) 1.18f else 1f)
+                        scaleX = lerp(large, LANDED / ICON, way) * lerp(0.4f, 1f, open.value)
+                        scaleY = scaleX
+                        lerp(corner, if (end == null) dial else lerp(dial, end, way), open.value)
+                    },
+                )
             }
 
+            // The other way to show the same menu. The page has the way back beside its title.
+            Row(
+                Modifier
+                    .align(Alignment.BottomStart).padding(start = MARGIN, bottom = MARGIN + (ORB - 48.dp) / 2)
+                    .graphicsLayer { alpha = (open.value * (1f - page.value * 2)).coerceIn(0f, 1f) }
+                    .then(if (asPage) Modifier.clearAndSetSemantics {} else Modifier)
+                    .height(48.dp).shadow(4.dp, CircleShape).background(Look.tones.surface, CircleShape).clip(CircleShape)
+                    .clickable(enabled = isOpen && !asPage, role = Role.Button, onClick = ::toPage)
+                    .padding(horizontal = 18.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(Icons.Filled.GridView, contentDescription = null, tint = Look.tones.ink, modifier = Modifier.size(20.dp))
+                Text(stringResource(R.string.shell_menu_page), style = MaterialTheme.typography.labelLarge, color = Look.tones.ink)
+            }
         }
 
         Orb(
-            icon = navIcon(currentModule?.let { modules[it].id } ?: ""),
-            color = currentModule?.let { moduleColor(modules[it]) } ?: Look.of(null).ink,
-            ring = if (currentModule == null) modules.map(::moduleColor) else emptyList(),
-            resting = level == 0,
-            description = stringResource(if (level > 0) R.string.shell_menu_close else R.string.shell_menu),
-            onClick = ::toggle,
+            icon = if (isOpen) Icons.Filled.Close else navIcon(here?.let { modules[it].id } ?: ""),
+            color = if (isOpen) Look.of(null).ink else here?.let { moduleColor(modules[it]) } ?: Look.of(null).ink,
+            ring = if (here == null && !isOpen) modules.map(::moduleColor) else emptyList(),
+            light = here != null && !isOpen,
+            resting = !isOpen,
+            description = stringResource(if (isOpen) R.string.shell_menu_close else R.string.shell_menu),
+            onClick = { toggle() },
             onLongClick = {
-                // A long press explains the icons, opening the menu if need be.
-                if (level == 0) toggle()
-                labels = level > 0 && !labels
                 haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                if (!isOpen) toggle(page = true) else if (!asPage) toPage()
             },
-            modifier = Modifier.align(Alignment.BottomEnd).padding(MARGIN),
-        )
-    }
-
-    if (asList) {
-        ModalBottomSheet(onDismissRequest = { asList = false }) {
-            LazyColumn {
-                for (module in modules) {
-                    item(key = module.id) {
-                        Text(
-                            navLabel(context, module.id),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-                        )
-                    }
-                    for (section in module.sections) {
-                        item(key = section) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable(role = Role.Button) {
-                                        asList = false
-                                        onOpen(section)
-                                    }
-                                    .padding(horizontal = 24.dp, vertical = 12.dp),
-                            ) {
-                                Icon(navIcon(section), contentDescription = null, tint = moduleColor(module))
-                                Text(navLabel(context, section), Modifier.padding(start = 16.dp))
+            // In one go: from the orb over a module, whose sections open while the finger rests on it, to a section.
+            modifier = Modifier.align(Alignment.BottomEnd).padding(MARGIN).pointerInput(modules, center) {
+                var finger = corner
+                var rest: Job? = null
+                detectDragGestures(
+                    onDragStart = {
+                        finger = corner + it - Offset(size.width / 2f, size.height / 2f)
+                        if (!isOpen) toggle()
+                    },
+                    onDrag = { change, drag ->
+                        change.consume()
+                        finger += drag
+                        val module = if (asPage || sectionAt(finger) != null) null else moduleAt(finger)
+                        if (module != under) {
+                            under = module
+                            rest?.cancel()
+                            if (module != null && module != chosen) {
+                                rest = scope.launch {
+                                    delay(REST_MS)
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    pick(module)
+                                }
                             }
                         }
-                    }
-                }
-            }
-        }
+                    },
+                    onDragCancel = {
+                        rest?.cancel()
+                        under = null
+                    },
+                    onDragEnd = {
+                        rest?.cancel()
+                        under = null
+                        if (!asPage) sectionAt(finger)?.let(::visit) ?: moduleAt(finger)?.let(::pick)
+                    },
+                )
+            },
+        )
     }
 }
 
-/** An icon on a wheel. Its place comes from [layer], which is read while drawing, so a turning wheel composes nothing anew. */
+/** An icon of the dial with its name. Its place comes from [modifier], [named] and [side], read while drawing: a turning ring composes nothing anew. */
 @Composable
-private fun WheelItem(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    color: Color,
-    ringed: Boolean,
-    layer: androidx.compose.ui.graphics.GraphicsLayerScope.() -> Unit,
-) {
+private fun DialItem(icon: ImageVector, name: String, color: Color, marked: Boolean, live: Boolean, onClick: () -> Unit, named: () -> Float, side: () -> Float, modifier: Modifier) {
     Box(
+        // While the page is shown, only the page is read out.
+        modifier.size(ICON).then(if (!live) Modifier.clearAndSetSemantics {} else Modifier.semantics(mergeDescendants = true) {
+            role = Role.Button
+            onClick { onClick(); true }
+        }),
         contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .graphicsLayer(layer)
-            .size(ITEM)
-            .clip(CircleShape)
-            .background(color)
-            .then(if (ringed) Modifier.border(3.dp, Color.White, CircleShape) else Modifier)
-            // The wheels are for the hand and the eye; a screen reader gets the list.
-            .clearAndSetSemantics {},
     ) {
-        Icon(icon, contentDescription = null, tint = Color.White)
+        Box(
+            Modifier.fillMaxSize().shadow(3.dp, CircleShape).clip(CircleShape).background(color).then(if (marked) Modifier.border(3.dp, Look.tones.ink, CircleShape) else Modifier),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(26.dp)) }
+        // Large type has its limit here, where names stand around a ring. The page has none.
+        val grown = LocalDensity.current.fontScale
+        val style = MaterialTheme.typography.labelMedium
+        val share = minOf(grown, 1.2f) / grown
+        Text(
+            name, style = style.copy(fontSize = style.fontSize * share, lineHeight = style.lineHeight * share), color = Look.tones.ink, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.wrapContentSize(unbounded = true).width(LABEL).graphicsLayer {
+                val where = side()
+                translationY = where * (ICON.toPx() / 2 + 5.dp.toPx() + size.height / 2)
+                alpha = (named() * abs(where)).coerceIn(0f, 1f)
+            },
+        )
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 /** How long the resting orb takes for a breath, and how long it holds still before the next. */
 private const val BREATH = 2800L
 private const val REST = 3500L
 
 @Composable
 private fun Orb(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
     color: Color,
     ring: List<Color>,
+    light: Boolean,
     resting: Boolean,
     description: String,
     onClick: () -> Unit,
@@ -653,7 +651,7 @@ private fun Orb(
         ) {
             // On screens of no module the orb wears the colours of all of them.
             if (ring.isNotEmpty()) Canvas(Modifier.fillMaxSize()) { moduleRing(ring, 3.5.dp.toPx(), inset = 4.dp.toPx()) }
-            Icon(icon, contentDescription = null, tint = if (ring.isEmpty()) Color.White else Look.of(null).wash)
+            Crossfade(icon, label = "orb") { Icon(it, contentDescription = null, tint = if (light) Color.White else Look.of(null).wash) }
         }
     }
 }

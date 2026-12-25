@@ -54,6 +54,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -123,6 +124,7 @@ import io.generalpawz.lafamilia.ui.tasks.MyDayPage
 import io.generalpawz.lafamilia.ui.tasks.Rewards
 import io.generalpawz.lafamilia.ui.tasks.Rotation
 import io.generalpawz.lafamilia.ui.tasks.Routines
+import io.generalpawz.lafamilia.ui.tasks.isParent
 import kotlinx.coroutines.delay
 
 /** What every screen of the household works with. */
@@ -163,7 +165,7 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
             val section = route.substringBefore('/')
             if (section == TODAY) {
                 nav.start(TODAY)
-            } else if (section == INBOX || section == SEARCH || state.moduleOf(section) != null) {
+            } else if (section == INBOX || section == SETTINGS || section == SEARCH || state.moduleOf(section) != null) {
                 nav.start(TODAY)
                 nav.open(section, route.substringAfter('/', "").ifEmpty { null })
             }
@@ -174,8 +176,11 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
     CompositionLocalProvider(LocalPeople provides people) { LaFamiliaTheme(state.moduleOf(nav.section)) {
         Column(Modifier.fillMaxSize().background(Look.tones.wash)) {
             Box(Modifier.weight(1f)) {
+                var veiled by remember { mutableStateOf(false) }
                 AnimatedContent(
                     targetState = nav.route,
+                    // What the open menu hides is not read out either.
+                    modifier = if (veiled) Modifier.clearAndSetSemantics {} else Modifier,
                     transitionSpec = {
                         (fadeIn(tween(220, delayMillis = 60)) + scaleIn(tween(220, delayMillis = 60), initialScale = 0.98f))
                             .togetherWith(fadeOut(tween(90)))
@@ -188,7 +193,7 @@ fun Shell(model: AppModel, state: UiState, server: ServerInfo, account: Account)
                     }
                 }
                 Trouble(state, model::clearError, Modifier.align(Alignment.TopCenter))
-                Radial(state.menu, current = nav.section, onOpen = { nav.start(it); nav.chosen = true })
+                Radial(state.menu, current = nav.section, onOpen = { nav.start(it); nav.chosen = true }, onVeil = { veiled = it })
                 UndoHost(state.undo, model, Modifier.align(Alignment.BottomStart))
             }
             Bar(nav, scope)
@@ -205,7 +210,8 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
     val plan = scope.state.plan
     when {
         section == TODAY -> Today(scope)
-        section == INBOX -> InboxPage(scope, server)
+        section == INBOX -> InboxPage(scope)
+        section == SETTINGS -> SettingsPage(scope, server)
         section == SEARCH -> Finder(scope)
         section == "tasks_my_day" -> MyDayPage(scope)
         section == "tasks_all" -> AllTasks(scope)
@@ -259,6 +265,7 @@ private fun Pane(scope: Scope, route: String, server: ServerInfo) {
 /** Today, New and Inbox. New makes what fits the screen that is open. */
 @Composable
 private fun Bar(nav: Nav, scope: Scope) {
+    val toCheck = scope.loaded { core, space -> core.toCheck(space) }
     Box(Modifier.fillMaxWidth().background(Look.tones.surface)) {
         Row(
             Modifier.fillMaxWidth().navigationBarsPadding().heightIn(min = 72.dp).padding(horizontal = Space.s),
@@ -294,7 +301,7 @@ private fun Bar(nav: Nav, scope: Scope) {
                 if (nav.section == INBOX) Icons.Filled.Inbox else Icons.Outlined.Inbox,
                 stringResource(R.string.shell_inbox),
                 chosen = nav.section == INBOX,
-                dot = scope.state.online == false || scope.state.waiting > 0,
+                dot = !toCheck.isNullOrEmpty() && scope.isParent,
                 onClick = { nav.start(INBOX) },
                 modifier = Modifier.weight(1f),
             )

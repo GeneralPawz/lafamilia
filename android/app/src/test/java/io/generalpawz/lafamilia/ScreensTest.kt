@@ -350,33 +350,52 @@ class ScreensTest {
     @Test fun signOut() = shot("sign-out", route = "health_overview/privacy") {
         openHealth()
         see("Codes vergleichen")
-        compose.onAllNodesWithText("Eingang")[0].performClick()
+        compose.onAllNodesWithText("Heute")[0].performClick()
+        described("Einstellungen").performClick()
         tap("Abmelden")
         see("Schlüssel auf Papier")
     }
     @Test fun healthCheck() = shot("health-check", route = "health_overview/privacy") { openHealth(); tap("Codes vergleichen"); see("Setzt euch") }
-    @Test fun inbox() = shot("inbox", route = "inbox") { see("Konto") }
+    @Test fun inbox() = shot("inbox", route = "inbox") { settle(); compose.onNodeWithText("Abmelden").assertDoesNotExist() }
+    @Test fun settings() = shot("settings") { see("Ada"); described("Einstellungen").performClick(); see("Abmelden") }
     @Test fun add() = shot("add") { see("Ada"); described("Neu").performClick(); see("Was ist zu tun") }
 
-    @Test fun radial() = shot("radial-1") { see("Ada"); described("Menü").performClick() }
-    @Test fun radialSections() = shot("radial-2", route = "home_rooms") {
-        see("Flur")
-        described("Menü").performClick()
-        // The module in the middle of the wheel is the open one.
-        compose.onRoot().performTouchInput { click(Offset(width - 46.dp.toPx() - 76.dp.toPx(), height - 46.dp.toPx() - 72.dp.toPx() - 76.dp.toPx())) }
-    }
-    /** Scan in the menu opens the camera, without another button. */
-    @Test fun radialScans() = shot("radial-scan", route = "inventory_places") {
-        see("Küche"); described("Menü").performClick()
-        for (radius in listOf(108, 192)) compose.onRoot().performTouchInput {
-            val leg = radius.dp.toPx() * 0.7071f
-            click(Offset(width - 46.dp.toPx() - leg, height - 72.dp.toPx() - 46.dp.toPx() - leg))
+    /** Touches a place on the menu's dial: at an [angle] clockwise from the top. */
+    private fun dial(radius: Int, angle: Float) {
+        compose.waitForIdle()
+        compose.onRoot().performTouchInput {
+            val at = Math.toRadians(angle - 90.0)
+            click(Offset(width / 2f + radius.dp.toPx() * kotlin.math.cos(at).toFloat(), height - (72 + 284).dp.toPx() + radius.dp.toPx() * kotlin.math.sin(at).toFloat()))
         }
         compose.waitForIdle()
+    }
+
+    @Test fun radial() = shot("radial-1") { see("Ada"); described("Menü").performClick() }
+    @Test fun radialNight() = shot("radial-1-night", night = true) { see("Ada"); described("Menü").performClick() }
+    // The module that is open stands at the top.
+    @Test fun radialSections() = shot("radial-2", route = "home_rooms") { see("Flur"); described("Menü").performClick(); dial(128, 0f) }
+    @Test fun radialSectionsNight() = shot("radial-2-night", night = true) { see("Ada"); described("Menü").performClick(); dial(128, 270f); dial(68, 315f) }
+    /** The dial on its way to the page. */
+    @Test fun radialBecomesPage() = shot("radial-3") {
+        see("Ada"); described("Menü").performClick(); compose.waitForIdle()
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithText("Als Seite").performClick()
+        compose.mainClock.advanceTimeBy(260)
+        captureScreenRoboImage(File(System.getProperty("lafamilia.shots")!!, "radial-3-between.png").path)
+        compose.mainClock.autoAdvance = true
+        see("Alle Bereiche")
+    }
+    @Test fun radialPageNight() = shot("radial-3-night", night = true, route = "calendar_week") { see("Zahnarzt"); described("Menü").performTouchInput { longClick() }; see("Alle Bereiche") }
+    @Test fun largeRadial() = shot("large-radial", large = true) { see("Ada"); described("Menu").performClick(); dial(128, 270f) }
+    @Test fun largeRadialPage() = shot("large-radial-page", large = true) { see("Ada"); described("Menu").performTouchInput { longClick() }; see("Everything") }
+    @Config(qualifiers = "de-w1280dp-h800dp-land-notnight-240dpi")
+    @Test fun radialTablet() = shot("radial-tablet") { see("Bad putzen"); described("Menü").performClick() }
+    /** Scan in the menu opens the camera, without another button. */
+    @Test fun radialScans() = shot("radial-scan", route = "inventory_places") {
+        see("Küche"); described("Menü").performClick(); dial(128, 0f); dial(140, 144f)
         val started = org.robolectric.Shadows.shadowOf(ApplicationProvider.getApplicationContext<android.app.Application>()).nextStartedActivity
         org.junit.Assert.assertEquals("com.journeyapps.barcodescanner.CaptureActivity", started?.component?.className)
     }
-    @Test fun radialNames() = shot("radial-names", night = true) { see("Ada"); described("Menü").performTouchInput { longClick() } }
 
     @Test fun myDay() = shot("tasks-my-day", route = "tasks_my_day") { see("Bad putzen") }
     @Test fun allTasks() = shot("tasks-all", route = "tasks_all") { see("Zimmer") }

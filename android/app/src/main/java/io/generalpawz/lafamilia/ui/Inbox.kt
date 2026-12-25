@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.outlined.Inbox
 import androidx.compose.material3.MaterialTheme
@@ -57,12 +58,9 @@ import io.generalpawz.lafamilia.ui.kit.section
 import io.generalpawz.lafamilia.ui.tasks.checks
 import io.generalpawz.lafamilia.ui.tasks.isParent
 
-/** What waits for the person, and below it who they are here. */
+/** What waits for the person, and nothing else. */
 @Composable
-fun InboxPage(scope: Scope, server: ServerInfo) {
-    val state = scope.state
-    var leaving by rememberSaveable { mutableStateOf(false) }
-    val account = stringResource(R.string.shell_account)
+fun InboxPage(scope: Scope) {
     val toCheck = stringResource(R.string.tasks_to_check)
     val checks = scope.loaded { core, space -> core.toCheck(space) }
     Page(stringResource(R.string.shell_inbox)) {
@@ -72,7 +70,16 @@ fun InboxPage(scope: Scope, server: ServerInfo) {
         } else item(key = "nothing") {
             Empty(Icons.Outlined.Inbox, stringResource(R.string.shell_nothing_new), stringResource(R.string.shell_nothing_new_text))
         }
-        section(account)
+    }
+}
+
+/** Who the person is here, and what this phone does for them: behind the avatar on Today. */
+@Composable
+fun SettingsPage(scope: Scope, server: ServerInfo) {
+    val state = scope.state
+    val context = LocalContext.current
+    var leaving by rememberSaveable { mutableStateOf(false) }
+    Page(stringResource(R.string.shell_settings)) {
         item(key = "account") {
             Card {
                 Row(Modifier.fillMaxWidth().padding(Space.l), verticalAlignment = Alignment.CenterVertically) {
@@ -91,13 +98,21 @@ fun InboxPage(scope: Scope, server: ServerInfo) {
         }
         item(key = "sync") { Column(Modifier.padding(top = Space.m)) { SyncRow(state, scope.model::sync) } }
         item(key = "push") { PushRow(scope.model, Modifier.padding(top = 3.dp)) }
+        item(key = "menu") {
+            val page = MenuChoice.asPage(context)
+            ListRow(
+                stringResource(R.string.shell_menu_always), supporting = stringResource(R.string.shell_menu_always_text), shape = groupShape(2, 5),
+                leading = { Badge(Icons.Filled.GridView) }, trailing = { Switch(checked = page, onCheckedChange = null) },
+                onClick = { MenuChoice.set(context, !page) }, modifier = Modifier.padding(top = 3.dp),
+            )
+        }
         item(key = "server") {
-            ListRow(server.name, supporting = server.url, shape = groupShape(2, 4), leading = { Badge(Icons.Filled.Dns) }, modifier = Modifier.padding(top = 3.dp))
+            ListRow(server.name, supporting = server.url, shape = groupShape(3, 5), leading = { Badge(Icons.Filled.Dns) }, modifier = Modifier.padding(top = 3.dp))
         }
         item(key = "leave") {
             ListRow(
                 stringResource(R.string.app_sign_out),
-                shape = groupShape(3, 4),
+                shape = groupShape(4, 5),
                 leading = { Badge(Icons.AutoMirrored.Filled.Logout) },
                 onClick = { leaving = true },
                 modifier = Modifier.padding(top = 3.dp),
@@ -188,7 +203,7 @@ private fun SyncRow(state: UiState, onSync: () -> Unit) {
     ListRow(
         title,
         supporting = if (askNetwork != null) stringResource(R.string.app_local_network) else text,
-        shape = groupShape(0, 4),
+        shape = groupShape(0, 5),
         leading = { Badge(icon) },
         trailing = if (askNetwork == null) ({ QuietButton(stringResource(R.string.shell_sync_now), onSync) }) else null,
         below = askNetwork?.let { ask -> { SideButton(stringResource(R.string.app_local_network_allow), ask, modifier = Modifier.padding(top = Space.s)) } },
@@ -211,7 +226,7 @@ private fun PushRow(model: AppModel, modifier: Modifier) {
         ListRow(
             stringResource(R.string.shell_push),
             supporting = stringResource(R.string.shell_push_missing),
-            shape = groupShape(1, 4),
+            shape = groupShape(1, 5),
             leading = icon,
             trailing = { QuietButton(stringResource(R.string.shell_push_open), { model.openPage(Push.NTFY_PAGE) }) },
             modifier = modifier,
@@ -220,7 +235,7 @@ private fun PushRow(model: AppModel, modifier: Modifier) {
         ListRow(
             stringResource(R.string.shell_push),
             supporting = stringResource(R.string.shell_push_text),
-            shape = groupShape(1, 4),
+            shape = groupShape(1, 5),
             leading = icon,
             trailing = { Switch(checked = on, onCheckedChange = null) },
             onClick = { if (on) model.pushOff() else activity?.let(model::pushOn) },

@@ -5,19 +5,25 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.TouchInjectionScope
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import io.generalpawz.lafamilia.core.navigation
+import io.generalpawz.lafamilia.ui.MenuChoice
 import io.generalpawz.lafamilia.ui.Radial
 import io.generalpawz.lafamilia.ui.kit.LaFamiliaTheme
 import kotlin.math.cos
 import kotlin.math.sin
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
@@ -44,49 +50,68 @@ class RadialTest {
         compose.setContent { LaFamiliaTheme { Radial(modules, current, onOpen = { opened += it }) } }
     }
 
-    /** A place on a ring: [steps] items from the middle, clockwise. */
-    private fun TouchInjectionScope.on(radius: Int, step: Int, steps: Int): Offset {
-        val angle = Math.toRadians(225.0 + steps * step)
-        val orb = Offset(width - 46.dp.toPx(), height - 46.dp.toPx())
-        return orb + Offset(cos(angle).toFloat(), sin(angle).toFloat()) * radius.dp.toPx()
+    /** A place on a circle around the dial's middle: at [degrees], clockwise from the top. */
+    private fun TouchInjectionScope.on(radius: Int, degrees: Float): Offset {
+        val angle = Math.toRadians(degrees - 90.0)
+        val middle = Offset(width / 2f, height - 284.dp.toPx())
+        return middle + Offset(cos(angle).toFloat(), sin(angle).toFloat()) * radius.dp.toPx()
     }
 
-    private fun TouchInjectionScope.module(steps: Int) = on(108, 30, steps)
-    private fun TouchInjectionScope.section(steps: Int) = on(192, 18, steps)
+    /** A module on the dial with nothing chosen, which begins at the current one. */
+    private fun TouchInjectionScope.module(index: Int, top: Int = 0) = on(128, (index - top) * 360f / modules.size)
+    private fun TouchInjectionScope.section(index: Int, count: Int) = on(140, index * 360f / count)
 
-    /** Opens the menu with the sections of a module around it. */
-    private fun around(module: Int) {
-        current = modules[module].sections.first()
+    private fun touch(what: TouchInjectionScope.() -> Unit) {
+        compose.onRoot().performTouchInput(what)
         compose.waitForIdle()
+    }
+
+    private fun openMenu() {
         compose.onNodeWithContentDescription("Menü").performTouchInput { click() }
         compose.waitForIdle()
-        compose.onRoot().performTouchInput { click(module(0)) }
-        compose.waitForIdle()
     }
 
-    private fun opens(expected: String, touch: TouchInjectionScope.() -> Unit) {
+    private fun opens(expected: String, what: TouchInjectionScope.() -> Unit) {
         opened.clear()
-        compose.onRoot().performTouchInput(touch)
-        compose.waitForIdle()
+        touch(what)
         assertEquals(listOf(expected), opened)
+        compose.onNodeWithContentDescription("Menü").assertExists()
+    }
+
+    private val inventory = modules.indexOfFirst { it.id == "inventory" }
+    private val scan = modules[inventory].sections.indexOf("inventory_scan")
+    private val count = modules[inventory].sections.size
+
+    private fun openInventory() {
+        openMenu()
+        touch { click(module(inventory)) }
     }
 
     @Test
-    fun everySectionOpensWhenItsIconIsTouched() {
+    fun everySectionOpensWithThreeTouches() {
         modules.forEachIndexed { index, module ->
-            val middle = (module.sections.size - 1) / 2
             module.sections.forEachIndexed { at, section ->
-                around(index)
-                opens(section) { click(section(at - middle)) }
+                openMenu()
+                touch { click(module(index)) }
+                opens(section) { click(section(at, module.sections.size)) }
             }
         }
     }
 
     @Test
+    fun theDialBeginsAtTheModuleThatIsOpen() {
+        current = "inventory_scan"
+        compose.waitForIdle()
+        openMenu()
+        touch { click(module(inventory, top = inventory)) }
+        opens("inventory_places") { click(section(0, count)) }
+    }
+
+    @Test
     fun aFingerThatSlipsALittleStillTouches() {
-        around(5)
+        openInventory()
         opens("inventory_scan") {
-            val from = section(0)
+            val from = section(scan, count)
             down(from)
             for (step in 1..4) moveTo(from + Offset(3.5.dp.toPx() * step, 0f), delayMillis = 16)
             up()
@@ -94,32 +119,80 @@ class RadialTest {
     }
 
     @Test
-    fun theNameBesideTheMiddleOpensIt() {
-        around(5)
-        opens("inventory_scan") { click(positionOf("Scannen")) }
+    fun aNameOpensLikeItsIcon() {
+        openInventory()
+        opens("inventory_scan") { click(section(scan, count) + Offset(0f, 27.dp.toPx() + 13.dp.toPx())) }
     }
 
     @Test
-    fun everyNameOpensWhatItSays() {
-        for ((name, section) in listOf("Nach Ort" to "inventory_places", "Scannen" to "inventory_scan", "Läuft ab" to "inventory_expiring")) {
-            current = "inventory_places"
-            compose.waitForIdle()
-            compose.onNodeWithContentDescription("Menü").performTouchInput { longClick() }
-            compose.waitForIdle()
-            compose.onRoot().performTouchInput { click(module(0)) }
-            compose.waitForIdle()
-            opens(section) { click(positionOf(name)) }
+    fun aNearMissClosesNothing() {
+        openInventory()
+        touch { click(on(104, 180f)) }
+        assertEquals(emptyList<String>(), opened)
+        opens("inventory_scan") { click(section(scan, count)) }
+    }
+
+    /** The ring turned by a finger brings the next module and its sections. */
+    @Test
+    fun turningTheRingChangesTheModule() {
+        openInventory()
+        touch {
+            down(on(68, 40f))
+            for (degrees in 35 downTo -5 step 5) moveTo(on(68, degrees.toFloat()), delayMillis = 40)
+            advanceEventTime(200)
+            up()
+        }
+        val next = modules[(inventory + 1) % modules.size]
+        opens(next.sections[1]) { click(section(1, next.sections.size)) }
+    }
+
+    /** One go: down on the orb, over a module, on to a section, up. */
+    @Test
+    fun aFingerSlidesFromTheOrbToASection() {
+        opened.clear()
+        compose.onRoot().performTouchInput {
+            down(Offset(width - 46.dp.toPx(), height - 46.dp.toPx()))
+            moveBy(Offset(-20.dp.toPx(), -20.dp.toPx()), delayMillis = 50)
+            moveTo(module(inventory), delayMillis = 100)
+        }
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        opens("inventory_scan") {
+            moveTo(section(scan, count), delayMillis = 200)
+            up()
         }
     }
 
     @Test
-    fun aTouchBetweenTheIconsOfARingKeepsItOpen() {
-        around(5)
-        compose.onRoot().performTouchInput { click(on(218, 9, 1)) }
+    fun theDialBecomesThePageAndThePageTheDial() {
+        openMenu()
+        compose.onNodeWithText("Als Seite").performClick()
         compose.waitForIdle()
-        assertEquals(emptyList<String>(), opened)
-        opens("inventory_scan") { click(section(0)) }
+        compose.onNodeWithText("Alle Bereiche").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Als Ring").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Alle Bereiche").assertDoesNotExist()
+        compose.onNodeWithText("Als Seite").performClick()
+        opened.clear()
+        compose.onNodeWithText("Wird knapp").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("inventory_low_stock"), opened)
     }
 
-    private fun positionOf(text: String): Offset = compose.onNodeWithText(text).fetchSemanticsNode().boundsInRoot.center
+    @Test
+    fun aLongPressOpensThePage() {
+        compose.onNodeWithContentDescription("Menü").performTouchInput { longClick() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Alle Bereiche").assertIsDisplayed()
+    }
+
+    @Test
+    fun whoeverPrefersThePageGetsItAtOnce() {
+        MenuChoice.set(ApplicationProvider.getApplicationContext(), true)
+        openMenu()
+        compose.onNodeWithText("Alle Bereiche").assertIsDisplayed()
+    }
+
+    @After
+    fun forget() = MenuChoice.set(ApplicationProvider.getApplicationContext(), false)
 }

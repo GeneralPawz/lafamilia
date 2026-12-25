@@ -73,11 +73,11 @@ class DeviceTest : Phone() {
 
     // --- the round menu ---------------------------------------------------------
 
-    /** A point on a ring of the menu: [degrees] from straight left, upwards. */
-    private fun onRing(orb: Point, radiusDp: Int, degrees: Double): Point {
-        val r = radiusDp * context.resources.displayMetrics.density
-        val a = Math.toRadians(degrees)
-        return Point((orb.x - r * cos(a)).toInt(), (orb.y - r * sin(a)).toInt())
+    /** A place on the menu's dial: [radius] dp from its middle, at [degrees] clockwise from the top. */
+    private fun onDial(orb: Point, radius: Int, degrees: Double): Point {
+        val dp = context.resources.displayMetrics.density
+        val at = Math.toRadians(degrees - 90)
+        return Point((device.displayWidth / 2 + radius * dp * cos(at)).toInt(), (orb.y - (284 - 46) * dp + radius * dp * sin(at)).toInt())
     }
 
     @Test
@@ -87,37 +87,50 @@ class DeviceTest : Phone() {
         shot("a1-today")
         device.click(orb.x, orb.y)
         see(By.desc("Menü schließen"))
-        SystemClock.sleep(600)
-        shot("a2-ring")
-        // Round the ring with a finger, slowly, as somebody looking for something.
-        device.swipe(Array(12) { onRing(orb, 108, 80.0 - it * 6) }, 6)
+        SystemClock.sleep(900)
+        shot("a2-dial")
+        // Round the ring with a finger, slowly, as somebody looking for something, and with a fling.
+        device.swipe(Array(12) { onDial(orb, 128, 60.0 - it * 8) }, 6)
         SystemClock.sleep(900)
         shot("a3-turned")
-        // And with a fling.
-        device.swipe(Array(6) { onRing(orb, 108, 15.0 + it * 12) }, 2)
-        SystemClock.sleep(1200)
+        device.swipe(Array(6) { onDial(orb, 128, 20.0 + it * 14) }, 2)
+        SystemClock.sleep(1500)
         shot("a4-flung")
-        // The names, by holding the round button.
-        device.swipe(orb.x, orb.y, orb.x, orb.y, 120)
-        SystemClock.sleep(600)
-        shot("a5-names")
-        device.swipe(orb.x, orb.y, orb.x, orb.y, 120)
-        // A module opens the outer ring; one of that opens a page.
-        val module = onRing(orb, 108, 45.0)
-        device.click(module.x, module.y)
+        // A module by its name; its sections come around it, and turning the ring brings the next one's.
+        see(text("Kalender")).click()
+        see(text("Agenda"))
         SystemClock.sleep(900)
-        shot("a6-outer")
-        device.swipe(Array(12) { onRing(orb, 192, 75.0 - it * 5) }, 6)
+        shot("a5-calendar")
+        device.swipe(Array(10) { onDial(orb, 68, 45.0 - it * 5) }, 8)
+        see(text("Wunschlisten"))
         SystemClock.sleep(900)
-        shot("a7-outer-turned")
-        val section = onRing(orb, 192, 45.0)
-        device.click(section.x, section.y)
-        see(By.desc("Menü"))
+        shot("a6-lists")
+        // The same as a page, and back.
+        see(text("Als Seite")).click()
+        SystemClock.sleep(200)
+        shot("a7-between")
+        see(text("Alle Bereiche"))
         SystemClock.sleep(900)
         shot("a8-page")
+        see(By.desc("Als Ring")).click()
+        see(text("Wunschlisten")).click()
+        see(By.desc("Menü"))
+        SystemClock.sleep(900)
+        shot("a9-wishlists")
         // Back closes nothing that is closed: it leads back to today.
         device.pressBack()
         see(text("Ada"))
+        // The settings are behind the avatar.
+        see(By.desc("Einstellungen")).click()
+        see(text("Abmelden"))
+        shot("a10-settings")
+        device.pressBack()
+        // In one go, without lifting the finger: the orb, a module, a section.
+        val module = onDial(orb, 128, 45.0)
+        val way = Array(6) { Point(orb.x + (module.x - orb.x) * it / 5, orb.y + (module.y - orb.y) * it / 5) } + Array(6) { module }
+        device.swipe(way + onDial(orb, 140, 0.0), 12)
+        SystemClock.sleep(1_200)
+        shot("a11-slid")
     }
 
     @Test

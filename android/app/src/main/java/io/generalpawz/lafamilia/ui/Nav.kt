@@ -13,6 +13,7 @@ import androidx.compose.runtime.toMutableStateList
 const val TODAY = "today"
 const val INBOX = "inbox"
 const val SEARCH = "search"
+const val SETTINGS = "settings"
 
 /**
  * Where the app is. A route is a section of the menu by its id, and after a
