@@ -464,6 +464,23 @@ pub(crate) fn take_listing(
     effects
 }
 
+    // A vault that this person keeps, by what the phone remembers of it, and
+    // that is neither listed nor held: the server lost it, or hides it, and
+    // this phone (linked to another one that knew it) has no copy. It is
+    // shown as missing, and holds its area, so that a vault that somebody
+    // else signed cannot take its place unnoticed.
+    let mut absent = Vec::new();
+    for (id, memory) in &stored.pins.vaults {
+        let kept = !stored.pins.key.is_empty()
+            && memory.keepers.get(&stored.pins.person) == Some(&stored.pins.key);
+        if let Some(area) = memory
+            .area
+            .filter(|_| kept && !next.contains_key(id) && !stored.pins.gone.contains(id))
+        {
+            next.insert(id.clone(), Kept::remembered(id, &memory.subject, area));
+            absent.push(id.clone());
+        }
+    }
 /// What is kept of a vault the phone accepted. If the phone held a state of
 /// it that opened, the listing waits beside it until it opens too (see
 /// `Kept::listed`); the same state again clears what was wrong.
@@ -529,8 +546,9 @@ pub(crate) fn rejudge(stored: &mut Stored) -> Vec<Effect> {
     let mut effects = Vec::new();
     for at in 0..stored.kept.len() {
         // A refused listing is kept only when nothing accepted was held; one
-        // that was is judged again by the next listing.
-        if stored.kept[at].trusted {
+        // that was is judged again by the next listing. A vault only
+        // remembered has nothing to judge.
+        if stored.kept[at].trusted || stored.kept[at].is_remembered() {
             continue;
         }
         let vault = stored.kept[at].vault.clone();

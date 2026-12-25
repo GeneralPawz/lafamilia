@@ -6520,3 +6520,63 @@ async fn restoring_under_a_new_id_copies_only_into_the_vault_it_just_made() {
         "nothing goes out under the key of a vault this phone did not make"
     );
 }
+
+/// A phone that was linked remembers the vaults it was told of. The server
+/// hides the true one from it and lists one that Ben, taken out of this area
+/// only, made with it: that vault does not take the place of the one that is
+/// missing, and nothing is written into it.
+#[tokio::test]
+async fn a_linked_phone_does_not_let_a_vault_it_was_told_of_be_replaced_unnoticed() {
+    let (family, rosa, ben) = rosa_and_ben().await;
+    let (_, tom) = tom(&rosa, &ben).await;
+    rosa.core
+        .health_unshare(tom.clone(), ILL, ben.id())
+        .await
+        .unwrap();
+    let true_one = rosa.vault(&tom, ILL).id;
+    let two = family.another_phone(&rosa).await;
+    let key = VaultKey::from_bytes([0x99; 32]);
+    let (bi, ri, ben_id, me) = (identity_of(&ben), identity_of(&rosa), ben.id(), rosa.id());
+    let mut made_up = empty(FORGED, &tom);
+    extend(
+        &mut made_up,
+        2,
+        (&ben_id, &bi),
+        &[(&ben_id, bi.public(), true), (&me, ri.public(), true)],
+        &key,
+        None,
+        &me,
+    );
+    let hidden = true_one.clone();
+    listing(&two, move |vaults| {
+        vaults.retain(|v| v.id != hidden);
+        vaults.push(made_up.clone());
+    });
+    two.core.health_refresh().await.unwrap();
+    let HealthState::WaitingForLink { qr, .. } = two.core.health_begin_link().unwrap() else {
+        panic!("not waiting")
+    };
+    rosa.core.health_approve_link(qr).await.unwrap();
+    two.core.health_poll_link().await.unwrap();
+    let _ = two.core.health_refresh().await;
+    let seen = problems_of(&two, &tom);
+    assert!(
+        seen.iter()
+            .any(|(_, problem)| *problem == Some(HealthProblem::Missing)),
+        "the vault it was told of is shown as missing: {seen:?}"
+    );
+    assert!(
+        seen.iter()
+            .any(|(_, problem)| *problem == Some(HealthProblem::Untrusted)),
+        "the one the server made up is not used: {seen:?}"
+    );
+    assert!(two.core.vault_of(&tom, ILL).is_err(), "nothing to write to");
+    let _ = two.core.sync().await;
+    assert!(sent_ops(&two, FORGED).is_empty());
+    // The server shows the true vault again: it is the vault.
+    two.phone.http.honest();
+    two.core.health_refresh().await.unwrap();
+    assert_eq!(two.vault(&tom, ILL).id, true_one);
+    assert_eq!(shown(&two, ILL, &tom).problem, None);
+}
+

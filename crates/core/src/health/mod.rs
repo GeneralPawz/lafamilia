@@ -623,6 +623,29 @@ impl Kept {
         }
     }
 
+    /// A vault this phone remembers and has no copy of: nobody lists it. It
+    /// is not trusted, never opened, and only shown as `Missing`.
+    pub(crate) fn remembered(id: &str, subject: &str, area: HealthArea) -> Self {
+        Self {
+            area: Some(area),
+            trusted: false,
+            problem: Some(HealthProblem::Missing),
+            ..Self::accepted(Vault {
+                id: id.to_owned(),
+                person_id: subject.to_owned(),
+                epochs: Vec::new(),
+                grant: None,
+            })
+        }
+    }
+
+    /// Whether this is such a vault (see [`Kept::remembered`]).
+    pub(crate) fn is_remembered(&self) -> bool {
+        !self.trusted
+            && self.vault.epochs.is_empty()
+            && self.problem == Some(HealthProblem::Missing)
+    }
+
     /// An entry this phone made itself: its grant opens, and the area is
     /// the one it was made for.
     pub(crate) fn made(vault: Vault, area: Option<HealthArea>) -> Self {
@@ -867,6 +890,8 @@ impl Session {
             }
         }
         let mut order: Vec<usize> = (0..stored.kept.len()).collect();
+        // A vault only remembered (nobody lists it) holds its area against
+        // the ones that others signed.
         order.sort_by_key(|at| {
             let kept = &stored.kept[*at];
             (
@@ -876,6 +901,7 @@ impl Session {
                 } else {
                     u8::from(lost(kept))
                 },
+                !kept.is_remembered(),
             )
         });
         let mut first = HashSet::new();
@@ -1270,6 +1296,19 @@ mod tests {
         assert_eq!(normal("STRASSE"), normal("Straße"));
         assert_ne!(normal("Ben"), normal("Bea"));
         assert_ne!(normal("Ben Hopper"), normal("BenHopper"));
+    }
+
+    #[test]
+    fn a_memory_from_before_the_area_was_kept_still_reads() {
+        // Also what an old phone hands over when another is linked.
+        let old = r#"{"subject":"s","epoch":2,"digest":"d","keepers":{"a":"k"}}"#;
+        let memory: VaultMemory = serde_json::from_str(old).unwrap();
+        assert_eq!(memory.area, None);
+        let now: VaultMemory = serde_json::from_str(
+            r#"{"subject":"s","epoch":2,"digest":"d","keepers":{},"area":"Illness"}"#,
+        )
+        .unwrap();
+        assert_eq!(now.area, Some(HealthArea::Illness));
     }
 
     fn pinned(names: &[(&str, &str)], household: &[(&str, &str)]) -> Pins {

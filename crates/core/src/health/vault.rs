@@ -445,11 +445,17 @@ impl Core {
         let areas = self.unlocked(|session, stored| {
             let mut lacking = HealthArea::ALL.to_vec();
             for kept in stored.kept.iter().filter(|kept| {
-                kept.vault.person_id == stored.person && keeps(&kept.vault, &stored.person)
+                kept.vault.person_id == stored.person
+                    && (keeps(&kept.vault, &stored.person) || kept.is_remembered())
             }) {
-                match session.opened(&kept.vault.id) {
-                    Ok(opened) => lacking.retain(|area| *area != opened.area),
-                    Err(_) => return Ok(Vec::new()),
+                // A vault only remembered has no copy here, but its area is
+                // known and counts, as for one that went missing.
+                match (session.opened(&kept.vault.id), kept.area) {
+                    (Ok(opened), _) => lacking.retain(|area| *area != opened.area),
+                    (Err(_), Some(area)) if kept.is_remembered() => {
+                        lacking.retain(|other| *other != area);
+                    }
+                    (Err(_), _) => return Ok(Vec::new()),
                 }
             }
             Ok(lacking)
