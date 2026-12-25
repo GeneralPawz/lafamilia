@@ -25,8 +25,9 @@ pub mod health_paths {
 pub const KEY_LINK_SECONDS: u64 = 600;
 /// The most links one person may have waiting.
 pub const MAX_KEY_LINKS_PER_PERSON: usize = 5;
-/// The most vaults one person may have.
-pub const MAX_VAULTS_PER_PERSON: usize = 8;
+/// The most vaults one person may have: a stranded set beside a new one, and
+/// room for one more area.
+pub const MAX_VAULTS_PER_PERSON: usize = 12;
 /// The most epochs, so rosters, one vault may have.
 pub const MAX_VAULT_EPOCHS: usize = 500;
 /// How much one vault may hold, as the text of its operations.

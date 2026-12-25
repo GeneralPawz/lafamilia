@@ -1698,8 +1698,8 @@ async fn making_vaults_checks_what_the_caller_knows() {
         make(grace, &grace.id, 2, vec![&one]).await.refused(),
         (409, "vaults_exist".to_owned())
     );
-    // At most eight.
-    let many: Vec<Fresh> = (0..7).map(|_| fresh(&grace.id, grace, &[grace])).collect();
+    // At most twelve: with two, eleven more are refused.
+    let many: Vec<Fresh> = (0..11).map(|_| fresh(&grace.id, grace, &[grace])).collect();
     assert_eq!(
         make(grace, &grace.id, 2, many.iter().collect())
             .await
@@ -1723,6 +1723,11 @@ async fn making_vaults_checks_what_the_caller_knows() {
             .refused(),
         (409, "no_keys".to_owned())
     );
+    // Ten more bring the person to twelve, which is allowed.
+    let ten: Vec<Fresh> = (0..10).map(|_| fresh(&grace.id, grace, &[grace])).collect();
+    let made = make(grace, &grace.id, 2, ten.iter().collect()).await;
+    assert_eq!((made.status, made.text.as_str()), (201, ""));
+    assert_eq!(grace.phone.vaults().await.len(), 12);
 }
 
 #[tokio::test]

@@ -459,7 +459,10 @@ pub async fn create(
                 )));
             }
             if held as usize + new.vaults.len() > MAX_VAULTS_PER_PERSON {
-                return Ok(Err(bad_request("too_many_vaults", "a person has at most 8 vaults")));
+                return Ok(Err(bad_request(
+                    "too_many_vaults",
+                    &format!("a person has at most {MAX_VAULTS_PER_PERSON} vaults"),
+                )));
             }
             if !has_keys(&tx, &person)? {
                 return Ok(Err(conflict("no_keys", "make your keys first")));
