@@ -230,6 +230,9 @@ class DeviceTest : Phone() {
         // Back into it from the page, and to the end.
         open("health_migraine")
         see(text("Öffnen")).click()
+        see(text("Vorbei"))
+        // Android takes no touch while a screen still slides in.
+        SystemClock.sleep(1_500)
         see(text("Vorbei")).click()
         see(text("Jetzt vorbei"))
         shot("e4-end")

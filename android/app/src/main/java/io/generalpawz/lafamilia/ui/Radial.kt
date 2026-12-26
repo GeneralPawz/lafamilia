@@ -20,6 +20,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -191,6 +193,7 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
     /** Where the page has each module's icon. */
     val landing = remember { mutableStateMapOf<Int, Offset>() }
     var origin by remember { mutableStateOf(Offset.Zero) }
+    var pressed by remember { mutableStateOf(Offset.Zero) }
 
     fun close() {
         isOpen = false
@@ -329,6 +332,8 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                 Modifier
                     .fillMaxSize()
                     .pointerInput(modules, center) { detectTapGestures { if (isOpen && !asPage) touched(it) } }
+                    // Where the finger came down: a drag begins to be told of only some way further on.
+                    .pointerInput(Unit) { awaitEachGesture { pressed = awaitFirstDown(requireUnconsumed = false).position } }
                     .pointerInput(modules, center) {
                         // A drag turns the ring; letting go lets it run on and settle on a module.
                         val tracker = VelocityTracker()
@@ -341,7 +346,7 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                         }
                         detectDragGestures(
                             onDragStart = {
-                                began = it
+                                began = pressed
                                 turning = false
                                 tracker.resetTracking()
                             },
@@ -350,10 +355,11 @@ fun Radial(modules: List<NavModule>, current: String?, onOpen: (String) -> Unit,
                                 tracker.addPosition(change.uptimeMillis, now)
                                 change.consume()
                                 if (!turning && (now - began).getDistance() < SLIP.toPx()) return@detectDragGestures
+                                // The way to here was part of the turn: what a slip allows for is not taken off it.
+                                val before = if (turning) now - drag else began
                                 turning = true
                                 following = true
                                 finger = now
-                                val before = now - drag
                                 var turned = Math.toDegrees((atan2(now.y - center.y, now.x - center.x) - atan2(before.y - center.y, before.x - center.x)).toDouble()).toFloat()
                                 if (turned > 180f) turned -= 360f
                                 if (turned < -180f) turned += 360f

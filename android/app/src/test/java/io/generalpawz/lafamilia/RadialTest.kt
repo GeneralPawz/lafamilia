@@ -137,8 +137,9 @@ class RadialTest {
     fun turningTheRingChangesTheModule() {
         openInventory()
         touch {
-            down(on(68, 40f))
-            for (degrees in 35 downTo -5 step 5) moveTo(on(68, degrees.toFloat()), delayMillis = 40)
+            // A little more than half the way to the next one: it settles there.
+            down(on(68, 28f))
+            for (degrees in 24 downTo 0 step 4) moveTo(on(68, degrees.toFloat()), delayMillis = 40)
             advanceEventTime(200)
             up()
         }
